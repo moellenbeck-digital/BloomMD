@@ -225,6 +225,56 @@ test("@t6 import accepts .opml and opens a new map titled by the file name", asy
   expect(created.map((entry) => entry.filePath)).toEqual(["Wechsel.md"]);
 });
 
+test("@t1311 the import dialog takes several files; each becomes its own map, one after the other, with the file text as written", async () => {
+  const created: Array<{ path: string; verified: unknown }> = [];
+  const running: string[] = [];
+  let onDone: () => void = () => {};
+  const { win, container } = mountToolbar({
+    onNewFile: async (doc) => {
+      running.push(`start ${doc.filePath}`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running.push(`end ${doc.filePath}`);
+      created.push({ path: doc.filePath, verified: doc.frontmatter.verified });
+      if (created.length === 3) onDone();
+      return true;
+    },
+  });
+  const input = container.querySelector<HTMLInputElement>("input[type='file']")!;
+  expect(input.multiple).toBe(true);
+  const sign = "verified:\n  - by: Max\n    at: \"2026-12-01\"\n    content_hash: \"sha256:abc\"\n";
+  const files = [
+    new win.File([`---\n${sign}---\n# Eins\n\nText\n`], "Eins.md"),
+    new win.File(["# Zwei\n\nOhne Vermerk\n"], "Zwei.md"),
+    new win.File([`---\n${sign}---\n# Drei\n`], "Drei.md"),
+  ];
+  Object.defineProperty(input, "files", { value: files });
+  const done = new Promise<void>((resolve) => { onDone = resolve; });
+  input.dispatchEvent(new win.Event("change", { bubbles: true }));
+  await done;
+  expect(created.map((entry) => entry.path)).toEqual(["Eins.md", "Zwei.md", "Drei.md"]);
+  // Strictly one after the other: the host saves and opens a map before the next one starts.
+  expect(running).toEqual(["start Eins.md", "end Eins.md", "start Zwei.md", "end Zwei.md", "start Drei.md", "end Drei.md"]);
+  const entry = (created[0]!.verified as Array<Record<string, string>>)[0]!;
+  expect(entry).toMatchObject({ by: "Max", content_hash: "sha256:abc" });
+  expect(String(entry.at)).toContain("2026-12-01");
+  expect(created[1]!.verified).toBeUndefined();
+});
+
+test("@t1311 a file that cannot be read is reported and skipped; the other files are still imported", async () => {
+  const created: string[] = [];
+  let onDone: () => void = () => {};
+  const { win, container } = mountToolbar({ onNewFile: (doc) => { created.push(doc.filePath); if (created.length === 2) onDone(); return true; } });
+  const input = container.querySelector<HTMLInputElement>("input[type='file']")!;
+  Object.defineProperty(input, "files", {
+    value: [new win.File(["# A\n"], "A.md"), new win.File(["<opml><body><outline text='x'>"], "kaputt.opml"), new win.File(["# B\n"], "B.md")],
+  });
+  const done = new Promise<void>((resolve) => { onDone = resolve; });
+  input.dispatchEvent(new win.Event("change", { bubbles: true }));
+  await done;
+  expect(created).toEqual(["A.md", "B.md"]);
+  expect(useMindMapStore.getState().statusMessage).toContain(translations.de.importOpmlFailed);
+});
+
 test("@t6 a broken OPML file shows a clear message and opens nothing", async () => {
   const created: string[] = [];
   const { win, container } = mountToolbar({ onNewFile: (doc) => { created.push(doc.filePath); return true; } });

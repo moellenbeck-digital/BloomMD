@@ -424,6 +424,7 @@ jobs:
           e2e/link-preview-abuse-t210.spec.ts
           e2e/cross-map-save-target-t882.spec.ts
           e2e/new-map-save-target-t882.spec.ts
+          e2e/owner-import-verified-t1311.spec.ts
           e2e/tabs-verdeckt-t1209.spec.ts
           e2e/agent-token-lesegrenze-t598.spec.ts
           e2e/agent-rechte-ohne-eintrag-kein-t705.spec.ts

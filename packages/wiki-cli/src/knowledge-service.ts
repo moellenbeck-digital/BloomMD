@@ -1549,19 +1549,25 @@ export class KnowledgeService {
    * After a write that did not go through `commit` (cloud node operations are merged by the server): marks the author and
    * takes back a release of the old text. A map that is open on a device cannot be saved as a whole; the effective state
    * (`freigegeben_hash`) holds anyway, so a refused save is no failure of the change itself.
+   * `version` is the one to report: the second save's, but only when nothing came in between the change (`applied`)
+   * and that save; otherwise `applied` stays, so that a follow-up write still hits the conflict (#1275).
    */
-  private async reconcileRelease(path: string, before: string): Promise<string | null> {
+  private async reconcileRelease(path: string, before: string, applied: string): Promise<{ after: string | null; version: string }> {
     let after: string | null = null;
+    let version = applied;
     try {
       const current = await this.store.read(path);
       after = current.markdown;
       const next = stampKnowledgeWrite(before, current.markdown, this.agent);
-      if (next !== current.markdown) await this.store.write(path, next, current.version);
+      if (next !== current.markdown) {
+        const saved = await this.store.write(path, next, current.version);
+        if (current.version === applied && !saved.proposalId) version = saved.version;
+      }
     } catch (error) {
-      if (error instanceof KnowledgeMapOpenError || error instanceof KnowledgeConflictError) return after;
+      if (error instanceof KnowledgeMapOpenError || error instanceof KnowledgeConflictError) return { after, version };
       process.stderr.write(`Freigabe von ${path} konnte nicht nachgezogen werden: ${error instanceof Error ? error.message : String(error)}\n`);
     }
-    return after;
+    return { after, version };
   }
 
   /**
@@ -2010,8 +2016,8 @@ export class KnowledgeService {
       const applied = await this.store.applyNodes(document.path, nodes, { tool, reason: input.reason, source: input.source });
       if (this.cloud) {
         if (applied.proposalId) return commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: nodeChange.ids, created: nodeChange.created, updated: nodeChange.updated }, nodeChange.markdown);
-        const after = await this.reconcileRelease(document.path, document.markdown);
-        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
+        const { after, version } = await this.reconcileRelease(document.path, document.markdown, applied.version);
+        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
       }
       const changeId = await this.remember({ origin: "agent", tool, path: document.path, before: document.markdown, afterVersion: applied.version, reason: input.reason, source: input.source });
       await this.log({ event: "written", version: applied.version, beforeVersion: document.version, tool, path: document.path, changeId, summary: `${applied.created.length} node(s) created, ${applied.updated.length} updated`, created: applied.created, updated: applied.updated, reason: input.reason, source: input.source });
@@ -2043,8 +2049,8 @@ export class KnowledgeService {
         // The server merges the change into the live document and decides by the token's rights.
         const applied = await this.store.patchNode(document.path, input.nodeId, input.patch as Record<string, unknown>, { tool, reason: input.reason, source: input.source });
         if (applied.proposalId) return commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: change.ids, created: change.created, updated: change.updated }, change.markdown);
-        const after = await this.reconcileRelease(document.path, document.markdown);
-        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
+        const { after, version } = await this.reconcileRelease(document.path, document.markdown, applied.version);
+        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
       }
       return this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input);
     });

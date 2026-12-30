@@ -3,6 +3,7 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import type { Node } from "@xyflow/react";
+import { parseFile } from "@bloommd/core/browser";
 import { installDom } from "../components/test-dom";
 
 let jumps = 0;
@@ -17,6 +18,8 @@ mock.module("@xyflow/react", () => ({
   useStoreApi: () => ({ getState: () => ({ addSelectedNodes: () => {} }) }),
 }));
 const { useOverviewZoom } = await import("./useOverviewZoom");
+const { useKeyboardShortcuts } = await import("./useKeyboardShortcuts");
+const { useMindMapStore } = await import("./useMindMapStore");
 
 const nodes: Node[] = [{ id: "root", position: { x: 0, y: 0 }, data: { label: "Root", level: 1 } }];
 /** A point on the label of the root, which lies above the node. */
@@ -102,4 +105,50 @@ test("the second tap of a double tap stays on the label although its node is sel
 test("after the double click time a selected node keeps its click again (#1268)", () => {
   api.onLabelClick(click(target()));
   expect(api.onLabelClick(click(target({ nodeClass: "selected", button: true }), 1, 600))).toBeNull();
+});
+
+const noop = () => {};
+const actions = {
+  onNew: noop, onImport: noop, onExport: noop, onSave: noop, onReload: noop,
+  onToggleFileBrowser: noop, onToggleCommandPalette: noop, onToggleHelp: noop,
+};
+
+/** The hook next to the real shortcuts, which stop many keys in the capture phase of `window`. */
+function ShortcutProbe() {
+  useKeyboardShortcuts(actions);
+  api = useOverviewZoom(nodes, "doc");
+  return <div id="mindmap-canvas" tabIndex={-1} />;
+}
+
+for (const key of ["ArrowDown", "Delete"]) {
+  for (const focus of ["canvas", "body"]) {
+    test(`${key} on the ${focus} drops the waiting jump, although the shortcut stops the event (#1268)`, async () => {
+      const doc = parseFile("test.md", "# Root\n\n## First\n\n## Second\n");
+      const first = doc.nodes.get(doc.rootId)!.children[0]!;
+      useMindMapStore.setState({ document: doc, selectedNodeId: first, selectedNodeIds: [first], readOnly: false, canvasMode: "map" });
+      const container = document.body.appendChild(document.createElement("div"));
+      const shortcuts = createRoot(container);
+      flushSync(() => shortcuts.render(<ShortcutProbe />));
+      const canvas = container.querySelector<HTMLElement>("#mindmap-canvas")!;
+
+      api.onLabelClick(click(target()));
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      (focus === "canvas" ? canvas : document.body).dispatchEvent(event);
+      expect(event.defaultPrevented, "the shortcut has taken the key").toBe(true);
+      await wait(600);
+      expect(jumps).toBe(0);
+      flushSync(() => shortcuts.unmount());
+    });
+  }
+}
+
+test("unmounting removes the key listener (#1268)", () => {
+  const removed: unknown[] = [];
+  const remove = window.removeEventListener.bind(window);
+  window.removeEventListener = ((type: string, listener: EventListener, capture?: boolean) => {
+    if (type === "keydown" && capture === true) removed.push(listener);
+    remove(type, listener, capture);
+  }) as typeof window.removeEventListener;
+  flushSync(() => root.unmount());
+  expect(removed).toContain(api.cancel);
 });

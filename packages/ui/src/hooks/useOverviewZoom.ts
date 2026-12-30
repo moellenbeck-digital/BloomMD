@@ -34,6 +34,13 @@ export function useOverviewZoom(nodes: Node[], documentKey: string | null) {
     timer.current = null;
   }, []);
   useEffect(() => cancel, [cancel, documentKey]);
+  // A key drops the waiting jump. The shortcuts stop arrows, Tab, Enter and Delete in the capture phase of `window`, and
+  // the focus may rest on `body`: only a listener on `window` itself still sees those keys. A modifier alone counts too:
+  // it starts a shortcut or a multi selection, and a dropped jump costs one more click, a late one moves the view away.
+  useEffect(() => {
+    window.addEventListener("keydown", cancel, true);
+    return () => window.removeEventListener("keydown", cancel, true);
+  }, [cancel]);
 
   const zoomTo = useCallback((node: Node) => {
     const [box] = overviewNodes([node]);

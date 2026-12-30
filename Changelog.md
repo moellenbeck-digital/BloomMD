@@ -3,7 +3,6 @@
 ## In Entwicklung
 
 ## [Web-App 0.8.0-develop.89, Marketing 0.8.0-develop.89, Sync 0.8.0-develop.89] - 30.12.2026
-- Keine Änderungen für Anwender (Ticket 1541: nur E2E-Tests, @t1298 läuft gegen die Auth-Instanz). / No user-facing changes (ticket 1541: E2E tests only, @t1298 runs against the auth instance).
 - Geändert (Test-Infrastruktur): Der E2E-Fall `@t1298` (eigene offene Vorschläge, Badge, Sammelfreigabe) läuft nicht mehr gegen das Testsystem mit Auth-Bypass, wo er an der fehlenden Bestätigungsmail scheiterte, sondern gegen die Auth-Instanz (`bun run test:e2e:testsystem-auth --grep @t1298`, wie @t1297, @t1310 und @t1301); lokal und in der CI bleibt `bun run test:e2e:agent-gate`. Kein Produktcode (Ticket 1541) / Changed (test infrastructure): The E2E case `@t1298` (own open proposals, badge, bulk release) no longer runs against the test system with auth bypass, where it failed on the missing confirmation mail, but against the auth instance (`bun run test:e2e:testsystem-auth --grep @t1298`, like @t1297, @t1310 and @t1301); locally and in CI it stays `bun run test:e2e:agent-gate`. No product code (ticket 1541).
 
 ## [Web-App 0.8.0-develop.88, Marketing 0.8.0-develop.88, Sync 0.8.0-develop.88, Wiki-CLI 0.8.0-develop.88] - 30.12.2026

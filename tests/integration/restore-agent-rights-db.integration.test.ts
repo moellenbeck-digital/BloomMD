@@ -109,10 +109,12 @@ describe.skipIf(!url)("db:verify-restore checks the agent rights (Postgres)", ()
     }
   }, 120_000);
 
+  // Every DROP DATABASE forces a checkpoint: with the data of the test files before this one the drops took 3.5 s in CI and now and then
+  // more than the default 5 s of a hook (#1297: run with 5.0 s, hook timed out), so the clean-up gets its own limit.
   afterAll(async () => {
     for (const name of created.reverse()) await admin?.unsafe(`drop database if exists ${name} with (force)`);
     await admin?.end();
-  });
+  }, 60_000);
 
   test("the marker records the row counts and the rights of the drill token", async () => {
     const source = sqlFactory(urlFor(sourceName), { max: 1 });

@@ -2,14 +2,16 @@
 
 import { shortId } from "@bloommd/core/ids";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Command, FileText, Search, CornerDownLeft, Plus, Save, Upload, Download, RefreshCw, LocateFixed, Link2, History, Quote, BookOpen, X } from "lucide-react";
+import { Command, FileText, Search, CornerDownLeft, Plus, Save, Upload, Download, RefreshCw, LocateFixed, Link2, History, Quote, BookOpen, X, Check, Circle, CircleDot, CirclePause, CircleCheck, SquareCheck, ArrowUp, ArrowDown, IndentIncrease, IndentDecrease, CalendarDays } from "lucide-react";
 import { buildPdfCitationNode, isQuestionLike, parseFile, serializeToMarkdown, type MindMapListEntry, type WorkspaceFileInput } from "@bloommd/core/browser";
 import { useMindMapStore } from "../hooks/useMindMapStore";
+import { editTaskFields, moveNodeByCommand, planNodeMove, type NodeMove } from "../hooks/node-commands";
 import { useLocale } from "../i18n/LocaleContext";
 import { findHitNode, useContentSearch } from "../hooks/useContentSearch";
 import { usePlatform } from "../platform/PlatformContext";
 import { bibliographyFilename, bibliographyForDocument, bibliographyForWorkspace, downloadTextFile } from "../utils/bibliography";
 import { extractLinksFromMarkdown } from "../utils/links";
+import { requestNodeFocus } from "../utils/nodeFocus";
 import { ConflictCopyBadge } from "./ConflictCopyBadge";
 
 interface CommandPaletteProps {
@@ -22,6 +24,8 @@ interface CommandPaletteProps {
   onNewFile?: (doc: ReturnType<typeof parseFile>) => boolean | Promise<boolean>;
   onSave: () => void;
   onImport: () => void;
+  /** False for a member who may only read the workspace: nothing here creates or saves a map (#838). */
+  canWrite?: boolean;
   onExport: () => void;
   onReload: () => void;
   /** Opens the version history of the open note; the action is only listed when it is given. */
@@ -37,7 +41,7 @@ interface CommandPaletteProps {
 }
 
 type PaletteItem =
-  | { id: string; category: string; title: string; subtitle: string; kind: "action"; icon: typeof Plus; run: () => void | Promise<void>; keepOpen?: boolean }
+  | { id: string; category: string; title: string; subtitle: string; kind: "action"; icon: typeof Plus; run: () => void | Promise<void>; keepOpen?: boolean; checked?: boolean }
   | { id: string; category: string; title: string; subtitle: string; kind: "mindmap"; filename: string }
   | { id: string; category: string; title: string; subtitle: string; kind: "node"; nodeId: string; linkCount: number }
   | { id: string; category: string; title: string; subtitle: string; kind: "content"; filename: string | null; nodeTitle: string; occurrence: number };
@@ -51,6 +55,7 @@ export function CommandPalette({
   onNewFile,
   onSave,
   onImport,
+  canWrite = true,
   onExport,
   onReload,
   onOpenHistory,
@@ -74,6 +79,10 @@ export function CommandPalette({
   const selectedNodeId = useMindMapStore((s) => s.selectedNodeId);
   const addChildNode = useMindMapStore((s) => s.addChildNode);
   const updateNodeContent = useMindMapStore((s) => s.updateNodeContent);
+  const selectedNodeIds = useMindMapStore((s) => s.selectedNodeIds);
+  const canvasMode = useMindMapStore((s) => s.canvasMode);
+  const focusNodeId = useMindMapStore((s) => s.focusNodeId);
+  const setTaskStatus = useMindMapStore((s) => s.setTaskStatus);
   const [pdfForm, setPdfForm] = useState<{ file: string; page: string; quote: string; error: string | null } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -221,9 +230,11 @@ export function CommandPalette({
 
   const items = useMemo<PaletteItem[]>(() => {
     const actions: PaletteItem[] = [
-      { id: "action-new", category: t.categoryCommands, title: t.newMindmap, subtitle: "Cmd/Ctrl+N", kind: "action", icon: Plus, run: onNew },
-      { id: "action-save", category: t.categoryCommands, title: t.save, subtitle: "Cmd/Ctrl+S", kind: "action", icon: Save, run: onSave },
-      { id: "action-import", category: t.categoryCommands, title: t.importMd, subtitle: "Cmd/Ctrl+I", kind: "action", icon: Upload, run: onImport },
+      ...(canWrite ? [
+        { id: "action-new", category: t.categoryCommands, title: t.newMindmap, subtitle: "Cmd/Ctrl+N", kind: "action" as const, icon: Plus, run: onNew },
+        { id: "action-save", category: t.categoryCommands, title: t.save, subtitle: "Cmd/Ctrl+S", kind: "action" as const, icon: Save, run: onSave },
+        { id: "action-import", category: t.categoryCommands, title: t.importMd, subtitle: "Cmd/Ctrl+I", kind: "action" as const, icon: Upload, run: onImport },
+      ] : []),
       { id: "action-export", category: t.categoryCommands, title: t.exportMenu, subtitle: "Cmd/Ctrl+E", kind: "action", icon: Download, run: onExport },
       { id: "action-reload", category: t.categoryCommands, title: t.reload, subtitle: "Cmd/Ctrl+R", kind: "action", icon: RefreshCw, run: onReload },
       ...(document
@@ -241,8 +252,10 @@ export function CommandPalette({
             { id: "action-bibliography-markdown", category: t.categoryCommands, title: t.exportBibliographyMd, subtitle: t.bibliographyHint, kind: "action" as const, icon: BookOpen, keepOpen: true, run: async () => { if (await exportBibliography("md")) onClose(); } },
           ]
         : []),
-      { id: "action-template-research", category: t.categoryCommands, title: t.researchTemplate, subtitle: t.template, kind: "action", icon: FileText, run: () => createTemplateMindmap("research") },
-      { id: "action-template-project", category: t.categoryCommands, title: t.projectTemplate, subtitle: t.template, kind: "action", icon: FileText, run: () => createTemplateMindmap("project") },
+      ...(canWrite ? [
+        { id: "action-template-research", category: t.categoryCommands, title: t.researchTemplate, subtitle: t.template, kind: "action" as const, icon: FileText, run: () => createTemplateMindmap("research") },
+        { id: "action-template-project", category: t.categoryCommands, title: t.projectTemplate, subtitle: t.template, kind: "action" as const, icon: FileText, run: () => createTemplateMindmap("project") },
+      ] : []),
     ];
 
     const mindmaps: PaletteItem[] = files.map((file) => ({
@@ -279,16 +292,61 @@ export function CommandPalette({
       : [];
 
     return [...actions, ...mindmaps, ...nodes];
-  }, [createTemplateMindmap, document, enterReadingMode, exportBibliography, files, onClose, onExport, onImport, onNew, onOpenHistory, onReload, onSave, readOnly, t]);
+  }, [canWrite, createTemplateMindmap, document, enterReadingMode, exportBibliography, files, onClose, onExport, onImport, onNew, onOpenHistory, onReload, onSave, readOnly, t]);
+
+  // Commands for the selected nodes (#1267): only where they can be seen to work.
+  const nodeCommands = useMemo<PaletteItem[]>(() => {
+    if (!document || readOnly || canvasMode !== "map" || !selectedNodeId) return [];
+    const ids = (selectedNodeIds.length ? selectedNodeIds : [selectedNodeId]).filter((id) => document.nodes.has(id));
+    if (ids.length === 0) return [];
+    const metadata = ids.map((id) => document.nodes.get(id)!.metadata);
+    const tasks = metadata.filter((entry) => entry?.kind === "task");
+    const command = (name: string, title: string, icon: typeof Plus, run: () => void, subtitle = "", checked = false): PaletteItem => ({
+      id: `node-cmd-${name}`, category: t.categoryNodes, title, subtitle, kind: "action", icon, checked, keepOpen: true,
+      // Close first, so the command can put the focus on the node or into the panel.
+      run: () => { onClose(); run(); },
+    });
+    const status = (value: "open" | "in_progress" | "blocked" | "done", title: string, icon: typeof Plus, shortcut = "") =>
+      command(`status-${value}`, title, icon, () => { setTaskStatus(ids, value); requestNodeFocus(selectedNodeId); }, shortcut,
+        tasks.every((entry) => (entry!.status ?? "open") === value));
+    const single = ids.length === 1 ? ids[0]! : null;
+    const move = (name: string, direction: NodeMove, title: string, icon: typeof Plus, shortcut: string) =>
+      single && planNodeMove(document, single, direction, focusNodeId)
+        ? [command(name, title, icon, () => moveNodeByCommand(single, direction), shortcut)]
+        : [];
+    return [
+      ...(metadata.some((entry) => (entry?.kind ?? "topic") === "topic")
+        ? [command("make-task", t.commandMakeTask, SquareCheck, () => { setTaskStatus(ids, "make-task"); requestNodeFocus(selectedNodeId); }, "T")]
+        : []),
+      ...(tasks.length
+        ? [
+            status("open", t.openStatus, Circle),
+            status("in_progress", t.inProgressStatus, CircleDot),
+            status("blocked", t.blockedStatus, CirclePause),
+            status("done", t.doneStatus, CircleCheck, "X"),
+          ]
+        : []),
+      ...move("move-up", "up", t.commandMoveUp, ArrowUp, "Alt+Shift+↑"),
+      ...move("move-down", "down", t.commandMoveDown, ArrowDown, "Alt+Shift+↓"),
+      ...move("move-indent", "indent", t.commandIndent, IndentIncrease, "Alt+Shift+→"),
+      ...move("move-outdent", "outdent", t.commandOutdent, IndentDecrease, "Alt+Shift+←"),
+      ...(single && tasks.length ? [command("edit-task", t.commandEditTask, CalendarDays, () => editTaskFields(single))] : []),
+    ];
+  }, [canvasMode, document, focusNodeId, onClose, readOnly, selectedNodeId, selectedNodeIds, setTaskStatus, t]);
 
   // "Nodes only" hides the contents without dropping what was already read for this opening.
   const content = useContentSearch({ enabled: open && searchContents && !nodesOnly, query: scope === "all" ? query : "", files: platform.files, openDocument: document });
 
   const filteredItems = useMemo(() => {
     const normalized = query.trim().toLowerCase();
-    const scoped = (nodesOnly || scope === "nodes") ? items.filter((item) => item.kind === "node") : items;
-    if (!normalized) return scoped;
-    const named = scoped.filter((item) => {
+    const nodesScope = nodesOnly || scope === "nodes";
+    const scoped = nodesScope ? items.filter((item) => item.kind === "node") : items;
+    // With a search word the hits come first. Without one the commands must not sit behind hundreds of nodes.
+    if (!normalized) {
+      if (nodesOnly) return [...nodeCommands, ...scoped];
+      return nodesScope ? scoped : [...scoped.filter((item) => item.kind === "action"), ...nodeCommands, ...scoped.filter((item) => item.kind !== "action")];
+    }
+    const named = [...scoped, ...(nodesScope && !nodesOnly ? [] : nodeCommands)].filter((item) => {
       return [item.title, item.subtitle, item.category]
         .join(" ")
         .toLowerCase()
@@ -307,8 +365,9 @@ export function CommandPalette({
         nodeTitle: hit.nodeTitle,
         occurrence: hit.occurrence,
       }));
-    return [...named, ...found];
-  }, [content.hits, items, query, scope, nodesOnly, t]);
+    const commands = named.filter((item) => item.id.startsWith("node-cmd-"));
+    return [...named.filter((item) => !item.id.startsWith("node-cmd-")), ...found, ...commands];
+  }, [content.hits, items, nodeCommands, query, scope, nodesOnly, t]);
   // A workspace may contain thousands of headings; keep opening/searching the palette responsive.
   const visibleItems = filteredItems.slice(0, 100);
 
@@ -554,9 +613,10 @@ export function CommandPalette({
                       {item.kind === "mindmap" && <ConflictCopyBadge filename={item.filename} />}
                     </span>
                     <span className="block truncate text-xs text-[var(--color-ink-faint)]">
-                      {item.category} · {item.subtitle}
+                      {item.subtitle ? `${item.category} · ${item.subtitle}` : item.category}
                     </span>
                   </span>
+                  {item.kind === "action" && item.checked && <span data-testid="command-current" title={t.currentValue}><Check size={16} aria-hidden="true" className="text-[#FF6B35]" /><span className="sr-only">{t.currentValue}</span></span>}
                   {selected && <CornerDownLeft size={16} className="text-[var(--color-ink-faint)]" />}
                 </button>
               );

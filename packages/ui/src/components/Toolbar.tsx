@@ -3,7 +3,8 @@
 import { shortId } from "@bloommd/core/ids";
 import { useCallback, useEffect, useRef, useImperativeHandle, forwardRef, useState, type MouseEvent, type ReactNode } from "react";
 import { AlertTriangle, FilePlus, History, FilePlus2, FolderPlus, Upload, Download, FileText, ListTree, FileDown, ImageDown, Shapes, Link2, Save, Check, RefreshCw, CircleHelp, Info, Sun, Moon, Palette, RotateCcw, Search, Languages, BookOpen, MessageSquare, UserCircle, Rocket, type LucideIcon } from "lucide-react";
-import { importOpml, isWorkspaceMindMap, OpmlError, parseFile, serializeToMarkdown } from "@bloommd/core/browser";
+import { importOpml, isWorkspaceMindMap, OpmlError, parseFile, serializeToMarkdown, workspaceLoadIssue } from "@bloommd/core/browser";
+import { loadIssueExplanation } from "./WorkspaceLoadNotice";
 import { MapExportError } from "../export/capture-map";
 import { buildTextExport, downloadExportFile, EXPORT_FORMATS, type ExportFile, type ExportFormat } from "../export/export-file";
 import { exportMapFile } from "../export/run-map-export";
@@ -30,7 +31,7 @@ interface ToolbarProps {
   onCreateFromTemplate?: () => void;
   /** Given, the host creates the new or imported map and switches to it; `false` means it did not switch. */
   onNewFile?: (doc: ReturnType<typeof parseFile>) => boolean | Promise<boolean>;
-  onSaveFile?: (doc: ReturnType<typeof parseFile>) => void | Promise<void>;
+  onSaveFile?: (doc: ReturnType<typeof parseFile>) => void | boolean | Promise<void | boolean>;
   onImportFile?: () => Promise<void>;
   onCreateNew?: () => Promise<void>;
   /** Hands an exported file to the platform (desktop saves natively); the web app downloads it by default. */
@@ -41,6 +42,10 @@ interface ToolbarProps {
   onOpenHistory?: () => void;
   /** True while the host shows the derived workspace overview (graph view): saving there only shows the hint. */
   derivedViewActive?: boolean;
+  /** False for a member who may only read the workspace: New, Save and Import are off (#838). */
+  canWrite?: boolean;
+  /** Cloud areas that already have maps: offers "new map in this area" next to New (#838). */
+  newMapAreas?: ReadonlyArray<{ label: string; filenameFor: (filename: string) => string }>;
 }
 
 export interface ToolbarHandle {
@@ -127,7 +132,7 @@ function ToolbarMenu({ label, Icon, testId, children }: ToolbarMenuProps) {
 
 const toolbarMenuItemClass = "flex w-full items-center gap-2 rounded-md px-2.5 py-2 pointer-coarse:min-h-11 text-left text-sm text-[var(--color-ink-muted)] transition-colors hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)]";
 
-export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar({ autosave, onReload, onToggleHelp, onOpenAbout, onToggleCommandPalette, onOpenFeedback, feedbackTestId, onOpenOnboarding, docsHref, accountHref, onCreateFolder, onCreateFromTemplate, onNewFile, onSaveFile, onImportFile, onCreateNew, onDeliverExport, onShareLink, onOpenHistory, derivedViewActive }, ref) {
+export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar({ autosave, onReload, onToggleHelp, onOpenAbout, onToggleCommandPalette, onOpenFeedback, feedbackTestId, onOpenOnboarding, docsHref, accountHref, onCreateFolder, onCreateFromTemplate, onNewFile, onSaveFile, onImportFile, onCreateNew, onDeliverExport, onShareLink, onOpenHistory, derivedViewActive, canWrite = true, newMapAreas }, ref) {
   const { t, locale, toggleLocale } = useLocale();
   const platform = usePlatform();
   const { theme, toggleTheme, customTheme, saveCustomTheme, resetCustomTheme } = useTheme();
@@ -140,7 +145,9 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState(false);
-  const onNew = useCallback(() => {
+  const readOnly = useMindMapStore((s) => s.readOnly);
+  const onNew = useCallback((filenameFor?: (filename: string) => string) => {
+    if (!canWrite) return;
     if (onCreateNew) {
       onCreateNew().catch((err) => console.error("[BloomMD] createNew error:", err));
       return;
@@ -164,7 +171,7 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
       "",
     ].join("\n");
 
-    const filename = `${slug}.md`;
+    const filename = filenameFor ? filenameFor(`${slug}.md`) : `${slug}.md`;
     const doc = parseFile(filename, markdown);
     // Select root node so user can immediately rename with the canvas shortcut.
     const selectRoot = () => setTimeout(() => {
@@ -181,7 +188,7 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
     setDocument(doc);
     platform.files.create(filename, serializeToMarkdown(doc)).catch((error: unknown) => console.error("[BloomMD] New map could not be saved:", error));
     selectRoot();
-  }, [t, setDocument, onNewFile, onCreateNew, platform]);
+  }, [canWrite, t, setDocument, onNewFile, onCreateNew, platform]);
 
   const onSave = useCallback(async () => {
     if (derivedViewActive || (document && isWorkspaceMindMap(document))) {
@@ -189,13 +196,14 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
       useMindMapStore.getState().setStatusMessage(t.derivedWorkspaceSave);
       return;
     }
-    if (!document) return;
+    if (!document || !canWrite) return;
     setSaving(true);
     setSaveError(false);
 
     try {
       if (onSaveFile) {
-        await onSaveFile(document);
+        // `false`: no checkmark.
+        if ((await onSaveFile(document)) === false) return;
       } else {
         const markdown = serializeToMarkdown(document);
         const filename = document.filePath.split("/").pop() || "mindmap.md";
@@ -211,7 +219,7 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
     } finally {
       setSaving(false);
     }
-  }, [derivedViewActive, document, onSaveFile, platform, setStorageMetadata, t.derivedWorkspaceSave]);
+  }, [canWrite, derivedViewActive, document, onSaveFile, platform, setStorageMetadata, t.derivedWorkspaceSave]);
 
   const [exportOpen, setExportOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
@@ -283,18 +291,19 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
   };
 
   const onImport = useCallback(async () => {
+    if (!canWrite) return;
     if (onImportFile) {
       await onImportFile();
       return;
     }
     fileInputRef.current?.click();
-  }, [onImportFile, setDocument, onNewFile]);
+  }, [canWrite, onImportFile, setDocument, onNewFile]);
 
   useImperativeHandle(ref, () => ({
     triggerImport: onImport,
     triggerExport: onExport,
     triggerSave: onSave,
-    triggerNew: onNew,
+    triggerNew: () => onNew(),
   }));
 
   const onFileSelected = useCallback(
@@ -318,7 +327,15 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
           }
           name = name.replace(/\.opml$/i, ".md");
         }
-        const doc = parseFile(name, raw);
+        let doc: ReturnType<typeof parseFile>;
+        try {
+          doc = parseFile(name, raw);
+        } catch (error) {
+          const issue = workspaceLoadIssue(name, error);
+          if (issue.kind !== "yaml") throw error;
+          setStatusMessage(`${name}: ${loadIssueExplanation(issue, locale)}`);
+          return;
+        }
         if (onNewFile) {
           Promise.resolve(onNewFile(doc)).catch((err: unknown) => console.error("Import save failed:", err));
           return;
@@ -333,7 +350,7 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
       reader.readAsText(file);
       e.target.value = "";
     },
-    [setDocument, onNewFile, platform, setStatusMessage, t.importOpmlFailed],
+    [setDocument, onNewFile, platform, setStatusMessage, locale, t.importOpmlFailed],
   );
 
   return (
@@ -350,19 +367,29 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
       <button
         type="button"
         data-testid="toolbar-new"
-        onClick={isOverview && onCreateFromTemplate ? onCreateFromTemplate : onNew}
-        className="inline-flex items-center gap-1 p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
+        onClick={isOverview && onCreateFromTemplate ? onCreateFromTemplate : () => onNew()}
+        disabled={!canWrite}
+        className="disabled:opacity-30 inline-flex items-center gap-1 p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
         title={isOverview ? t.newWorkspaceFile : `${t.newMindmap} (Cmd+N)`}
         aria-label={isOverview ? t.newWorkspaceFile : t.newMindmap}
       >
         <FilePlus size={18} />
         {isOverview && <span className="ml-1 text-xs">{t.newWorkspaceFile}</span>}
       </button>
+      {!isOverview && canWrite && newMapAreas && newMapAreas.length > 0 && (
+        <ToolbarMenu label={t.newMindmapInArea} Icon={FolderPlus} testId="toolbar-new-in-area">
+          {newMapAreas.map((entry) => (
+            <button key={entry.label} type="button" role="menuitem" className={toolbarMenuItemClass} onClick={() => onNew(entry.filenameFor)}>
+              {entry.label}
+            </button>
+          ))}
+        </ToolbarMenu>
+      )}
       {!isOverview && <button
         type="button"
         data-testid="toolbar-save"
         onClick={onSave}
-        disabled={!document || saving}
+        disabled={!document || saving || readOnly || !canWrite}
         className={`
           p-2 pointer-coarse:p-[13px] rounded-lg transition-all duration-150
           ${saveError
@@ -383,7 +410,8 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
         type="button"
         data-testid="toolbar-import"
         onClick={onImport}
-        className="inline-flex items-center gap-1 p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
+        disabled={!canWrite}
+        className="disabled:opacity-30 inline-flex items-center gap-1 p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
         title={`${t.importMd} (Cmd+I)`}
         aria-label={t.importMd}
       >

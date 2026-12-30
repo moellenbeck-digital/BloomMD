@@ -75,7 +75,7 @@ export function createSemanticBackend(config: SemanticBackendConfig, deps: Seman
         const question = await config.embed(query);
         if (!question || typeof question.modelId !== "string" || !question.modelId.trim() || !Array.isArray(question.vector)) return UNAVAILABLE;
         const answer = await semanticSearch(
-          { workspaceId: config.workspaceId, actor, vector: question.vector, modelId: question.modelId, minSimilarity, includeStale: options.includeStale },
+          { workspaceId: config.workspaceId, actor, vector: question.vector, modelId: question.modelId, minSimilarity, includeStale: options.includeStale, perCard: options.perCard === true },
           deps,
         );
         return {

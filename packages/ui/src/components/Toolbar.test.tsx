@@ -299,6 +299,46 @@ test("@t19 saving in the derived graph view shows the hint and writes nothing, e
   expect(container.querySelector(".lucide-check")).toBeNull();
 });
 
+async function renderToolbar(props: React.ComponentProps<typeof Toolbar>) {
+  const win = new Window({ url: "https://bloommd.test/app" });
+  globalThis.window = win as unknown as Window & typeof globalThis.window;
+  globalThis.document = win.document as unknown as Document;
+  globalThis.localStorage = win.localStorage;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const ref = createRef<ToolbarHandle>();
+  useMindMapStore.getState().setDocument(parseFile("plan.md", "# Plan\n"));
+  root = createRoot(container);
+  flushSync(() => root!.render(<Toolbar ref={ref} {...props} />));
+  const button = (testId: string) => container.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+  return { ref, container, button };
+}
+
+test("@t838 a viewer gets no active New, Save or Import, also not by shortcut", async () => {
+  let writes = 0;
+  const { ref, button } = await renderToolbar({ canWrite: false, onSaveFile: () => { writes += 1; }, onCreateNew: async () => { writes += 1; }, onImportFile: async () => { writes += 1; } });
+  for (const testId of ["toolbar-new", "toolbar-save", "toolbar-import"]) expect(button(testId)?.disabled).toBe(true);
+  ref.current!.triggerNew();
+  await ref.current!.triggerSave();
+  ref.current!.triggerImport();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(writes).toBe(0);
+});
+
+test("@t838 an editor keeps the buttons and can create a map in an area", async () => {
+  const created: string[] = [];
+  const { button, container } = await renderToolbar({
+    onNewFile: (doc) => { created.push(doc.filePath); },
+    newMapAreas: [{ label: "Team/ops", filenameFor: (filename) => `Team › ops – ${filename}` }],
+  });
+  for (const testId of ["toolbar-new", "toolbar-save", "toolbar-import"]) expect(button(testId)?.disabled).toBe(false);
+  flushSync(() => button("toolbar-new-in-area")!.click());
+  const item = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((entry) => entry.textContent === "Team/ops")!;
+  flushSync(() => item.click());
+  expect(created).toHaveLength(1);
+  expect(created[0]).toStartWith("Team › ops – mindmap-");
+});
+
 test("#882 a host that creates new maps gets the draft; the open document is left to the host", async () => {
   const win = new Window({ url: "https://bloommd.test/app" });
   globalThis.window = win as unknown as Window & typeof globalThis.window;
@@ -315,4 +355,44 @@ test("#882 a host that creates new maps gets the draft; the open document is lef
   await new Promise((resolve) => setTimeout(resolve, 150));
   expect(drafts).toHaveLength(1);
   expect(useMindMapStore.getState().document?.filePath).toBe("alpha.md");
+});
+
+test("importing a note with invalid YAML names the file and the reason (#1261)", async () => {
+  const win = new Window({ url: "https://bloommd.test/app" });
+  globalThis.window = win as unknown as Window & typeof globalThis.window;
+  globalThis.document = win.document as unknown as Document;
+  globalThis.localStorage = win.localStorage;
+  globalThis.FileReader = win.FileReader as unknown as typeof FileReader;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  let created = 0;
+  root = createRoot(container);
+  flushSync(() => root!.render(<Toolbar onNewFile={() => { created += 1; return true; }} />));
+
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const file = new win.File(["---\ntitle: Synthetic: broken\n---\n# Broken\n"], "broken.md", { type: "text/markdown" });
+  Object.defineProperty(input, "files", { configurable: true, value: [file] });
+  flushSync(() => { input.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event); });
+  for (let i = 0; i < 50 && !useMindMapStore.getState().statusMessage; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+
+  expect(useMindMapStore.getState().statusMessage).toStartWith("broken.md: ");
+  expect(useMindMapStore.getState().statusMessage).toContain("YAML");
+  expect(created).toBe(0);
+});
+
+test("a save reported as not done shows no success check", async () => {
+  const win = new Window({ url: "https://bloommd.test/desktop" });
+  globalThis.window = win as unknown as Window & typeof globalThis.window;
+  globalThis.document = win.document as unknown as Document;
+  globalThis.localStorage = win.localStorage;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const ref = createRef<ToolbarHandle>();
+  useMindMapStore.getState().setDocument(parseFile("digitaler-avatar.md", "# Digitaler Avatar\n"));
+  root = createRoot(container);
+  flushSync(() => root!.render(<Toolbar ref={ref} onSaveFile={async () => false} />));
+  await ref.current!.triggerSave();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  flushSync(() => {});
+  expect(container.querySelector(".lucide-check")).toBeNull();
 });

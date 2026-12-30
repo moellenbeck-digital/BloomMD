@@ -25,8 +25,9 @@ export {
 export { NOTE_HISTORY_LIMIT, sortRevisionsNewestFirst, type NoteHistorySource, type NoteRevision } from "./note-history";
 export { collapseUnchanged, diffLines, diffStats, type DiffKind, type DiffLine, type DiffStats } from "./diff";
 export { addNode, deleteNode, moveNode, renameNode } from "./operations";
-export { FileStore } from "./fileStore";
+export { FileStore, type FileWriteOptions } from "./fileStore";
 export { filenameForTitle, filenameForTitleInPath, normalizeMarkdownFilename, normalizeMarkdownPath, normalizeFolderPath, sanitizeMarkdownFilename, resolveMarkdownPath, resolveFolderPath } from "./paths";
+export { contentRevision, fileRevisionOf, overwritesForeignChange } from "./file-revision";
 export { documentToYDoc, yDocToDocument, yReplaceNodeEntry } from "./yjs-bridge";
 export {
   yAddNode,
@@ -211,8 +212,10 @@ export {
   type RankedNode,
 } from "./hybrid-ranking";
 export {
+  isKeywordSearchHintText,
   isQuestionLike,
   keywordSearchHint,
+  retiredSearchHint,
   KEYWORD_SEARCH_HINT,
   KEYWORD_SEARCH_HINTS,
   QUESTION_LIKE_MAX_WORDS,

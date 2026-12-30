@@ -87,6 +87,8 @@ export interface WikiExportPage {
   tags: string[];
   lifecycle: WikiPageStatus;
   trustTier: WikiTrustTier;
+  /** `superseded_by`: a path in the bundle or a URI. */
+  supersededBy: string | null;
   generated: WikiActorEvent | null;
   verified: WikiActorEvent[];
   staleAfter: string | null;
@@ -530,6 +532,7 @@ async function toExportPage(context: ExportContext, page: WikiPage, sourceHashes
     tags: Array.isArray(page.frontmatter.tags) ? page.frontmatter.tags.filter((tag): tag is string => typeof tag === "string") : [],
     lifecycle: page.status,
     trustTier: page.trustTier,
+    supersededBy: page.supersededBy,
     generated: page.generated,
     verified: page.verified,
     staleAfter: page.staleAfter,

@@ -2,12 +2,14 @@
  * `bloommd-wiki agent …`: run the knowledge MCP server for an agent and let the owner set its
  * rights, review proposals, read the change log and undo changes.
  */
+import { stat } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { isKnowledgeInputError, KNOWLEDGE_TASK_STATUSES } from "@bloommd/core/knowledge";
 import { isTeamName } from "@bloommd/core/knowledge-templates";
 import { areaCovers, isUnfinishedArea, normalizeAreaPath, strictAccessConfig, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
+import { noAccessNote } from "./access-hint";
 import { CloudAgentError, type CloudAgentToken } from "./cloud-agent";
 import { createCloudSemanticBackend } from "./cloud-semantic";
 import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand, type LearningDeps } from "./agent-learnings";
@@ -20,7 +22,10 @@ import { GateAccessDeniedError, GATE_LIMIT_DEFAULT, GATE_LIMIT_MAX, GATE_TEXT_MA
 import { KnowledgeService } from "./knowledge-service";
 import { CloudKnowledgeStore, nodeStateFiles, VaultKnowledgeStore, writeAccessConfig, type AgentAccessConfig } from "./knowledge-store";
 import { accessScope, AccessAudit, AGENT_KEY_ENV, GuardedVaultStore, readAgentsFile, readLegacyRights, resolveVaultIdentity, setAgentRights, setWithoutKey, VaultAgentsError } from "./vault-agents";
+import { releaseAsPerson } from "./release-as-person";
 import { runMcpServer } from "./mcp";
+import { compareStands, createStand, exportStand, importStand, listStands, resetToStand, showStand, STAND_COMMANDS, StandError, standContent, type StandContext } from "./agent-stand";
+import { exportLesestand, LesestandError } from "./agent-lesestand";
 
 export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
   agent mcp --vault <ordner> [--cloud <url> --workspace <id>] [--name <agent>] [--schleife-max <n>]
@@ -64,6 +69,56 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         Ausgabe: JSON. Eine Ablehnung des Befehls hat ok: false und einen maschinenlesbaren code (selbstfreigabe, kein_pruefer,
         nur_menschen, kein_recht, keine_wissens_map), Exitcode 1; die Map bleibt unverändert. Ändert sich der Text einer freigegebenen
         Map, steht sie wieder auf zur-freigabe (eine Änderung nur im Frontmatter ändert nichts). gate start liefert nur freigegebene Maps.
+  agent freigabe freigeben|ablehnen <vault> <pfad> --als <kennung> --anzeige <name> --version <v>
+        Für ein Programm, das den Vault einbettet: es entscheidet für eine Person, die es selbst angemeldet hat (BloomMD glaubt
+        ihm das). Nur der Owner (mit BLOOMMD_AGENT_KEY: code nur_owner, nichts geschrieben), nur Vault, kein MCP-Werkzeug.
+        <kennung> muss unter reviewers stehen; ohne Liste wird abgelehnt. Kennung und Name dürfen kein Agentenname sein.
+        freigegeben_von wird <name>. <v> ist die Version, die die Person gesehen hat. Wer selbst Geschriebenes (autor) freigibt,
+        erhält selbstfreigabe: true, ohne erkennbare Person als autor "unbekannt". Weitere code: kennung_ungueltig,
+        anzeige_ungueltig, agentenname, agenten_unlesbar, pruefliste_fehlt, pruefliste_ungueltig, kein_pruefer,
+        version_veraltet, keine_wissens_map, karte_nicht_gefunden, karte_nicht_beschreibbar, grund_ungueltig,
+        protokoll_fehlgeschlagen. Ein Feld warnung bei ok: true heißt: entschieden, aber Verlauf oder Protokoll unvollständig.
+        Optional --grund (eine Zeile, höchstens 500 Zeichen).
+  agent stand anlegen <name> <karte…> [--vault <ordner> | --cloud <url> [--workspace <id>]]
+        Freigegebener Stand (Ersatz für Lock-Dateien): schreibt die Karten unter dem Namen fest, je Karte Pfad, Hash
+        (contentRevision) und der Inhalt als Kopie (Manifest plus Markdown im Bereich Staende/<name>/, OKF v0.2).
+        Nur der Owner (Vault ohne BLOOMMD_AGENT_KEY, Cloud-Token ohne Beschränkung): mit Agentenschlüssel
+        ok: false, code nur_owner, Exitcode 1, nichts geschrieben. Ein vorhandener Name wird nie überschrieben.
+  agent stand liste                       (lesend, gleiche Ziel-Schalter)
+  agent stand zeigen <name> [--inhalt]      (lesend, gleiche Ziel-Schalter)
+  agent stand vergleich <a> <b>             (lesend, gleiche Ziel-Schalter)
+  agent stand export <name> <ordner>        (lesend, gleiche Ziel-Schalter)
+        Ein Agent sieht nur Karten, die seine Leserechte erlauben (Pfad wie beim Festschreiben); wie viele
+        ausgeblendet sind, steht in "ausgeblendet", nie ihr Pfad. vergleich: je Karte neu, entfernt, geaendert (alt, neu) oder gleich.
+        export schreibt ein OKF-v0.2-Bundle (index.md, log.md, stand.json als Manifest, karten/; bloommd-wiki lint findet nichts) in einen leeren oder neuen Ordner.
+  agent stand zuruecksetzen <name>          (nur Owner, wie anlegen)
+  agent stand import <ordner>               (nur Owner, wie anlegen)
+        zuruecksetzen schreibt die Karten des Stands als aktuellen Inhalt zurück (Historie: agent undo <changeId>);
+        fehlende Karten werden wieder angelegt, gleiche bleiben unberührt. import liest einen exportierten Ordner als Stand ein
+        (gleicher Name, gleiche Hashes; die Kopien müssen zum Hash im Manifest passen).
+        Ausgabe immer JSON; ein Fehler hat ok: false, code (ungueltiger_name, stand_unbekannt, stand_existiert, karte_fehlt,
+        stand_beschaedigt, nur_owner, ordner_nicht_leer, bundle_ungueltig, hash_stimmt_nicht) und Exitcode 1.
+  agent lesestand <vault> <ordner> [--fuer <agent>]   (lesend)
+        Schreibt alle für eine Identität lesbaren, freigegebenen und gültigen Karten unter ihrem Pfad in einen leeren
+        oder neuen Ordner außerhalb des Vaults, dazu die Liste lesestand.json. Mit BLOOMMD_AGENT_KEY gilt dessen Agent
+        (--fuer ist dann ein Fehler), ohne Schlüssel ist --fuer Pflicht; ein unbekannter Name liest nichts.
+        Verweise in nicht lesbare Bereiche werden in den üblichen Schreibweisen ersetzt; ein bloßer Name im Fließtext und
+        ungewöhnliche Kodierungen bleiben stehen. Ausgelassene Karten nur als Anzahl je Grund.
+        Ausgabe immer JSON; ein Fehler hat ok: false, code (schluessel_ungueltig, fuer_mit_schluessel, fuer_fehlt,
+        rechte_unlesbar, rechte_geaendert, vault_fehlt, ordner_ungueltig, ordner_nicht_leer, pfad_kollision,
+        karte_nicht_lesbar, karte_nicht_ersetzbar, name_reserviert, vault_zu_gross, vault_nicht_lesbar,
+        ordner_nicht_verfuegbar, protokoll_fehlgeschlagen, schreiben_fehlgeschlagen) und Exitcode 1; dann entsteht kein Ordner.
+  agent context --stand <name> [--vault <ordner> | --cloud <url> [--workspace <id>]]
+        Liefert genau die festgeschriebenen Inhalte des Stands (pfad, hash, inhalt), auch wenn die Karten seither
+        geändert wurden.
+  agent context [--bereich <Team/x>] [--max-zeichen <n>] [--vault <ordner> | --cloud <url> [--workspace <id>]]
+        Start-Wissen des Agenten in einem Aufruf (#1300, MCP: bloommd_agent_context): die Startseite <bereich>/Übersicht (Vorgabe: der
+        Team-Bereich des Agenten) und die Karten, auf die sie direkt verlinkt (eine Ebene). Als Anweisung zählt nur, was freigegeben ist:
+        status stable, Vertrauensstufe verified (kein verified, das der Agent selbst gesetzt hat), Freigabe freigegeben (#636), nicht
+        abgelaufen. Je Karte pfad, titel, typ (type im Kopf, z. B. skill), version, hash, gliederung; die Startseite zuerst. Alles andere
+        steht nur unter hinweise (pfad, grund), ohne Inhalt. --max-zeichen (Vorgabe 20000): was nicht ganz hineinpasst, steht unter
+        abgeschnitten, nie halb. Links in Bereiche ohne Leserecht zählen nur als ausgeblendet. Fehler mit ok: false und code
+        (startseite_fehlt, startseite_nicht_freigegeben, bereich_fehlt, limit_zu_klein, ungueltige_eingabe), Exitcode 1.
   agent setup <ziel> [--access <kein|read|propose|write>] [--area <Bereich>=<recht> …] [--agent <name|id>]
         Rechte des Agenten festlegen. Bereiche dürfen Unterbereiche sein (--area Learnings/dev-team=write);
         der längste passende Bereich gilt, ein Bereich ohne eigene Regel bekommt --access, ohne --access kein
@@ -348,13 +403,20 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       return runGate(rest);
     case "freigabe":
       return runRelease(rest);
+    case "stand":
+      return runStand(rest);
+    case "lesestand":
+      return runLesestand(rest);
+    case "context":
+      return runStand(["context", ...rest]);
     case "setup": {
       const { service } = await ownerTarget(rest, params);
       if (service.store.kind === "cloud") {
         const config = parseAccessConfig(rest, true);
         const token = await agentToken(service, flag(rest, "--agent"));
         await warnUnknownAreas(service, config);
-        console.log(JSON.stringify({ ok: true, agent: token.agentName, tokenId: token.tokenId, rights: await service.cloudAgent().setRights(token.tokenId, config) }, null, 2));
+        const rights = await service.cloudAgent().setRights(token.tokenId, config);
+        console.log(JSON.stringify({ ok: true, agent: token.agentName, tokenId: token.tokenId, rights, ...noAccessNote(rights) }, null, 2));
         return 0;
       }
       const code = await runVaultSetup(rest, service.store.stateDir);
@@ -503,6 +565,7 @@ const RELEASE_FLAGS = new Set(["--cloud", "--workspace", "--area", "--grund", "-
 /** `agent freigabe liste|beantragen|freigeben|ablehnen <ziel> [<pfad>]` (#636): the release of knowledge maps, see `KnowledgeService.decideRelease`. */
 async function runRelease(args: string[]): Promise<number> {
   const [sub, ...rest] = args;
+  if (rest.includes("--als") || rest.includes("--anzeige")) return runReleaseAsPerson(sub, rest);
   if (!sub || !(RELEASE_ACTIONS as readonly string[]).includes(sub)) throw new AgentUsageError(`Unbekannter Befehl: agent freigabe ${sub ?? "(keiner)"}. Möglich: ${RELEASE_ACTIONS.join(", ")}.`);
   const values = new Map<string, string>();
   const positional: string[] = [];
@@ -545,6 +608,156 @@ async function runRelease(args: string[]): Promise<number> {
   });
   console.log(JSON.stringify(result, null, 2));
   return "ok" in result && result.ok === false ? 1 : 0;
+}
+
+const PERSON_FLAGS = ["--als", "--anzeige", "--version"] as const;
+
+/** `agent freigabe freigeben|ablehnen <vault> <pfad> --als … --anzeige … --version …` (#1475), see `release-as-person.ts`. */
+async function runReleaseAsPerson(sub: string | undefined, args: string[]): Promise<number> {
+  // First of all: any set key, also an empty or wrong one, means an agent.
+  if (process.env[AGENT_KEY_ENV] !== undefined) {
+    console.log(JSON.stringify({ ok: false, code: "nur_owner", message: `Für eine Person entscheidet nur der Owner: ${AGENT_KEY_ENV} darf nicht gesetzt sein.` }, null, 2));
+    return 1;
+  }
+  if (sub !== "freigeben" && sub !== "ablehnen") throw new AgentUsageError("--als und --anzeige gehören nur zu agent freigabe freigeben und ablehnen.");
+  const values = new Map<string, string>();
+  const positional: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!arg.startsWith("--")) {
+      positional.push(arg);
+      continue;
+    }
+    if (arg !== "--grund" && !(PERSON_FLAGS as readonly string[]).includes(arg)) throw new AgentUsageError(`Schalter "${arg}" passt nicht zu --als. Möglich: ${PERSON_FLAGS.join(", ")}, --grund (nur Vault, kein --cloud).`);
+    const value = args[index + 1];
+    if (value === undefined || value.startsWith("--")) throw new AgentUsageError(`${arg} braucht einen Wert.`);
+    if (values.has(arg)) throw new AgentUsageError(`${arg} darf nur einmal vorkommen.`);
+    values.set(arg, value);
+    index += 1;
+  }
+  if (PERSON_FLAGS.some((name) => !values.has(name))) throw new AgentUsageError(`${PERSON_FLAGS.join(", ")} gehören zusammen.`);
+  const [vault, path, ...more] = positional;
+  if (!vault || !path || more.length > 0) throw new AgentUsageError(`agent freigabe ${sub} --als braucht den Vault-Ordner und den Pfad der Map.`);
+  if (!(await stat(vault).then((info) => info.isDirectory(), () => false))) throw new AgentUsageError(`Vault-Ordner nicht gefunden: ${vault}`);
+  const result = await releaseAsPerson({ vault: resolve(vault), path, action: sub, kennung: values.get("--als")!, anzeige: values.get("--anzeige")!, version: values.get("--version")!, reason: values.get("--grund") });
+  console.log(JSON.stringify(result, null, 2));
+  return result.ok ? 0 : 1;
+}
+
+const STAND_VALUE_FLAGS = new Set(["--vault", "--cloud", "--workspace", "--stand"]);
+/** Only for `agent context` without `--stand` (#1300). */
+const CONTEXT_VALUE_FLAGS = new Set(["--bereich", "--max-zeichen"]);
+
+/** The caller of a stand command: the owner (a vault without agent key, an unlimited cloud token) or an agent with its rights. */
+async function standContext(values: Map<string, string>): Promise<StandContext> {
+  const cloud = values.get("--cloud");
+  if (cloud) {
+    const token = process.env.BLOOMMD_TOKEN?.trim();
+    if (!token) throw new AgentUsageError("--cloud braucht ein Zugriffstoken in BLOOMMD_TOKEN (nie als Argument).");
+    const service = cloudService(cloud, values.get("--workspace"), token, "Agent");
+    await announceLegacy(["--cloud", cloud, ...(values.has("--workspace") ? ["--workspace", values.get("--workspace")!] : [])], service);
+    return { service, store: service.store, owner: (await service.cloudAgent().selfRights()).unrestricted };
+  }
+  const vault = values.get("--vault");
+  if (!vault) throw new AgentUsageError("Ziel fehlt: --vault <ordner> oder --cloud <url> [--workspace <id>].");
+  const key = process.env[AGENT_KEY_ENV];
+  // As for the search (#668): only without the variable is the caller the person. Every key, even an unknown or empty one, is an agent.
+  if (key === undefined) {
+    const service = vaultService(vault);
+    return { service, store: service.store, owner: true };
+  }
+  return { service: await agentVaultService(vault, "Agent", key), store: new VaultKnowledgeStore(resolve(vault)), owner: false };
+}
+
+/** `agent lesestand <vault> <ordner> [--fuer <agent>]` (#1474): see `agent-lesestand.ts`. JSON on stdout, a refusal is `ok: false` with `code`, exit 1. */
+async function runLesestand(args: string[]): Promise<number> {
+  const positionals: string[] = [];
+  let fuer: string | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--fuer") {
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith("--")) throw new AgentUsageError("--fuer braucht einen Wert.");
+      if (fuer !== undefined) throw new AgentUsageError("--fuer darf nur einmal vorkommen.");
+      fuer = value;
+      index += 1;
+    } else if (arg.startsWith("--")) {
+      throw new AgentUsageError(`Unbekannter Schalter "${arg}" für agent lesestand.`);
+    } else {
+      positionals.push(arg);
+    }
+  }
+  const [vault, ordner] = positionals;
+  if (positionals.length !== 2 || !vault || !ordner) throw new AgentUsageError("agent lesestand <vault> <ordner> [--fuer <agent>]");
+  try {
+    const result = await exportLesestand({ vault, ordner, fuer, key: process.env[AGENT_KEY_ENV], agentService: (dir, key) => agentVaultService(dir, "Agent", key) });
+    console.log(JSON.stringify(result, null, 2));
+    return 0;
+  } catch (error) {
+    if (!(error instanceof LesestandError)) throw error;
+    console.log(JSON.stringify({ ok: false, code: error.code, fehler: error.message }, null, 2));
+    return 1;
+  }
+}
+
+/** `agent stand <befehl> …` and `agent context --stand <name>` (#1299): see `agent-stand.ts`. JSON on stdout, a refusal is `ok: false` with `code`, exit 1. */
+async function runStand(args: string[]): Promise<number> {
+  const [sub, ...rest] = args;
+  const isContext = sub === "context";
+  if (!isContext && !(STAND_COMMANDS as readonly string[]).includes(sub ?? "")) throw new AgentUsageError(`Unbekannter Befehl: agent stand ${sub ?? "(keiner)"}. Möglich: ${STAND_COMMANDS.join(", ")}.`);
+  const values = new Map<string, string>();
+  const positionals: string[] = [];
+  let withContent = false;
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index]!;
+    if (arg === "--inhalt" && sub === "zeigen") {
+      withContent = true;
+    } else if (arg.startsWith("--")) {
+      if (!(STAND_VALUE_FLAGS.has(arg) || (isContext && CONTEXT_VALUE_FLAGS.has(arg))) || (arg === "--stand" && !isContext)) throw new AgentUsageError(`Unbekannter Schalter "${arg}" für agent ${isContext ? "context" : `stand ${sub}`}.`);
+      const value = rest[index + 1];
+      if (value === undefined || value.startsWith("--")) throw new AgentUsageError(`${arg} braucht einen Wert.`);
+      if (values.has(arg)) throw new AgentUsageError(`${arg} darf nur einmal vorkommen.`);
+      values.set(arg, value);
+      index += 1;
+    } else {
+      positionals.push(arg);
+    }
+  }
+  if (values.has("--workspace") && !values.has("--cloud")) throw new AgentUsageError("--workspace gehört zu --cloud <url>.");
+  const arity: Record<string, [number, number]> = { anlegen: [2, Infinity], liste: [0, 0], zeigen: [1, 1], vergleich: [2, 2], zuruecksetzen: [1, 1], export: [2, 2], import: [1, 1], context: [0, 0] };
+  const [min, max] = arity[sub!]!;
+  if (positionals.length < min || positionals.length > max) throw new AgentUsageError(`agent stand ${sub}: falsche Anzahl Angaben. ${sub === "anlegen" ? "agent stand anlegen <name> <karte…>" : sub === "vergleich" ? "agent stand vergleich <a> <b>" : sub === "export" ? "agent stand export <name> <ordner>" : sub === "import" ? "agent stand import <ordner>" : sub === "liste" ? "agent stand liste" : `agent stand ${sub} <name>`}`);
+  const print = (result: unknown): number => {
+    console.log(JSON.stringify(result, null, 2));
+    return 0;
+  };
+  try {
+    if (isContext && values.has("--stand") && (values.has("--bereich") || values.has("--max-zeichen"))) throw new AgentUsageError("--stand liefert genau den eingefrorenen Stand; --bereich und --max-zeichen gehören zu agent context ohne --stand.");
+    const context = await standContext(values);
+    return await accessScope(`agent ${isContext ? "context" : `stand ${sub}`}`, async () => {
+      if (isContext && !values.has("--stand")) {
+        // #1300: the start knowledge of the agent: start page and the released cards it links to.
+        const result = await context.service.agentContext({ bereich: values.get("--bereich"), maxZeichen: values.get("--max-zeichen") });
+        console.log(JSON.stringify(result, null, 2));
+        return result.ok ? 0 : 1;
+      }
+      if (isContext) return print(await standContent(context, values.get("--stand")!));
+      const [first = "", second = ""] = positionals;
+      switch (sub) {
+        case "anlegen": return print(await createStand(context, first, positionals.slice(1)));
+        case "liste": return print(await listStands(context));
+        case "zeigen": return print(await showStand(context, first, { inhalt: withContent }));
+        case "vergleich": return print(await compareStands(context, first, second));
+        case "zuruecksetzen": return print(await resetToStand(context, first));
+        case "export": return print(await exportStand(context, first, second));
+        default: return print(await importStand(context, first));
+      }
+    });
+  } catch (error) {
+    if (!(error instanceof StandError)) throw error;
+    console.log(JSON.stringify({ ok: false, code: error.code, fehler: error.message, ...error.extra }, null, 2));
+    return 1;
+  }
 }
 
 /** `agent gate start|finish <ziel> …`: the gate before and after the work, see `KnowledgeService.gateStart` and `gateFinish`. */
@@ -634,6 +847,7 @@ async function runVaultSetup(rest: string[], stateDir: string): Promise<number> 
         agent: result.record.name,
         angelegt: result.created,
         rights: { access: result.record.access, areas: result.record.areas },
+        ...noAccessNote(result.record),
         ...(result.key
           ? { schluessel: result.key, hinweis: `Der Schlüssel wird nur jetzt angezeigt und nicht gespeichert (nur sein Hash). Der Agent bekommt ihn in ${AGENT_KEY_ENV}; ein alter Schlüssel dieses Agenten ist damit ungültig.` }
           : { hinweis: "Schlüssel unverändert; nur die Rechte dieses Agenten wurden geändert." }),

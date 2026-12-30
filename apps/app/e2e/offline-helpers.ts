@@ -53,8 +53,11 @@ export interface Client {
   /** Number of server frames of the current connection that are held back right now. */
   heldServerFrames(): number;
   goOnline(): Promise<void>;
-  /** Interrupts the established connection once; the provider reconnects by itself. */
-  dropConnection(): Promise<void>;
+  /**
+   * Interrupts the established connection once; the provider reconnects by itself. With a close code the
+   * provider treats as final (e.g. 4004) it gives up instead and shows "Reconnect".
+   */
+  dropConnection(code?: number): Promise<void>;
   /** Goes back online, waits until the provider has reached the sync server, then cuts the connection again (and keeps it cut). */
   reconnectThenCut(): Promise<void>;
   close(): Promise<void>;
@@ -197,6 +200,10 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
   }, `Gerät ${label}`);
 
   if (signup) {
+    // Sign-up and mail confirmation are rate limited per client address too (20 per hour). Each new account counts
+    // for its own address, so that a suite with more than 20 cases is not refused (honoured outside production).
+    const address = clientAddress();
+    await page.route(/\/api\/auth\/(signup|verify-email)/, (route) => route.continue({ headers: { ...route.request().headers(), "x-forwarded-for": address } }));
     await page.goto(`/signup?next=%2Fapp%3Flang%3Den&lang=en`);
     await page.getByLabel("Name").fill("Offline Test");
     await page.getByLabel("Email").fill(run.email);
@@ -268,12 +275,16 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
       await state.route?.close({ code: 1000, reason: "cut during reconnect" });
       await expect(page.getByTestId("sync-status")).not.toContainText("Synced");
     },
-    async dropConnection() {
+    async dropConnection(code = 1000) {
       if (!state.route) throw new Error("No active sync WebSocket route found.");
-      await state.route.close({ code: 1000, reason: "test interruption" });
+      await state.route.close({ code, reason: "test interruption" });
     },
     close: () => context.close(),
   };
+}
+
+function clientAddress() {
+  return `10.48.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
 }
 
 /** Opens the confirmation link of the signup mail (outbox file of the E2E test mode) and logs the account in. */
@@ -281,10 +292,10 @@ async function confirmAndLogin(page: Page, email: string) {
   await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `confirmation mail to ${email}`, timeout: 15_000 }).not.toBeNull();
   await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
   const origin = new URL(page.url()).origin;
-  // Each case logs in once, all from this machine: an own source address per login keeps the suite below the limit per
-  // address (10 in 15 minutes), however its cases fall into those windows. The dev server takes the header as given.
-  const source = `198.51.100.${1 + Math.floor(Math.random() * 254)}`;
-  const response = await page.request.post("/api/auth/login", { headers: { Origin: origin, "x-forwarded-for": source }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+  // Sign-in is rate limited per client address (10 per 15 minutes) and every case signs in from localhost, so a
+  // suite with more cases would be refused. Each sign-in counts for its own address (honoured outside production).
+  const client = clientAddress();
+  const response = await page.request.post("/api/auth/login", { headers: { Origin: origin, "x-forwarded-for": client }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(response.status(), "login").toBe(303);
   expect(decodeURIComponent(response.headers().location ?? ""), "login redirect").not.toContain("error");
   await page.goto("/app?lang=en");

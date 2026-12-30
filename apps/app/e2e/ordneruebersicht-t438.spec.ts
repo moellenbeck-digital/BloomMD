@@ -68,7 +68,7 @@ async function prepare(page: Page, locale: "de" | "en") {
       constructor(readonly name: string, private readonly path: string) {}
       async getFile() {
         const path = this.path;
-        return { text: async () => files[path] ?? "" };
+        return { arrayBuffer: async () => new TextEncoder().encode(files[path] ?? "").buffer, text: async () => files[path] ?? "" };
       }
       async queryPermission(options?: { mode?: string }) {
         return options?.mode === "readwrite" ? state.readwrite : state.read;

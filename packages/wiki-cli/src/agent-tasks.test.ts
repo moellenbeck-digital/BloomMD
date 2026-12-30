@@ -374,7 +374,7 @@ describe("bloommd_tasks and bloommd_decisions: filter, citation and parameter ch
 
   test("an unknown parameter is refused and the error names the allowed ones", async () => {
     const { call } = await withDecisions();
-    await expect(call("bloommd_decisions", { state: "proposed" })).rejects.toThrow('Unknown parameter "state" for bloommd_decisions. Allowed: area, decision, loop, target.');
+    await expect(call("bloommd_decisions", { state: "proposed" })).rejects.toThrow('Unknown parameter "state" for bloommd_decisions. Allowed: area, decision, forAgent, loop, target.');
     await expect(call("bloommd_decisions", { includeDone: true })).rejects.toThrow(/Unknown parameter "includeDone"/);
     for (const key of ["state", "limit", "reason", "source", "toString"]) {
       await expect(call("bloommd_tasks", { [key]: "x" })).rejects.toThrow(`Unknown parameter "${key}" for bloommd_tasks.`);
@@ -390,11 +390,11 @@ describe("bloommd_tasks and bloommd_decisions: filter, citation and parameter ch
     await expect(call("bloommd_decisions", { target: "disk" })).rejects.toThrow(/"target" must be one of vault, cloud/);
   });
 
-  test("every parameter of the two schemas is accepted, and only these two tools are strict", async () => {
+  test("every parameter of the two schemas is accepted; reads refuse an unknown name", async () => {
     const { call } = await withDecisions();
     await call("bloommd_tasks", { area: "Arbeit", includeDone: false, owner: "Max", assignee: "max", dueBefore: "2026-10-05", includeUndated: false, target: "vault" });
     await call("bloommd_decisions", { area: "Arbeit", decision: "accepted", target: "vault" });
-    await call("bloommd_overview", { unbekannt: true });
+    await expect(call("bloommd_overview", { unbekannt: true })).rejects.toThrow('bloommd_overview does not support "unbekannt".');
   });
 });
 

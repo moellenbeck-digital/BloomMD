@@ -469,7 +469,7 @@ export function wikiLinks(markdown: string): WikiLink[] {
   const links: WikiLink[] = [];
   const seen = new Set<string>();
   // `![[…]]` embeds (images, drawings) are content, not links. No lookbehind: older iOS WebKit lacks it.
-  for (const match of markdown.matchAll(/(!?)\[\[([^\]|]+)(?:\|([^\]]+))?]]/g)) {
+  for (const match of markdown.matchAll(/(!?)\[\[([^\]|]+?)(?:\\?\|([^\]]+))?]]/g)) {
     if (match[1]) continue;
     const target = (match[2] ?? "").trim();
     const label = (match[3] ?? target).trim();
@@ -1449,7 +1449,7 @@ function Inspector({
             </>
           )}
           <label className="bloommd-editor-label" htmlFor="bloommd-task-due">Due</label>
-          <input id="bloommd-task-due" type="date" key={`due-${metadataDraft.due ?? ""}`} defaultValue={metadataDraft.due ?? ""} onBlur={(event) => commitTaskFact("due", event.target.value)} onChange={(event) => { if (!event.target.value || /^\d{4}-\d{2}-\d{2}$/.test(event.target.value)) commitTaskFact("due", event.target.value); }} />
+          <input id="bloommd-task-due" type="date" key={`due-${metadataDraft.due ?? ""}`} defaultValue={metadataDraft.due ?? ""} onBlur={(event) => { if (!event.target.validity?.badInput) commitTaskFact("due", event.target.value); }} onChange={(event) => { if (!event.target.validity?.badInput && (!event.target.value || /^\d{4}-\d{2}-\d{2}$/.test(event.target.value))) commitTaskFact("due", event.target.value); }} />
           <label className="bloommd-editor-label" htmlFor="bloommd-task-assignee">Responsible</label>
           <input id="bloommd-task-assignee" key={`assignee-${metadataDraft.assignee ?? ""}`} defaultValue={metadataDraft.assignee ?? ""} placeholder="Name" maxLength={120} onBlur={(event) => commitTaskFact("assignee", event.target.value)} />
         </section>
@@ -3110,6 +3110,7 @@ function CanvasInner(props: CanvasProps) {
               <button type="button" onClick={() => setRevealed(new Set())} disabled={progress.revealed === 0}><RotateCcw size={14} /> Reset</button>
               {learning && learnSummary && (
                 <LearningStatus
+                  key={props.filePath}
                   summary={learnSummary}
                   spaced={spaced}
                   order={order}

@@ -1,7 +1,9 @@
+import { contentRevision } from "@bloommd/core";
 import { parseFile, serializeForTransport, serializeToMarkdown } from "@bloommd/core/parser";
 import { cloudFilenameFromPath } from "@bloommd/core/agent-ledger";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
 import type { MindMapNode } from "@bloommd/core/types";
+import { workspaceLoadIssue } from "@bloommd/core/browser";
 import { NextResponse } from "next/server";
 import { getApiRequestIdentity } from "../../../../lib/auth";
 import { auditAgentWrite } from "../../../../lib/agent-audit";
@@ -38,17 +40,31 @@ function readOnlyResponse() {
   return NextResponse.json({ error: "This map is read-only for your access.", code: "READ_ONLY" }, { status: 403 });
 }
 
+/** Names the file and the reason, without parser snippets or absolute paths (#1261). */
+function invalidYamlResponse(filename: string, error: unknown) {
+  if (!(error instanceof Error) || error.name !== "YAMLException") return null;
+  return NextResponse.json(
+    { error: `${filename}: the YAML header is invalid. The file stays unchanged.`, code: "INVALID_YAML", loadIssue: workspaceLoadIssue(filename, error) },
+    { status: 422 },
+  );
+}
+
 interface RouteParams {
   params: Promise<{ filename: string }>;
 }
 
 // GET /api/mindmaps/:filename → read mindmap as JSON tree
+// GET /api/mindmaps/:filename?format=markdown → the same map as raw Markdown with front matter (text/markdown)
 export async function GET(request: Request, { params }: RouteParams) {
   const identity = await getApiRequestIdentity(request);
   if (!identity) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { filename } = await params;
+  const format = new URL(request.url).searchParams.get("format");
+  if (format !== null && format !== "markdown" && format !== "json") {
+    return NextResponse.json({ error: `Unknown format "${format.slice(0, 40)}". Use format=markdown or leave it out for JSON.`, code: "UNKNOWN_FORMAT" }, { status: 400 });
+  }
 
   let store: Awaited<ReturnType<typeof getMindmapStorage>>;
   try {
@@ -60,6 +76,10 @@ export async function GET(request: Request, { params }: RouteParams) {
 
   try {
     const doc = await store.read(filename);
+    // Same read, same rights, same 404: only the shape of the answer differs. User-facing Markdown carries no node ids.
+    if (format === "markdown") {
+      return new Response(serializeToMarkdown(doc), { headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+    }
     return NextResponse.json({
       filePath: doc.filePath,
       frontmatter: doc.frontmatter,
@@ -67,10 +87,11 @@ export async function GET(request: Request, { params }: RouteParams) {
       rootId: doc.rootId,
       preamble: doc.preamble ?? "",
       storage: doc.storage,
+      ...(doc.storage ? {} : { fileRevision: contentRevision(serializeToMarkdown(doc)) }),
     });
   } catch (err) {
     console.error("[BloomMD] Mindmap read failed:", err instanceof Error ? err.name : "unknown");
-    return NextResponse.json({ error: "Mindmap not found." }, { status: 404 });
+    return invalidYamlResponse(filename, err) ?? NextResponse.json({ error: "Mindmap not found." }, { status: 404 });
   }
 }
 
@@ -91,9 +112,16 @@ export async function PUT(request: Request, { params }: RouteParams) {
       console.error("[BloomMD] Mindmap workspace resolution failed:", err instanceof Error ? err.name : "unknown");
       return workspaceErrorResponse(err, "Mindmap not found.");
     }
-    const { markdown, expectedVersion, overwrite, agentMeta } = await readJsonBody<{ markdown?: string; expectedVersion?: number; overwrite?: boolean; agentMeta?: unknown }>(request, 11 * 1024 * 1024);
+    const { markdown, expectedVersion, baseRevisions, overwrite, agentMeta } = await readJsonBody<{ markdown?: string; expectedVersion?: number; baseRevisions?: unknown; overwrite?: boolean; agentMeta?: unknown }>(request, 11 * 1024 * 1024);
     if (!markdown) return NextResponse.json({ error: "markdown field is required" }, { status: 400 });
-    const current = await store.read(filename);
+    let current: Awaited<ReturnType<typeof store.read>>;
+    try {
+      current = await store.read(filename);
+    } catch (err) {
+      const invalid = invalidYamlResponse(filename, err);
+      if (invalid) return invalid;
+      throw err;
+    }
     if (current.storage?.mode === "database") {
       if (!identity.userId) {
         return NextResponse.json({ error: "Cloud document sync requires an authenticated user.", code: "SYNC_MUTATION_UNAVAILABLE" }, { status: 503 });
@@ -159,12 +187,26 @@ export async function PUT(request: Request, { params }: RouteParams) {
     if (doc.storage && expectedVersion != null && !overwrite) {
       doc.storage = { ...doc.storage, version: expectedVersion };
     }
-    const saved = await store.write(doc);
+    // A file has no version counter: the client names the content it may write over (#1251). A
+    // client that names none (mobile, desktop) writes as before. Checked under the file's lock, so
+    // nothing can change the file between the check and the write.
+    // Parsed like a read, so the revision is the one GET hands out for this content.
+    const revisionOf = (text: string) => contentRevision(serializeToMarkdown(parseFile(current.filePath, text)));
+    const written = doc.storage ? undefined : revisionOf(serializeToMarkdown(doc));
+    const precondition = !doc.storage && !overwrite && Array.isArray(baseRevisions)
+      ? (onDisk: string | null) => {
+          const stored = onDisk === null ? null : revisionOf(onDisk);
+          if (stored === null || (!baseRevisions.includes(stored) && stored !== written)) throw new Error("VERSION_CONFLICT");
+        }
+      : undefined;
+    const saved = await store.write(doc, { precondition });
 
     return NextResponse.json({
       filePath: saved.filePath,
       frontmatter: saved.frontmatter,
       storage: saved.storage,
+      // The revision of what this request wrote: the file may already hold a later change.
+      ...(saved.storage ? {} : { fileRevision: written }),
     });
   } catch (err) {
     if (err instanceof RequestSecurityError) return NextResponse.json({ error: err.message }, { status: err.status });

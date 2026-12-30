@@ -204,3 +204,56 @@ test("node search reveals a collapsed branch and brings the selection back", asy
   await expect(target).toBeInViewport();
   await page.screenshot({ path: test.info().outputPath("node-search-result.png") });
 });
+
+/** A note with a broken YAML header cannot be imported; it is put into the app folder directly (#1261). */
+const BROKEN_NOTE = "---\ntitle: Synthetic: broken\n---\n# Broken\n";
+
+async function openEmptyApp(page: Page) {
+  await page.addInitScript(() => window.localStorage.setItem("bloommd-locale", "de"));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Keine Mindmap geöffnet" })).toBeVisible();
+}
+
+/** The record of a file in the web storage of @capacitor/filesystem. */
+async function storedFile(page: Page, path: string, content?: string): Promise<string | null> {
+  return page.evaluate(async ({ path, content }) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open("Disc");
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const store = db.transaction("FileStorage", "readwrite").objectStore("FileStorage");
+    const done = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    if (content !== undefined) {
+      const now = Date.now();
+      await done(store.put({ path, folder: path.slice(0, path.lastIndexOf("/")), type: "file", size: content.length, ctime: now, mtime: now, content }));
+    }
+    const record = await done<{ content?: string } | undefined>(store.get(path));
+    db.close();
+    return record?.content ?? null;
+  }, { path, content });
+}
+
+test("importing a note with invalid YAML names the file and the reason (#1261)", async ({ page }) => {
+  await openEmptyApp(page);
+  await page.locator('input[type="file"]').setInputFiles({ name: "Kaputt.md", mimeType: "text/markdown", buffer: Buffer.from(BROKEN_NOTE) });
+  await expect(page.getByText(/Kaputt\.md: Die YAML-Kopfdaten sind ungültig/)).toBeVisible();
+});
+
+test("a new note never replaces a broken note of the same name (#1261)", async ({ page }) => {
+  await openEmptyApp(page);
+  await storedFile(page, "/DOCUMENTS/bloommd/broken.md", BROKEN_NOTE);
+  await page.reload();
+  await page.getByTestId("mobile-files-toggle").tap();
+  // The seeded note is there and reported; without this the test would pass or fail for the wrong reason.
+  await expect(page.getByTestId("local-workspace-load-error")).toBeVisible();
+  await page.getByTestId("mobile-new-map").tap();
+  await page.getByTestId("create-entry-name").fill("broken");
+  await page.getByTestId("create-entry-submit").tap();
+
+  await expect(page.getByTestId("create-entry-error")).toContainText("broken.md");
+  expect(await storedFile(page, "/DOCUMENTS/bloommd/broken.md")).toBe(BROKEN_NOTE);
+});

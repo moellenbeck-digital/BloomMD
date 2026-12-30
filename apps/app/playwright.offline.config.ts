@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { nextDevCommand } from "./playwright-server";
+import { firstFailureTrace, nextDevCommand } from "./playwright-server";
 
 const WEB_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_PORT ?? 3612);
 const SYNC_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_SYNC_PORT ?? 4612);
@@ -15,7 +15,7 @@ export default defineConfig({
   testDir: "./e2e",
   // Cases of offline-collaboration.spec.ts that only the cloud config runs (#492).
   grepInvert: /@cloud-only/,
-  testMatch: /(?:offline-(?:collaboration|first-sync-t(?:529|551)|crossed-moves-t860)|sync-first-edits-t1060|sync-shared-history-t861|sync-reopen-t1213|sync-one-connection-t1220)\.spec\.ts/,
+  testMatch: /(?:offline-(?:collaboration|first-sync-t(?:529|551)|crossed-moves-t860)|offline-file-conflict-t1251|open-field-reload-t1305|metadaten-unberuehrt-t1462|sync-first-edits-t1060|sync-shared-history-t861|sync-reopen-t1213)\.spec\.ts/,
   // Reset (see docs/offline-konflikt.md): test room, snapshots and starting files are recreated.
   globalSetup: "./playwright-offline-setup.ts",
   timeout: 180_000,
@@ -26,7 +26,7 @@ export default defineConfig({
   reporter: [["list"], ["html", { open: "never", outputFolder: "playwright-report-offline" }]],
   use: {
     baseURL,
-    trace: "on-first-retry",
+    trace: firstFailureTrace,
     screenshot: "only-on-failure",
     ...devices["Desktop Chrome"],
     viewport: { width: 1280, height: 800 },

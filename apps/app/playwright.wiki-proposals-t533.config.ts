@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import { t698Metadata } from "./e2e/wiki-abnahme-t698-metadata";
 import { prepareT533, T533_PROPOSALS_DIR, T533_WIKI_DIR } from "./e2e/wiki-proposals-t533-paths";
 import { nextDevCommand } from "./playwright-server";
 
@@ -20,6 +21,8 @@ prepareT533();
 export default defineConfig({
   testDir: "./e2e",
   testMatch: /wiki-proposals-t533\.spec\.ts/,
+  // Der Bericht dieses Laufs geht mit in `wiki:abnahme --e2e-bericht` (K3b); die Angaben gleichen die der anderen Berichte.
+  metadata: t698Metadata("lokal", baseURL),
   timeout: 90_000,
   expect: { timeout: 10_000 },
   fullyParallel: false,

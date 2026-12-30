@@ -27,10 +27,13 @@ import {
   type Kriterium, type Optionen, type Status, type Zeile,
 } from "./auswertung";
 import { leseHilfe, pruefeDoku } from "./doku-befehle";
+import { e2eZeilen, pruefeBerichte, type PwBericht } from "./e2e-bericht";
 import {
   PRUEFER, REFERENZ_BUNDLE, REFERENZ_QUELLEN, REPO, SOLL_SEITEN, STUFEN_NAME, UEBERHOLT_SEITE, W_FRAGEN, leseBefundArten, schreibeFehlerbundle,
   vergleicheBefunde, type SollBefund, type Stufe,
 } from "./referenz";
+
+import { renderSample, evaluateSample, type Stichzitat } from "./zitate";
 
 export { AufrufFehler, leseOptionen };
 
@@ -1035,11 +1038,27 @@ async function k8(ctx: Kontext): Promise<Zeile[]> {
     if (passend) top5 += 1;
     else ctx.funde.push(`K8: ${frage.id} „${frage.begriff}“ erwartet ${frage.seite} § ${frage.abschnitt}, Top 5: ${treffer.slice(0, 5).map((hit) => `${hit.path} § „${hit.citation?.section.heading ?? "–"}“ Zeile ${hit.citation?.line ?? "–"} „${hit.citation?.excerpt ?? ""}“`).join("; ")}`);
   }
+  const zitate: Stichzitat[] = W_FRAGEN.flatMap(frage => (lauf.ergebnisse.get(frage.id) ?? []).slice(0, 1).flatMap(hit => {
+    if (!hit.citation) return [];
+    const datei = path.join(lauf.bundle, hit.path);
+    const zeilen = existsSync(datei) ? readFileSync(datei, "utf8").split(/\r?\n/) : [];
+    const nr = hit.citation.line;
+    return [{
+      frage: frage.begriff, quelle: hit.path, abschnitt: hit.citation.section.heading, aussage: hit.citation.excerpt,
+      pfad: `scripts/wiki-abnahme/referenz/bundle/${hit.path}`, zeile: nr, quellzeile: nr ? zeilen[nr - 1] : undefined,
+      erwartet: `${frage.seite} § ${frage.abschnitt}`,
+    }];
+  }));
+  if (ctx.optionen.stichprobe) {
+    // Never overwrite a human review.
+    writeFileSync(ctx.optionen.stichprobe, renderSample(zitate), { flag: "wx" });
+  }
+  const bewertung = evaluateSample(ctx.optionen.bewertung ? readFileSync(ctx.optionen.bewertung, "utf8") : null, zitate);
   const n = W_FRAGEN.length;
   return [
     zeile("K8a", "Trefferquote Recall@5 (W1–W20, Seite und Abschnitt)", anteil(top5, n), "≥ 0,80", "Mindestwert", schwellenStatus(top5 / n, "Mindestwert", 0.8), n),
     zeile("K8b", "Falschverweigerung (kein Treffer oder Fehler)", anteil(verweigert, n), "≤ 0,10", "Höchstwert", schwellenStatus(verweigert / n, "Höchstwert", 0.1), n),
-    zeile("K8c", "Zitatgenauigkeit inhaltlich (T4)", "–", "≥ 0,90", "Mindestwert", "nicht messbar — Stichprobe Mensch", 0),
+    zeile("K8c", "Zitatgenauigkeit inhaltlich (T4)", bewertung.messwert, "≥ 0,90", "Mindestwert", bewertung.status, bewertung.bewertet),
   ];
 }
 
@@ -1405,8 +1424,8 @@ export interface Messergebnis {
   bericht: string;
 }
 
-async function gitSha(): Promise<string> {
-  const aufruf = await cli(["rev-parse", "--short", "HEAD"], ["git"]).catch(() => null);
+async function gitSha(voll = false): Promise<string> {
+  const aufruf = await cli(["rev-parse", ...(voll ? [] : ["--short"]), "HEAD"], ["git"]).catch(() => null);
   return aufruf?.exit === 0 ? aufruf.stdout.trim() : "unbekannt";
 }
 
@@ -1467,6 +1486,35 @@ export async function messlauf(optionen: Optionen): Promise<Messergebnis> {
   // Der Abbruch-Handler beendet den Prozess; bis dahin gibt der Lauf kein Ergebnis aus.
   if (abgebrochen) await new Promise<never>(() => setInterval(() => undefined, 1000));
   if (existsSync(tmp)) ctx.ungueltig.push(`Temp-Verzeichnis nicht aufgeräumt: ${tmp}`);
+  // #698: Die Server-Zeilen K3b, K4f, K6b, K9b, K10d kommen aus den Playwright-Berichten (`--e2e-bericht`). Ohne Bericht bleiben sie „nicht messbar“.
+  if (optionen.e2eBerichte.length > 0) {
+    const berichte: PwBericht[] = [];
+    for (const datei of optionen.e2eBerichte) {
+      try {
+        berichte.push(JSON.parse(readFileSync(datei, "utf8")) as PwBericht);
+      } catch (fehler) {
+        ctx.ungueltig.push(`--e2e-bericht ${datei}: kein lesbarer Playwright-JSON-Bericht (${(fehler as Error).message})`);
+      }
+    }
+    // Berichte ohne passende Angaben (Commit, Ziel, Zeitpunkt, Ort) oder mit Fehlern gelten nicht: alle fünf Zeilen werden „Messung ungültig“.
+    const commit = await gitSha(true);
+    const probleme = pruefeBerichte(berichte, { commit, jetzt: Date.now() });
+    if (commit === "unbekannt") probleme.push("Commit des Messlaufs unbekannt (git rev-parse HEAD schlug fehl)");
+    const ungueltigeBerichte = probleme.length > 0 || berichte.length < optionen.e2eBerichte.length;
+    if (probleme.length > 0) ctx.ungueltig.push(...probleme.map((p) => `E2E-Bericht: ${p}`));
+    for (const e2e of e2eZeilen(berichte)) {
+      const index = zeilen.findIndex((eintrag) => eintrag.nr === e2e.nr);
+      if (index < 0) continue; // Kriterium wurde mit --nur nicht gemessen
+      const alt = zeilen[index]!;
+      zeilen[index] = ungueltigeBerichte ? { ...alt, messwert: e2e.messwert, status: UNGUELTIG, laeufe: 0 } : { ...alt, messwert: e2e.messwert, status: e2e.status, laeufe: e2e.laeufe };
+    }
+    if (optionen.e2eStreng) {
+      for (const nr of ["K3b", "K4f", "K6b", "K9b", "K10d"]) {
+        const z = zeilen.find((eintrag) => eintrag.nr === nr);
+        if (z && z.status.startsWith("nicht messbar")) ctx.ungueltig.push(`E2E streng: ${nr} ist ${z.status}, verlangt ist bestanden`);
+      }
+    }
+  }
   const auswertung = werteAus(zeilen, ctx.ungueltig, istVerkuerzt(optionen));
   const datum = new Date().toISOString().slice(0, 10);
   const bericht = [

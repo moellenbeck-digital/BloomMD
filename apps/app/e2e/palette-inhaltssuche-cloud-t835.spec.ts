@@ -11,6 +11,7 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { latestLink } from "./fixtures/mail-outbox";
+import { clientAddressHeaders } from "./fixtures/client-address";
 
 const PASSWORD = "Testpass12345";
 const API_ORIGIN = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${process.env.PLAYWRIGHT_AGENT_GATE_PORT ?? "3599"}`;
@@ -18,11 +19,13 @@ const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}
 const WORD = `Fahrkarten${run}`;
 
 async function signIn(page: Page, email: string) {
-  const signup = await page.request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN }, form: { name: "T835", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
+  const from = clientAddressHeaders();
+  const signup = await page.request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN, ...from }, form: { name: "T835", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
   expect(signup.status()).toBe(303);
   await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
+  await page.route("**/api/auth/verify-email*", (route) => route.continue({ headers: { ...route.request().headers(), ...from } }));
   await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
-  const loggedIn = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+  const loggedIn = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN, ...from }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(loggedIn.status()).toBe(303);
   await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));
   await page.goto("/app", { waitUntil: "domcontentloaded" });
@@ -30,8 +33,25 @@ async function signIn(page: Page, email: string) {
 }
 
 async function search(page: Page, query: string) {
+  // If the palette stays closed, the job log must say why: no key, key not handled, or closed again.
+  // The listener runs in the bubble phase, so the app's capture listener has already run.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    Object.assign(window, { t835Seen: seen });
+    window.addEventListener("keydown", (event) => {
+      if (event.key.toLowerCase() === "k") seen.push(`key handled=${event.defaultPrevented} target=${(event.target as HTMLElement).tagName}`);
+    });
+    new MutationObserver(() => {
+      if (document.querySelector("[data-testid='command-palette']") && !seen.includes("opened")) seen.push("opened");
+    }).observe(document.body, { childList: true, subtree: true });
+  });
   await page.keyboard.press("Control+K");
-  await expect(page.getByTestId("command-palette")).toBeVisible();
+  try {
+    await expect(page.getByTestId("command-palette")).toBeVisible();
+  } catch (error) {
+    console.log("t835 palette:", await page.evaluate(() => JSON.stringify((window as unknown as { t835Seen?: string[] }).t835Seen ?? "page replaced")));
+    throw error;
+  }
   await page.getByTestId("command-palette-input").fill(query);
 }
 

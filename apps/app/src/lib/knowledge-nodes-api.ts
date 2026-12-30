@@ -83,14 +83,16 @@ export async function applyNodeOperations(request: Request, filename: string, re
       }
     }
 
-    const before = serializeForTransport(current);
-    const change = applyKnowledgeNodesForTransport(before, nodes);
-    // Nothing really changed: the file is not rewritten, so it stays byte for byte as it is.
-    if (change.markdown === before) return NextResponse.json({ ids: change.ids, created: change.created, updated: change.updated, version: current.storage?.version ?? null });
-    const doc = parseFile(filename, change.markdown);
-    doc.storage = current.storage;
-    const saved = await store.write(doc);
-    return NextResponse.json({ ids: change.ids, created: change.created, updated: change.updated, version: saved.storage?.version ?? null });
+    // Read again under the lock: a change between read and write would be lost (#1288).
+    let change: ReturnType<typeof applyKnowledgeNodesForTransport> | undefined;
+    await store.update(filename, (latest) => {
+      const before = serializeForTransport(latest);
+      change = applyKnowledgeNodesForTransport(before, nodes);
+      // Nothing really changed: the file is not rewritten, so it stays byte for byte as it is.
+      return change.markdown === before ? null : parseFile(filename, change.markdown);
+    });
+    if (!change) throw new Error("The map was not changed.");
+    return NextResponse.json({ ids: change.ids, created: change.created, updated: change.updated, version: current.storage?.version ?? null });
   } catch (error) {
     if (error instanceof RequestSecurityError) return NextResponse.json({ error: error.message }, { status: error.status });
     if (error instanceof KnowledgeNodeNotFoundError) return unknownNodeResponse(error.message, options);

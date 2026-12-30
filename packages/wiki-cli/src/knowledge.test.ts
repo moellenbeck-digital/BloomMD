@@ -375,10 +375,10 @@ describe("review hardening", () => {
     const outside = await mkdtemp(join(tmpdir(), "bloommd-outside-"));
     await writeFile(join(outside, "Geheim.md"), "# Geheim\n", "utf8");
     await symlink(outside, join(root, "Link"));
-    await expect(service.getMap("Link/Geheim.md")).rejects.toThrow(/outside the vault/);
-    await expect(service.createMap({ area: "Link", title: "Neu" })).rejects.toThrow(/outside the vault/);
+    await expect(service.getMap("Link/Geheim.md")).rejects.toThrow(/not found/);
+    await expect(service.createMap({ area: "Link", title: "Neu" })).rejects.toThrow(/not found/);
     await symlink(join(outside, "Geheim.md"), join(root, "Schule", "Verlinkt.md"));
-    await expect(service.getMap("Schule/Verlinkt.md")).rejects.toThrow(/outside the vault/);
+    await expect(service.getMap("Schule/Verlinkt.md")).rejects.toThrow(/not found/);
     expect(await readdir(outside)).toEqual(["Geheim.md"]);
   });
 
@@ -1341,8 +1341,8 @@ describe("bloommd_get_node, bloommd_backlinks and changes since", () => {
     await Promise.allSettled([...pending]);
     await Bun.sleep(5);
     const names = (JSON.parse(out[0]!).result.tools as Array<{ name: string }>).map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(["bloommd_get_node", "bloommd_backlinks", "bloommd_workspace_index", "bloommd_ingest", "bloommd_gate_start", "bloommd_gate_finish", "bloommd_team_init"]));
-    expect(names).toHaveLength(27);
+    expect(names).toEqual(expect.arrayContaining(["bloommd_get_node", "bloommd_backlinks", "bloommd_workspace_index", "bloommd_ingest", "bloommd_gate_start", "bloommd_gate_finish", "bloommd_team_init", "bloommd_agent_context"]));
+    expect(names).toHaveLength(29);
     expect(names).toEqual(expect.arrayContaining(["bloommd_release_list", "bloommd_release_request", "bloommd_release_grant", "bloommd_release_decline"]));
   });
 

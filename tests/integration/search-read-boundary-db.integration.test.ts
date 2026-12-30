@@ -188,7 +188,8 @@ describe.skipIf(!url)("search read boundary @t668 (Postgres, real sync server)",
     const answer = await serviceOf(bot.token, "Archiv-Sucher").search(word, { includeStale: true });
     expect(paths(answer)).toEqual(["Offen T668 – Abgelaufen.md"]);
     expect(JSON.stringify(answer)).not.toContain("Archiv T668");
-    expect(await serviceOf(bot.token, "Archiv-Sucher").search(word)).toEqual({ query: word, hits: [] });
+    // #1367: the readable expired map is counted ("1"); the one in the kein area has the word too and is not.
+    expect(await serviceOf(bot.token, "Archiv-Sucher").search(word)).toEqual({ query: word, hits: [], hint: "1 passende Karte ist überfällig oder veraltet (includeStale: true)" });
     expect(paths(await serviceOf(ownerToken, "Alice").search(word, { includeStale: true })).sort()).toEqual(["Archiv T668 › Intern – Abgelaufen.md", "Offen T668 – Abgelaufen.md"]);
   });
 
@@ -252,7 +253,10 @@ describe.skipIf(!url)("search read boundary @t668 (Postgres, real sync server)",
     expect(after.version).not.toBe(before.version);
     expect(after.version).toBe((await service.getMap(filename)).version);
     expect((await setRights(bot.id, "read", { "Wechsel T667": "kein" })).status).toBe(200);
-    expect(await service.search(word)).toEqual({ query: word, hits: [] });
+    const gone = await service.search(word);
+    expect(gone.hits).toEqual([]);
+    // `similar` may suggest other maps the agent can read, never the one it lost.
+    expect(JSON.stringify(gone.similar ?? [])).not.toContain("Wechsel T667");
   });
 
   test("the boundary of the service names actor and moment, hides the kein area and leaves a person unrestricted", async () => {

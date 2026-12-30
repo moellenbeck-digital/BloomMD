@@ -107,6 +107,8 @@ export interface MindMapDocument {
     permission?: "read" | "write";
   };
   rawMarkdown: string;
+  /** File mode only: content version of the file as the server read it, see `contentRevision`. */
+  fileRevision?: string;
 }
 
 export interface MindMapReference {

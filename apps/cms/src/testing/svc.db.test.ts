@@ -13,7 +13,7 @@ import type { Payload } from "payload";
 import { claimNonce, hitRateLimit, poolOf, type SqlPool } from "../lib/shared-store";
 import { signCall } from "../lib/signature";
 import { generateToken, hashToken } from "../lib/token";
-import { createTestDatabase, testDatabaseUrl, type TestDatabase } from "./db";
+import { closePool, createTestDatabase, testDatabaseUrl, type ClosablePool, type TestDatabase } from "./db";
 import { loadSpec, operations, responseSchema, templateOf, validate } from "./openapi";
 
 const adminUrl = testDatabaseUrl();
@@ -136,15 +136,11 @@ describe.skipIf(!adminUrl)("/svc/v1 and the CMS data model (Postgres)", () => {
   }, 120_000);
 
   afterAll(async () => {
-    for (const extra of extraPools) await extra.end();
-    // Payload's destroy() only resets the adapter state and keeps the pool open. Dropping the database
-    // (WITH FORCE) terminates the pool's idle connections, which would surface as an unhandled "terminating
-    // connection" error; the listener below swallows exactly that. Waiting for pool.end() can hang on a
-    // client that a test left checked out, so it is not awaited.
-    const payloadPool = (payload?.db as unknown as { pool?: { on(event: "error", listener: () => void): void; end(): Promise<void> } } | undefined)?.pool;
-    payloadPool?.on("error", () => {});
+    // Close every connection before the database goes: dropping it (WITH FORCE) would terminate the open
+    // ones. Payload's destroy() only resets the adapter state and keeps the pool open.
+    const payloadPool = (payload?.db as unknown as { pool?: ClosablePool } | undefined)?.pool;
+    for (const open of [...(extraPools as unknown as ClosablePool[]), ...(payloadPool ? [payloadPool] : [])]) await closePool(open);
     await database?.drop();
-    void payloadPool?.end().catch(() => {});
     await payload?.db.destroy?.();
   }, 60_000);
 

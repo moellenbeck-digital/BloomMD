@@ -6,6 +6,7 @@ import { lintWorkspace } from "@bloommd/core";
 import { parseFile } from "@bloommd/core/parser";
 import { AGENT_USAGE, learningDeps, runAgentCli } from "./agent-cli";
 import { EXIT, runLearningCommand } from "./agent-learnings";
+import { planIngestInMap } from "./ingest-in-map";
 import { knowledgeServerOptions, KNOWLEDGE_TOOLS } from "./knowledge-mcp";
 import { INGEST_MAX_NODES, INGEST_MAX_TEXT_CHARS, KnowledgeService, normalizeKnowledgeTitle } from "./knowledge-service";
 import { VaultKnowledgeStore, writeAccessConfig } from "./knowledge-store";
@@ -322,6 +323,17 @@ describe("agent ingest --in-map: relations and [[links]]", () => {
     // [[Keine Notiz]] is an ordinary note link: no hint, content unchanged
     expect(nodes.find((node) => node.title === "Release-Hinweis klären")!.content).toContain("[[Keine Notiz]]");
     expect(run.json.hinweise.join("\n")).not.toContain("Keine Notiz");
+  });
+
+  test("a [[Name\\|alias]] link in a table cell is named without the backslash (#1265)", () => {
+    const plan = planIngestInMap({
+      path: MAP,
+      markdown: "# Map\n\n## Budget\n\n## Budget\n",
+      sections: [{ title: "Tabelle", content: "| Link |\n| - |\n| [[Budget\\|Plan]] |" }],
+      sourceRef: "quelle.txt",
+      citation: "quelle.txt",
+    });
+    expect(plan.hinweise.join()).toContain("[[Budget]]");
   });
 
   test("a ref of the list and a node id of the map also work as relation targets", async () => {

@@ -49,6 +49,17 @@ export interface Translations {
   commandPlaceholder: string;
   categoryCommands: string;
   categoryNodes: string;
+  commandMakeTask: string;
+  commandMoveUp: string;
+  commandMoveDown: string;
+  commandIndent: string;
+  commandOutdent: string;
+  commandEditTask: string;
+  currentValue: string;
+  shortcutMakeTask: string;
+  shortcutToggleDone: string;
+  shortcutMoveNode: string;
+  shortcutIndentNode: string;
   categoryContent: string;
   searchContentsPending: string;
   searchContentsIncomplete: string;
@@ -218,6 +229,9 @@ export interface Translations {
   conflictLoadStored: string;
   conflictSaveCopy: string;
   conflictKeepMine: string;
+  /** %title% is the replaced title. */
+  replacedTitleNotice: string;
+  replacedTitleRestore: string;
   conflictCopyBadge: string;
   conflictCopyTooltip: string;
   conflictCopyBannerTitle: string;
@@ -263,6 +277,10 @@ export interface Translations {
   syncFailureRoomCapacity: string;
   syncFailureQuotaExceeded: string;
   syncFailureMessageTooLarge: string;
+  syncUnsentLargeChange: string;
+  syncUnsentLargeChangeWarning: string;
+  syncUnsentLargeChangeDownload: string;
+  syncUnsentOtherNotes: string;
   syncFailureDocumentConflict: string;
   syncFailureAccessRevoked: string;
   syncFailureUnauthorized: string;
@@ -592,6 +610,9 @@ export interface Translations {
   renameMindmapCurrentFile: string;
   renameMindmapTitleLabel: string;
   renameMindmapNewFile: string;
+  mindmapAreaLabel: string;
+  mindmapAreaHint: string;
+  newMindmapInArea: string;
   renameMindmapBusy: string;
   deleteMindmap: string;
   confirmDelete: string;
@@ -670,6 +691,17 @@ export const translations: Record<Locale, Translations> = {
     commandPlaceholder: "Mindmap, Node oder Aktion suchen...",
     categoryCommands: "Aktionen",
     categoryNodes: "Knoten",
+    commandMakeTask: "Als Aufgabe",
+    commandMoveUp: "Hoch",
+    commandMoveDown: "Runter",
+    commandIndent: "Einrücken",
+    commandOutdent: "Ausrücken",
+    commandEditTask: "Fällig/Zuständig bearbeiten",
+    currentValue: "Aktueller Wert",
+    shortcutMakeTask: "Thema zur Aufgabe machen",
+    shortcutToggleDone: "Aufgabe erledigt / offen",
+    shortcutMoveNode: "Knoten nach oben / unten",
+    shortcutIndentNode: "Knoten aus- / einrücken",
     categoryContent: "Inhalt",
     searchContentsPending: "Karteninhalte werden durchsucht …",
     searchContentsIncomplete: "Nicht alle Karteninhalte konnten durchsucht werden.",
@@ -837,6 +869,8 @@ export const translations: Record<Locale, Translations> = {
     conflictLoadStored: "Gespeicherte Fassung laden",
     conflictSaveCopy: "Als Kopie speichern",
     conflictKeepMine: "Meine Fassung behalten",
+    replacedTitleNotice: "Dein Titel „%title%“ wurde ersetzt.",
+    replacedTitleRestore: "Wiederherstellen",
     conflictCopyBadge: "Konfliktkopie",
     conflictCopyTooltip: "Diese Notiz entstand, weil sie auf zwei Geräten gleichzeitig geändert wurde. Sie enthält die Änderungen, die sich nicht in das Original übernehmen ließen.",
     conflictCopyBannerTitle: "Das ist eine Konfliktkopie",
@@ -883,6 +917,10 @@ export const translations: Record<Locale, Translations> = {
   syncFailureDocumentConflict: "Datei extern verändert – Offline-Kopie vor dem Neuladen exportieren. Automatisches Zusammenführen gestoppt.",
   syncFailureQuotaExceeded: "Speicherplatz erreicht – Änderung nicht gespeichert",
   syncFailureMessageTooLarge: "Notiz zu groß für den Abgleich – bitte in mehrere Notizen aufteilen",
+  syncUnsentLargeChange: "Noch nicht gespeichert",
+  syncUnsentLargeChangeWarning: "Eine große Eingabe ist nicht auf dem Server gespeichert. Lade die Notiz herunter, bevor du die Seite schließt.",
+  syncUnsentLargeChangeDownload: "Notiz herunterladen",
+  syncUnsentOtherNotes: "Ungesendete Änderungen in anderen Notizen. Öffne eine Notiz, um sie zu prüfen:",
   syncFailureAccessRevoked: "Zugriff auf diesen Workspace wurde entzogen",
   syncFailureUnauthorized: "Zugriff nicht autorisiert",
     syncFailureTicketRefresh: "Sync-Ticket konnte nicht erneuert werden",
@@ -1010,7 +1048,7 @@ export const translations: Record<Locale, Translations> = {
     workspaceAccessLoading: "Workspace-Berechtigung wird noch geladen.",
     workspaceReadOnly: "Dieser Workspace ist schreibgeschützt (Viewer).",
     derivedWorkspaceSave: "Workspace-Ansichten sind abgeleitet. Öffne einen Datei-Node, um die Markdown-Datei zu bearbeiten und zu speichern.",
-    documentConflict: "Das Dokument wurde in der Cloud geändert. Lade es vor dem Speichern neu.",
+    documentConflict: "Das Dokument wurde an anderer Stelle geändert. Lade es vor dem Speichern neu.",
     syncRoomActive: "Dieses Dokument ist aktuell in einer Sync-Sitzung geöffnet. Änderungen werden über die Verbindung gespeichert.",
     syncRoomSaveFailed: "Synchronisation nicht verfügbar. Lokale Änderung bleibt erhalten; später erneut speichern.",
     fileSaveFailed: "Datei konnte nicht gespeichert werden.",
@@ -1209,6 +1247,9 @@ export const translations: Record<Locale, Translations> = {
     renameMindmapCurrentFile: "Aktuelle Datei",
     renameMindmapTitleLabel: "Mindmap-Titel",
     renameMindmapNewFile: "Datei wird",
+    mindmapAreaLabel: "Bereich (optional)",
+    mindmapAreaHint: "Vorhandenen Bereich wählen oder neuen eingeben, Unterbereich mit „/“. Leer heißt: kein Bereich.",
+    newMindmapInArea: "Neue Mindmap in Bereich",
     renameMindmapBusy: "Benenne um…",
     deleteMindmap: "Löschen",
     confirmDelete: "Mindmap löschen?",
@@ -1283,6 +1324,17 @@ export const translations: Record<Locale, Translations> = {
     commandPlaceholder: "Search mindmap, node, or action...",
     categoryCommands: "Actions",
     categoryNodes: "Nodes",
+    commandMakeTask: "Make task",
+    commandMoveUp: "Move up",
+    commandMoveDown: "Move down",
+    commandIndent: "Indent",
+    commandOutdent: "Outdent",
+    commandEditTask: "Edit due date/assignee",
+    currentValue: "Current value",
+    shortcutMakeTask: "Turn topic into task",
+    shortcutToggleDone: "Task done / open",
+    shortcutMoveNode: "Move node up / down",
+    shortcutIndentNode: "Outdent / indent node",
     categoryContent: "Content",
     searchContentsPending: "Searching map contents …",
     searchContentsIncomplete: "Not all map contents could be searched.",
@@ -1450,6 +1502,8 @@ export const translations: Record<Locale, Translations> = {
     conflictLoadStored: "Load stored version",
     conflictSaveCopy: "Save as copy",
     conflictKeepMine: "Keep my version",
+    replacedTitleNotice: "Your title “%title%” was replaced.",
+    replacedTitleRestore: "Restore",
     conflictCopyBadge: "Conflict copy",
     conflictCopyTooltip: "This note was created because it was changed on two devices at the same time. It holds the changes that could not be merged into the original.",
     conflictCopyBannerTitle: "This is a conflict copy",
@@ -1496,6 +1550,10 @@ export const translations: Record<Locale, Translations> = {
   syncFailureDocumentConflict: "File changed externally – export your offline copy before reloading. Automatic merging stopped.",
   syncFailureQuotaExceeded: "Storage quota reached – change not saved",
   syncFailureMessageTooLarge: "Note too large to sync – please split it into several notes",
+  syncUnsentLargeChange: "Not saved yet",
+  syncUnsentLargeChangeWarning: "A large input is not saved on the server. Download the note before you close the page.",
+  syncUnsentLargeChangeDownload: "Download note",
+  syncUnsentOtherNotes: "Unsent changes in other notes. Open a note to check it:",
   syncFailureAccessRevoked: "Access to this workspace was revoked",
   syncFailureUnauthorized: "Access not authorized",
     syncFailureTicketRefresh: "Could not renew sync ticket",
@@ -1623,7 +1681,7 @@ export const translations: Record<Locale, Translations> = {
     workspaceAccessLoading: "Workspace permissions are still loading.",
     workspaceReadOnly: "This workspace is read-only (viewer).",
     derivedWorkspaceSave: "Workspace views are derived. Open a file node to edit and save the Markdown file.",
-    documentConflict: "The document changed in the cloud. Reload before saving.",
+    documentConflict: "The document was changed elsewhere. Reload before saving.",
     syncRoomActive: "This document is currently open in a sync session. Changes are saved through the connection.",
     syncRoomSaveFailed: "Sync unavailable. Local change is kept; retry after reconnect.",
     fileSaveFailed: "The file could not be saved.",
@@ -1822,6 +1880,9 @@ export const translations: Record<Locale, Translations> = {
     renameMindmapCurrentFile: "Current file",
     renameMindmapTitleLabel: "Mindmap title",
     renameMindmapNewFile: "Resulting file",
+    mindmapAreaLabel: "Area (optional)",
+    mindmapAreaHint: "Pick an existing area or type a new one, sub-area with “/”. Empty means no area.",
+    newMindmapInArea: "New mind map in area",
     renameMindmapBusy: "Renaming…",
     deleteMindmap: "Delete",
     confirmDelete: "Delete mindmap?",

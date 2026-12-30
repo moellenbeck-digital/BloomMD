@@ -24,6 +24,7 @@
  */
 import { expect, test, type APIRequestContext, type BrowserContext, type Page } from "@playwright/test";
 import { latestLink } from "./fixtures/mail-outbox";
+import { clientAddressHeaders } from "./fixtures/client-address";
 
 const PASSWORD = "Testpass12345";
 const BASE_URL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${process.env.PLAYWRIGHT_AGENT_GATE_PORT ?? "3599"}`;
@@ -39,11 +40,12 @@ const VIEWER_TEXT = `Viewer-Kommentar ${run}`;
 const MARKDOWN = ["# T469 Plan", "", `## ${GOAL} <!-- bloommd:id=${GOAL_ID} -->`, "", "Ein Ziel.", "", `## ${RISK} <!-- bloommd:id=${RISK_ID} -->`, "", "Ein Risiko.", ""].join("\n");
 
 async function signUp(request: APIRequestContext, name: string, email: string) {
-  const signup = await request.post("/api/auth/signup", { headers: SAME_ORIGIN, form: { name, email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
+  const headers = { ...SAME_ORIGIN, ...clientAddressHeaders() };
+  const signup = await request.post("/api/auth/signup", { headers, form: { name, email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
   expect(signup.status()).toBe(303);
   await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
-  expect((await request.get((await latestLink(email, "/api/auth/verify-email"))!)).ok()).toBe(true);
-  const loggedIn = await request.post("/api/auth/login", { headers: SAME_ORIGIN, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+  expect((await request.get((await latestLink(email, "/api/auth/verify-email"))!, { headers })).ok()).toBe(true);
+  const loggedIn = await request.post("/api/auth/login", { headers, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(loggedIn.status()).toBe(303);
 }
 

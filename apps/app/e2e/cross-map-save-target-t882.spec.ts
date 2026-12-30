@@ -9,6 +9,7 @@
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { latestLink } from "./fixtures/mail-outbox";
+import { clientAddressHeaders } from "./fixtures/client-address";
 
 const PASSWORD = "Testpass12345";
 const API_ORIGIN = (process.env.PLAYWRIGHT_BASE_URL?.trim() || `http://localhost:${process.env.PLAYWRIGHT_PORT ?? "3211"}`).replace(/\/$/, "");
@@ -31,8 +32,7 @@ const goalMarkdown = (who: string) => markdown(`${who} Ziel`, ["## Ergebnis"]);
 async function prepare(page: Page, caseId: string, folder: Record<string, string>) {
   // `page.request` teilt die Cookies mit der Seite: eine Anmeldung gilt für API und Oberfläche.
   const request = page.request;
-  // Eigene Quelladresse je Fall: das Anmelde-Limit zählt sonst alle Specs des Laufs zusammen.
-  const headers = { ...HEADERS, "x-forwarded-for": `10.82.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}` };
+  const headers = { ...HEADERS, ...clientAddressHeaders() };
   const email = `e2e-t882s-${caseId}-${runId}@bloommd.local`;
   const signup = await request.post("/api/auth/signup", {
     headers,
@@ -55,7 +55,7 @@ async function prepare(page: Page, caseId: string, folder: Record<string, string
       constructor(public name: string) {}
       async getFile() {
         const content = files[this.name] ?? "";
-        return { text: async () => content, lastModified: 1, size: content.length };
+        return { arrayBuffer: async () => new TextEncoder().encode(content).buffer, text: async () => content, lastModified: 1, size: content.length };
       }
       async queryPermission() { return "granted"; }
       async requestPermission() { return "granted"; }
@@ -108,6 +108,7 @@ async function cloudTitles(request: APIRequestContext, filename: string): Promis
 const folderFiles = (page: Page) => page.evaluate(() => (window as unknown as { __folder: Record<string, string> }).__folder);
 const node = (page: Page, title: string) => page.locator(`[data-testid="mindmap-node"][data-node-label="${title}"]`).first();
 
+// Öffnen per Tastatur: die neu geladene Liste darf den Fokus nicht vom Eintrag wegholen (#1323).
 async function openCloudMap(page: Page, filename: string) {
   await page.getByTitle(/Open file browser|Datei-Browser/).click();
   await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${filename}"]`).press("Enter");
@@ -230,7 +231,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await page.reload();
     await openFolder(page);
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
-    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
 
     await node(page, "CLOUD Ziel").dblclick();
     const input = page.locator('[data-testid="mindmap-node"] input').first();
@@ -263,6 +264,155 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await expect(node(page, "LOKAL Ziel")).toBeVisible();
   });
 
+  test("@t838 lokale Datei offen: Umbenennen einer Cloud-Map behält ihren Bereich", async ({ page }) => {
+    test.skip(!process.env.PLAYWRIGHT_MAIL_OUTBOX, "Bereiche gibt es nur mit Cloud-Workspace (Datenbank-Lauf)");
+    const request = page.request;
+    const local = `e2e-t882s-lo-${runId}.md`;
+    const cloud = `Team – e2e-t882s-ar-${runId}.md`;
+    await prepare(page, "area", { [local]: goalMarkdown("LOKAL") });
+    await createCloudMap(request, cloud, goalMarkdown("CLOUD"));
+    await page.reload();
+    await openFolder(page);
+    await openLocal(page, local);
+    await expect(node(page, "LOKAL Ziel")).toBeVisible();
+
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-item"][data-filename="${cloud}"]`).click({ button: "right", position: { x: 24, y: 18 } });
+    await page.getByTestId("file-context-rename").click();
+    await expect(page.getByTestId("rename-mindmap-area")).toHaveValue("Team");
+    await page.getByTestId("rename-mindmap-input").fill(`Neuer Bereichsname ${runId}`);
+    await page.getByTestId("rename-mindmap-submit").click();
+
+    await expect.poll(async () => {
+      const { files } = (await (await request.get("/api/mindmaps", { headers: HEADERS })).json()) as { files?: Array<{ filename: string }> };
+      return (files ?? []).map((file) => file.filename).filter((name) => name.includes(runId) && name.includes("bereichsname"));
+    }).toEqual([expect.stringMatching(/^Team – /)]);
+  });
+
+  test("@t838 neue Map in einem Bereich: gespeichert wird in die neue Datei", async ({ page }) => {
+    test.skip(!process.env.PLAYWRIGHT_MAIL_OUTBOX, "Bereiche gibt es nur mit Cloud-Workspace (Datenbank-Lauf)");
+    const request = page.request;
+    const source = `Team – e2e-t882s-nb-${runId}.md`;
+    await prepare(page, "newarea", {});
+    await createCloudMap(request, source, goalMarkdown("CLOUD"));
+    await page.reload();
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${source}"]`).click();
+    await expect(node(page, "CLOUD Ziel")).toBeVisible();
+    const sourceBefore = await cloudTitles(request, source);
+
+    await page.getByTestId("toolbar-new-in-area").click();
+    await page.getByRole("menuitem", { name: "Team", exact: true }).click();
+    await expect(node(page, "CLOUD Ziel")).toBeHidden();
+    const root = page.locator('[data-testid="mindmap-node"]').first();
+    await expect(root).toHaveAttribute("aria-selected", "true");
+    // Die Toolbar wählt die Wurzel 100 ms nach dem Anlegen noch einmal aus (auch auf main); ein früherer Klick
+    // verlöre das Eingabefeld. Das Ereignis hat keinen sichtbaren Zustand, auf den man warten kann.
+    await page.waitForTimeout(1_000);
+    await root.click();
+    await page.getByTestId("node-action-add-child").click();
+    const input = page.locator('[data-testid="mindmap-node"] input').first();
+    await input.fill(EDIT);
+    await input.press("Enter");
+    await expect(node(page, EDIT)).toBeVisible();
+    const save = page.getByTestId("toolbar-save");
+    if (await save.isEnabled()) await save.click();
+
+    const created = async () => {
+      const { files } = (await (await request.get("/api/mindmaps", { headers: HEADERS })).json()) as { files?: Array<{ filename: string }> };
+      return (files ?? []).map((file) => file.filename).filter((name) => name.startsWith("Team – mindmap-"));
+    };
+    await expect.poll(created).toHaveLength(1);
+    const [newFile] = await created();
+    await expect.poll(() => cloudTitles(request, newFile!)).toContain(EDIT);
+    expect(await cloudTitles(request, source)).toEqual(sourceBefore);
+  });
+
+  test("@t838 abgelehntes Umbenennen: der alte Titel bleibt auch ohne erneute Sync-Verbindung", async ({ page }) => {
+    test.skip(!process.env.PLAYWRIGHT_MAIL_OUTBOX, "Sync-Raum gibt es nur mit Cloud-Workspace (Datenbank-Lauf)");
+    const request = page.request;
+    const source = `Team – e2e-t882s-rf-${runId}.md`;
+    await prepare(page, "refused", {});
+    await createCloudMap(request, source, goalMarkdown("CLOUD"));
+    await createCloudMap(request, `Team – e2e-t882s-taken-${runId}.md`, goalMarkdown("BELEGT"));
+    await page.reload();
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${source}"]`).click();
+    await expect(node(page, "CLOUD Ziel")).toBeVisible();
+    // Nur ein verbundener Raum speichert den neuen Titel selbst; vorher schriebe ihn die App.
+    await expect(page.getByTestId("sync-status")).toContainText(/Synced|Synchronisiert/);
+    // Wie ein Neuladen direkt nach der Ablehnung: das Zurücknehmen auf der Zeichenfläche erreicht den Server nicht.
+    await page.route("**/api/sync-ticket**", (route) => route.abort());
+
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-item"][data-filename="${source}"]`).click({ button: "right", position: { x: 24, y: 18 } });
+    await page.getByTestId("file-context-rename").click();
+    await page.getByTestId("rename-mindmap-input").fill(`e2e-t882s-taken-${runId}`);
+    const refused = page.waitForResponse((response) => response.request().method() === "PATCH" && response.url().includes("/api/mindmaps/"));
+    await page.getByTestId("rename-mindmap-submit").click();
+    expect((await refused).ok()).toBe(false);
+
+    await expect.poll(() => cloudTitles(request, source)).toContain("CLOUD Ziel");
+    await expect(node(page, "CLOUD Ziel")).toBeVisible();
+  });
+
+  test("@t838 abgelehntes Umbenennen mit zweitem Client im Raum: der alte Titel bleibt überall", async ({ page }) => {
+    test.skip(!process.env.PLAYWRIGHT_MAIL_OUTBOX, "Sync-Raum gibt es nur mit Cloud-Workspace (Datenbank-Lauf)");
+    const request = page.request;
+    const source = `Team – e2e-t882s-zq-${runId}.md`;
+    await prepare(page, "second", {});
+    await createCloudMap(request, source, goalMarkdown("CLOUD"));
+    await createCloudMap(request, `Team – e2e-t882s-zt-${runId}.md`, goalMarkdown("BELEGT"));
+    const open = async (tab: Page) => {
+      await tab.reload();
+      await tab.getByTitle(/Open file browser|Datei-Browser/).click();
+      await tab.locator(`[data-testid="file-drawer-open-file"][data-filename="${source}"]`).click();
+      await expect(node(tab, "CLOUD Ziel")).toBeVisible();
+      await expect(tab.getByTestId("sync-status")).toContainText(/Synced|Synchronisiert/);
+    };
+    const second = await page.context().newPage();
+    // Die Bestätigung zum Umbenennen erreicht den ersten Client nicht mehr (langsames Netz): es wartet dann
+    // in der Offline-Warteschlange und kommt beim Wiedereintritt ohne die Rücknahme zurück.
+    let holdBackServer = () => {};
+    await page.routeWebSocket((url) => !url.pathname.startsWith("/_next"), (socket) => {
+      const server = socket.connectToServer();
+      let held = false;
+      server.onMessage((message) => {
+        if (!held) socket.send(message);
+      });
+      holdBackServer = () => (held = true);
+    });
+    await second.goto("/app", { waitUntil: "domcontentloaded" });
+    await open(page);
+    await open(second);
+    const addChild = async (text: string) => {
+      await node(second, "Ergebnis").click();
+      await second.getByTestId("node-action-add-child").click();
+      const input = second.locator('[data-testid="mindmap-node"] input').first();
+      await input.fill(text);
+      await input.press("Enter");
+    };
+
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-item"][data-filename="${source}"]`).click({ button: "right", position: { x: 24, y: 18 } });
+    await page.getByTestId("file-context-rename").click();
+    await page.getByTestId("rename-mindmap-input").fill(`e2e-t882s-zt-${runId}`);
+    await addChild("B vorher");
+    const refused = page.waitForResponse((response) => response.request().method() === "PATCH" && response.url().includes("/api/mindmaps/"));
+    holdBackServer();
+    await page.getByTestId("rename-mindmap-submit").click();
+    // Der zweite Client schreibt, während der erste nicht im Raum ist.
+    await addChild("B dabei");
+    expect((await refused).ok()).toBe(false);
+
+    // Kein sichtbarer Zustand meldet, dass die Räume zusammengeführt und gespeichert sind.
+    await page.waitForTimeout(5_000);
+    for (const tab of [page, second]) await expect(node(tab, "CLOUD Ziel")).toBeVisible({ timeout: 5_000 });
+    await expect.poll(() => cloudTitles(request, source), { timeout: 10_000 }).toEqual(expect.arrayContaining(["CLOUD Ziel", "B vorher", "B dabei"]));
+    for (const tab of [page, second]) await open(tab);
+    expect(await cloudTitles(request, source)).toEqual(expect.arrayContaining(["CLOUD Ziel", "B vorher", "B dabei"]));
+  });
+
   test("@t882 Cloud-Map auf einen Namen aus dem Ordner umbenannt: gespeichert wird weiter in die Cloud-Map", async ({ page }) => {
     const request = page.request;
     const goal = `e2e-t882s-nz-${runId}.md`;
@@ -273,7 +423,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await page.reload();
     await openFolder(page);
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
-    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
     await expect(node(page, "CLOUD Ziel")).toBeVisible();
 
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
@@ -282,9 +432,14 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await page.getByTestId("rename-mindmap-input").fill(`Zweitname ${runId}`);
     await page.getByTestId("rename-mindmap-submit").click();
     await expect.poll(() => allCloudTitles(request)).toContain(`Zweitname ${runId}`);
-    await page.keyboard.press("Escape");
+    // The server can already list the new name while the dialog still intercepts clicks (#1461).
+    await expect(page.getByTestId("rename-mindmap-dialog")).toBeHidden();
+    const drawer = page.getByTestId("file-drawer");
+    if (await drawer.isVisible()) await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
 
     await node(page, "Ergebnis").click();
+    await expect(node(page, "Ergebnis")).toHaveAttribute("aria-selected", "true");
     await page.getByTestId("node-action-add-child").click();
     const input = page.locator('[data-testid="mindmap-node"] input').first();
     await input.fill(EDIT);
@@ -293,10 +448,9 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     const save = page.getByTestId("toolbar-save");
     if ((await save.count()) && (await save.isEnabled())) await save.click();
 
-    // Zuerst der Ordner: ohne Fix landet die Eingabe dort.
-    await page.waitForTimeout(1_500);
+    // Check both destinations once the renamed cloud file has actually received the edit.
+    await expect.poll(() => cloudTitles(request, `zweitname-${runId}.md`)).toContain(EDIT);
     expect(await folderFiles(page)).toEqual(folder);
-    await expect.poll(async () => (await allCloudTitles(request)).includes(EDIT)).toBe(true);
     await expect(page.locator(`[data-testid="mindmap-tab"][data-filename="zweitname-${runId}.md"]`)).toHaveCount(1);
   });
 
@@ -330,7 +484,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
         });
         await page.reload();
         await page.getByTitle(/Open file browser|Datei-Browser/).click();
-        await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+        await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
         await expect(node(page, "CLOUD Ziel")).toBeVisible();
         await expect.poll(() => asked).toBe(true);
 
@@ -396,14 +550,20 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
       await page.reload();
       const open = async (filename: string, who: string) => {
         await page.getByTitle(/Open file browser|Datei-Browser/).click();
-        await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${filename}"]`).press("Enter");
+        await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${filename}"]`).click();
         await expect(node(page, `${who} Ziel`)).toBeVisible();
       };
       await open(other, "ANDERE");
-      const connecting = page.waitForEvent("websocket", { predicate: (socket) => socket.url().includes(roomId), timeout: 30_000 }).catch(() => null);
+      const connecting = page
+        .waitForEvent("websocket", { predicate: (socket) => socket.url().includes(roomId), timeout: 30_000 })
+        .then(() => true, () => false);
       await open(goal, "CLOUD");
-      await Promise.race([connecting, page.waitForTimeout(5_000)]);
-      if (room === "verbunden") await page.waitForTimeout(3_000);
+      // Ohne Socket gibt es kein Trennen, das sich zurückhalten ließe: dann hier abbrechen, nicht später bei `held` (#1453).
+      expect(await connecting, `Kein WebSocket zum Sync-Raum ${roomId} der Map ${goal} innerhalb von 30 s`).toBe(true);
+      if (room === "verbunden") {
+        await expect(page.getByTestId("sync-status"), `Sync-Raum der Map ${goal} ist verbunden`).toContainText(/Synced|Synchronisiert/);
+        await page.waitForTimeout(3_000);
+      }
       // Die Verbindung wird sofort geschlossen (der Server erfährt es wie sonst auch). Zurückgehalten
       // wird nur, worauf `disconnectAndWait` wartet: das Schließ-Ereignis und der Ersatz-Timeout von 1 s.
       await page.evaluate((name) => {
@@ -565,7 +725,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
       });
       await page.reload();
       await page.getByTitle(/Open file browser|Datei-Browser/).click();
-      await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+      await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
       await expect(node(page, "Zweiter Stand")).toBeVisible();
       await expect.poll(() => tickets).toBeGreaterThan(0);
       await openRestore(page);
@@ -594,7 +754,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await openFolder(page);
     const tabs = page.locator(`[data-testid="mindmap-tab"][data-filename="${goal}"]`);
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
-    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
     await expect(tabs).toHaveCount(1);
 
     await openLocal(page, goal);

@@ -24,6 +24,8 @@
  *   bun scripts/qa/e2e-regression-issues.ts redact --report <report.json> --out-dir <dir>
  *   bun scripts/qa/e2e-regression-issues.ts issues --report <report.json> --run-url <url> [--repo owner/name]
  *     [--dry-run] [--max-issues 20] [--file-prefix apps/app/e2e/]
+ *   All three take `--version <label>` (#1245): the stand the run checked (dev release tag, else short SHA). It stands
+ *   in the summary, `report.redacted.json` and every issue text, as it is (see `VERSION_LABEL`).
  *
  * Everything this script prints or writes has ANSI codes removed and the values of secret-like environment variables
  * (base URL, tokens, keys, database URLs; for URLs also origin, host and hostname; in any letter case) replaced by
@@ -71,6 +73,7 @@ export interface PwTest {
   expectedStatus?: string;
   status?: string;
   results?: PwResult[];
+  annotations?: Array<{ type: string; description?: string }>;
 }
 
 export interface PwSpec {
@@ -116,6 +119,8 @@ export interface CaseResult {
   durationMs: number;
   /** Raw error text of the deciding attempt (`decisiveResult`: message and stack), not yet cleaned. */
   error: string;
+  /** #698: Grund der Anmerkung `nicht-messbar`, wenn ein @t698-Fall übersprungen wurde (die Zeile ist dann „nicht messbar“, nicht grün). */
+  notMeasurable?: string;
 }
 
 export interface ParsedReport {
@@ -182,6 +187,13 @@ function errorText(result: PwResult | undefined): string {
     .join("\n\n");
 }
 
+/** @t698-Fälle, die der Lauf übersprang, tragen den Grund der Anmerkung `nicht-messbar` (ohne Anmerkung: „ohne Grund“). */
+function notMeasurableOf(spec: PwSpec, test: PwTest): { notMeasurable?: string } {
+  if (classify(test) !== "skipped" || !(spec.title.includes("@t698") || (spec.tags ?? []).includes("@t698"))) return {};
+  const reason = test.annotations?.find((a) => a.type === "nicht-messbar")?.description?.trim();
+  return { notMeasurable: reason || "übersprungen ohne Grund" };
+}
+
 export function parseReport(report: PwReport): ParsedReport {
   const cases: CaseResult[] = [];
   const walk = (suite: PwSuite, describes: string[], depth: number) => {
@@ -203,6 +215,7 @@ export function parseReport(report: PwReport): ParsedReport {
           outcome: classify(test),
           durationMs: (test.results ?? []).reduce((sum, r) => sum + (r.duration ?? 0), 0),
           error: errorText(last),
+          ...notMeasurableOf(spec, test),
         });
       }
     }
@@ -569,6 +582,20 @@ export interface IssueContext {
   secrets: Array<[string, string]>;
   /** `--max-issues` of the run (default 20); only named in the collective issue. */
   maxIssues?: number;
+  /** `--version`: the stand the run checked (dev release tag, else short SHA, #1245). Named in every issue text. */
+  version?: string;
+}
+
+/**
+ * A version label is a dev release tag (`dev-v0.8.0-develop.79`) or a short SHA. It is written into public texts as it
+ * is, so it must be a plain token: letters, digits and `. _ + -`, at most 64 characters. Nothing in it can look like a
+ * host, an IP address or a path to the redaction, so it survives it unchanged.
+ */
+export const VERSION_LABEL = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
+
+/** Markdown line naming the checked version; empty when the run gave none. */
+function versionLine(version: string | undefined): string[] {
+  return version ? [`- **Geprüfte Version:** \`${version}\``] : [];
 }
 
 function location(c: CaseResult, filePrefix: string): string {
@@ -588,6 +615,7 @@ export function issueBody(c: CaseResult, ctx: IssueContext): string {
     `- **Projekt:** ${c.project ? redact(c.project, ctx.secrets) : "(ohne)"}`,
     `- **Status:** ${c.outcome} (Laufzeit ${seconds(c.durationMs)})`,
     `- **Lauf:** ${ctx.runUrl}`,
+    ...versionLine(ctx.version),
     "",
     "**Fehler (gekürzt):**",
     "",
@@ -608,6 +636,7 @@ export function commentBody(c: CaseResult, ctx: IssueContext): string {
     "",
     `- **Status:** ${c.outcome} (Laufzeit ${seconds(c.durationMs)})`,
     `- **Datei:** \`${redact(location(c, ctx.filePrefix), ctx.secrets)}\``,
+    ...versionLine(ctx.version),
     "",
     `${f}text`,
     excerpt,
@@ -760,6 +789,7 @@ export function collectiveBody(
     ...why,
     "",
     `- **Lauf:** ${ctx.runUrl}`,
+    ...versionLine(ctx.version),
     `- **Laufzeit:** ${formatDuration(parsed.durationMs)}`,
     "",
     `**Einzel-Issues dieses Laufs (${singles.filter((s) => s.ok).length}):**`,
@@ -826,6 +856,7 @@ export function summaryMarkdown(
   secrets: Array<[string, string]>,
   heading = "E2E-Regression gegen das Testsystem",
   filePrefix = "apps/app/e2e/",
+  version?: string,
 ): string {
   const { counts } = parsed;
   const red = counts.failed + counts.timedOut + counts.interrupted;
@@ -839,6 +870,7 @@ export function summaryMarkdown(
     `| flaky (ignoriert) | ${counts.flaky} |`,
     `| übersprungen | ${counts.skipped} |`,
     `| Laufzeit | ${formatDuration(parsed.durationMs)} |`,
+    ...(version ? [`| Geprüfte Version | \`${version}\` |`] : []),
   ];
   const reds = redCases(parsed);
   if (reds.length > 0) {
@@ -853,6 +885,17 @@ export function summaryMarkdown(
     }
     lines.push("", "### Rote Fälle", "");
     for (const c of reds) lines.push(`- \`${redact(c.title, secrets).replace(/`/g, "'")}\` — \`${redact(location(c, filePrefix), secrets)}\` (${c.outcome})`);
+  }
+  const unmeasurable = parsed.cases.filter((c) => c.notMeasurable !== undefined);
+  if (unmeasurable.length > 0) {
+    lines.push(
+      "",
+      `### Nicht messbar (@t698): ${unmeasurable.length} Zeilen der Wiki-Abnahme`,
+      "",
+      "Diese Fälle wurden übersprungen. Sie sind **nicht bestanden und nicht grün**: die Zeile ist nicht gemessen.",
+      "",
+    );
+    for (const c of unmeasurable) lines.push(`- \`${redact(c.title, secrets).replace(/`/g, "'")}\` — ${redact(c.notMeasurable ?? "", secrets).replace(/\n/g, " ").slice(0, 300)}`);
   }
   if (parsed.topErrors.length > 0) {
     lines.push("", `### Fehler außerhalb der Tests (${parsed.topErrors.length})`, "");
@@ -905,13 +948,13 @@ export function redactedReport(parsed: ParsedReport, secrets: Array<[string, str
 }
 
 /** Files of the artifact, by name. Throws when a secret is still in one of them: then nothing is written. */
-export function publicFiles(parsed: ParsedReport | null, secrets: Array<[string, string]>, heading?: string, filePrefix?: string): Record<string, string> {
+export function publicFiles(parsed: ParsedReport | null, secrets: Array<[string, string]>, heading?: string, filePrefix?: string, version?: string): Record<string, string> {
   const files: Record<string, string> = parsed
     ? {
-        "report.redacted.json": `${JSON.stringify(redactedReport(parsed, secrets), null, 2)}\n`,
-        "summary.md": summaryMarkdown(parsed, secrets, heading, filePrefix),
+        "report.redacted.json": `${JSON.stringify({ ...redactedReport(parsed, secrets), ...(version ? { testedVersion: version } : {}) }, null, 2)}\n`,
+        "summary.md": summaryMarkdown(parsed, secrets, heading, filePrefix, version),
       }
-    : { "summary.md": noReportSummary(heading) };
+    : { "summary.md": noReportSummary(heading, version) };
   for (const [name, text] of Object.entries(files)) {
     const found = leaks(text, secrets);
     if (found.length > 0) throw new Error(`${name} still contains values of ${found.join(", ")}; nothing written`);
@@ -919,8 +962,9 @@ export function publicFiles(parsed: ParsedReport | null, secrets: Array<[string,
   return files;
 }
 
-function noReportSummary(heading = "E2E-Regression gegen das Testsystem"): string {
-  return `## ${heading}\n\nKein Playwright-JSON-Report gefunden: Die Suite ist nicht gelaufen (siehe Log).\n`;
+function noReportSummary(heading = "E2E-Regression gegen das Testsystem", version?: string): string {
+  const checked = version ? `Geprüfte Version: \`${version}\`.\n\n` : "";
+  return `## ${heading}\n\n${checked}Kein Playwright-JSON-Report gefunden: Die Suite ist nicht gelaufen (siehe Log).\n`;
 }
 
 // --- CLI -------------------------------------------------------------------------------------------------------------
@@ -935,6 +979,7 @@ interface Args {
   maxIssues: number;
   filePrefix: string;
   heading?: string;
+  version?: string;
 }
 
 export function parseArgs(argv: string[]): Args {
@@ -954,11 +999,13 @@ export function parseArgs(argv: string[]): Args {
     else if (flag === "--max-issues") args.maxIssues = Number(value());
     else if (flag === "--file-prefix") args.filePrefix = value();
     else if (flag === "--heading") args.heading = value();
+    else if (flag === "--version") args.version = value();
     else throw new Error(`unknown argument: ${flag}`);
   }
   if (!["summary", "redact", "issues"].includes(args.command)) throw new Error('first argument must be "summary", "redact" or "issues"');
   if (!args.report) throw new Error("--report is required");
   if (args.command === "redact" && !args.outDir) throw new Error("--out-dir is required for redact");
+  if (args.version !== undefined && !VERSION_LABEL.test(args.version)) throw new Error("--version must be a dev release tag or a short SHA (letters, digits, . _ + -; at most 64 characters)");
   if (!Number.isInteger(args.maxIssues) || args.maxIssues < 0) throw new Error("--max-issues must be a whole number >= 0");
   return args;
 }
@@ -1039,13 +1086,13 @@ function main(argv: string[]): number {
   const secrets = secretsFromEnv(process.env);
   if (!existsSync(args.report)) {
     if (args.command === "summary") {
-      console.log(noReportSummary(args.heading));
+      console.log(noReportSummary(args.heading, args.version));
       return 0;
     }
     if (args.command === "redact") {
       mkdirSync(args.outDir, { recursive: true });
-      writeFileSync(path.join(args.outDir, "summary.md"), noReportSummary(args.heading));
-      process.stdout.write(noReportSummary(args.heading));
+      writeFileSync(path.join(args.outDir, "summary.md"), noReportSummary(args.heading, args.version));
+      process.stdout.write(noReportSummary(args.heading, args.version));
       return 0;
     }
     console.error(`::error title=E2E-Regression::Report ${args.report} fehlt; keine Issues angelegt.`);
@@ -1055,7 +1102,7 @@ function main(argv: string[]): number {
 
   if (args.command === "summary") {
     // The same leak guard as for the files of `redact`: print nothing when a secret, host, IP or path remains.
-    const md = summaryMarkdown(parsed, secrets, args.heading, args.filePrefix);
+    const md = summaryMarkdown(parsed, secrets, args.heading, args.filePrefix, args.version);
     const found = leaks(md, secrets);
     if (found.length > 0) {
       console.error(`::error title=E2E-Regression::Leck-Sperre: Zusammenfassung enthält noch ${found.join(", ")}; nichts ausgegeben.`);
@@ -1066,7 +1113,7 @@ function main(argv: string[]): number {
   }
 
   if (args.command === "redact") {
-    const files = publicFiles(parsed, secrets, args.heading, args.filePrefix);
+    const files = publicFiles(parsed, secrets, args.heading, args.filePrefix, args.version);
     mkdirSync(args.outDir, { recursive: true });
     for (const [name, text] of Object.entries(files)) writeFileSync(path.join(args.outDir, name), text);
     process.stdout.write(files["summary.md"] ?? "");
@@ -1074,7 +1121,7 @@ function main(argv: string[]): number {
   }
 
   if (!args.runUrl) throw new Error("--run-url is required for issues");
-  const ctx: IssueContext = { runUrl: args.runUrl, filePrefix: args.filePrefix, secrets, maxIssues: args.maxIssues };
+  const ctx: IssueContext = { runUrl: args.runUrl, filePrefix: args.filePrefix, secrets, maxIssues: args.maxIssues, version: args.version };
   if (redCases(parsed).length === 0) {
     console.log("Keine roten Fälle: nichts zu tun.");
     return 0;

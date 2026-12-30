@@ -34,11 +34,13 @@ import type { LucideIcon } from "lucide-react";
 import { withTaskStatus } from "@bloommd/core/browser";
 import type { MindMapNodeData } from "../hooks/useMindMapLayout";
 import { useMindMapStore } from "../hooks/useMindMapStore";
+import { COMMIT_ON_LEAVE } from "../hooks/useKeepOpenFieldOnUnload";
 import { nodeResourceIssue } from "./node-panel-model";
 import { crossMapRelationCount } from "./cross-map-relations";
 import { getPresenceInitials, getPresenceLabel } from "../sync/presence";
 import { useLocale } from "../i18n/LocaleContext";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
+import { dropPendingNodeInput, getPendingNodeInput, type PendingNodeInput } from "../utils/pendingNodeInput";
 import { COUNTER_ZOOM_CLASS } from "../utils/canvas-zoom";
 
 interface LevelStyle {
@@ -164,10 +166,12 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const editStartValueRef = useRef(nodeData.label);
   const skipBlurCommitRef = useRef(false);
+  const pendingInputRef = useRef<PendingNodeInput | null>(null);
 
   useEffect(() => {
     if (!editing) return;
-    if (selectedNodeId !== id) { setEditing(false); return; }
+    // Text typed for this field belongs to this one opening only: every way out forgets it.
+    if (selectedNodeId !== id) { pendingInputRef.current = null; setEditing(false); return; }
     const { yDoc: owner, editorVisible: editorWasVisible } = useMindMapStore.getState();
     let frame = 0;
     let attempts = 0;
@@ -176,9 +180,21 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       if (state.yDoc !== owner || state.selectedNodeId !== id || (!editorWasVisible && state.editorVisible)) return;
       const input = inputRef.current;
       if (!input) return;
+      const typed = pendingInputRef.current;
+      if (typed?.finished) { pendingInputRef.current = null; setEditing(false); return; }
       // React Flow hides newly measured nodes briefly. A focus on a hidden input is ignored.
       input.focus({ preventScroll: true });
-      if (window.document.activeElement === input) { input.select(); return; }
+      if (window.document.activeElement === input) {
+        pendingInputRef.current = null;
+        if (typed && typed === getPendingNodeInput()) dropPendingNodeInput();
+        if (typed && typed.text !== null) {
+          // Written to the DOM at once: the next key must already land behind the taken-over text.
+          input.value = typed.text;
+          input.setSelectionRange(typed.text.length, typed.text.length);
+          setEditValue(typed.text);
+        } else input.select();
+        return;
+      }
       if (++attempts < 60) frame = requestAnimationFrame(focusInput);
     };
     focusInput();
@@ -193,6 +209,8 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       skipBlurCommitRef.current = false;
       setEditValue(nodeData.label);
       editStartValueRef.current = nodeData.label;
+      const typed = getPendingNodeInput();
+      pendingInputRef.current = typed?.nodeId === id ? typed : null;
       setEditing(true);
       setAutoEditNodeId(null);
     }
@@ -212,6 +230,8 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       if (readOnly || (e.target as HTMLElement).closest("button, input")) return;
       cancelPendingNodeFocus();
       skipBlurCommitRef.current = false;
+      // A double click starts over: nothing left from an earlier wait may fill the field.
+      pendingInputRef.current = null;
       setEditValue(nodeData.label);
       editStartValueRef.current = nodeData.label;
       setEditing(true);
@@ -412,6 +432,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
         <input
           ref={inputRef}
           data-testid="node-rename-input"
+          {...COMMIT_ON_LEAVE}
           value={editValue}
           onInput={(e) => setEditValue(e.currentTarget.value)}
           onBlur={() => {

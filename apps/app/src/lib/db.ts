@@ -880,6 +880,8 @@ async function createMarketSchema() {
     )
   `;
   await sql`create index if not exists bloom_agent_token_proposals_workspace_idx on bloom_agent_token_proposals(workspace_id, status, created_at desc)`;
+  // Area requests of agents (#1297); see db/027_agent_area_requests.sql. An optional column, proposals of maps keep null.
+  await sql`alter table bloom_agent_token_proposals add column if not exists requested_access text check (requested_access is null or requested_access in ('read', 'propose', 'write'))`;
   await sql`
     create table if not exists bloom_agent_token_changes (
       id uuid primary key default gen_random_uuid(),
@@ -2620,6 +2622,52 @@ export async function readCloudDocument(
     version: Number(row.version),
     updatedAt: row.updated_at,
   };
+}
+
+/**
+ * Many maps of one workspace in one round trip (#1364): the same rule as `readCloudDocument` for each name
+ * (`lower(filename)` match, not deleted), one workspace lookup and one query for all of them. One entry per name,
+ * in the order given, `null` where no map matches. The names are matched by Postgres itself (`unnest … with ordinality`),
+ * so a name means here exactly what it means for the single read.
+ */
+export async function readCloudDocuments(
+  userId: string,
+  filenames: readonly string[],
+  workspaceId?: string | null,
+): Promise<Array<CloudDocumentRecord | null>> {
+  const workspace = await getWorkspaceForUser(userId, workspaceId);
+  const result: Array<CloudDocumentRecord | null> = filenames.map(() => null);
+  if (filenames.length === 0) return result;
+  const rows = await getSql()`
+    select q.ord, d.id, d.workspace_id, d.filename, d.markdown, d.frontmatter, d.version, d.updated_at
+    from unnest(${filenames as string[]}::text[]) with ordinality as q(name, ord)
+    join bloom_documents d
+      on d.workspace_id = ${workspace.id}
+     and lower(d.filename) = lower(q.name)
+     and d.deleted_at is null
+  `;
+  for (const row of rows) {
+    const item = row as unknown as {
+      ord: string | number;
+      id: string;
+      workspace_id: string;
+      filename: string;
+      markdown: string;
+      frontmatter: Record<string, unknown>;
+      version: string | number;
+      updated_at: string;
+    };
+    result[Number(item.ord) - 1] = {
+      id: item.id,
+      workspaceId: item.workspace_id,
+      filename: item.filename,
+      markdown: item.markdown,
+      frontmatter: readJsonbObject(item.frontmatter),
+      version: Number(item.version),
+      updatedAt: item.updated_at,
+    };
+  }
+  return result;
 }
 
 export const NODE_COMMENT_MAX_LENGTH = 4000;
@@ -5805,6 +5853,8 @@ export interface AgentTokenProposalRecord {
   reason: string | null;
   source: string | null;
   status: "pending" | "approved" | "rejected" | "stale";
+  /** The right an agent asked for with an area request (`tool` = bloommd_propose_area); null for proposals of maps. */
+  requestedAccess?: "read" | "propose" | "write" | null;
   reviewerName: string | null;
   reviewReason: string | null;
   reviewedAt: string | null;
@@ -5825,6 +5875,7 @@ interface AgentTokenProposalRow {
   reason: string | null;
   source: string | null;
   status: AgentTokenProposalRecord["status"];
+  requested_access: AgentTokenProposalRecord["requestedAccess"];
   reviewer_name: string | null;
   review_reason: string | null;
   reviewed_at: string | null;
@@ -5846,6 +5897,7 @@ function agentTokenProposalFromRow(row: AgentTokenProposalRow): AgentTokenPropos
     reason: row.reason,
     source: row.source,
     status: row.status,
+    requestedAccess: row.requested_access ?? null,
     reviewerName: row.reviewer_name,
     reviewReason: row.review_reason,
     reviewedAt: row.reviewed_at,
@@ -5866,12 +5918,14 @@ export async function createAgentTokenProposal(input: {
   summary: string;
   reason?: string | null;
   source?: string | null;
+  /** Only for an area request: the right the agent asks for. */
+  requestedAccess?: AgentTokenProposalRecord["requestedAccess"];
 }): Promise<string> {
   await ensureMarketSchema();
   const id = await getSql().begin(async (transaction) => {
     const rows = await transaction`
-      insert into bloom_agent_token_proposals (access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source)
-      values (${input.tokenId}, ${input.workspaceId}, ${input.agentName}, ${input.tool}, ${input.filename}, ${input.area}, ${input.baseVersion}, ${input.markdown}, ${input.summary}, ${input.reason ?? null}, ${input.source ?? null})
+      insert into bloom_agent_token_proposals (access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, requested_access)
+      values (${input.tokenId}, ${input.workspaceId}, ${input.agentName}, ${input.tool}, ${input.filename}, ${input.area}, ${input.baseVersion}, ${input.markdown}, ${input.summary}, ${input.reason ?? null}, ${input.source ?? null}, ${input.requestedAccess ?? null})
       returning id
     `;
     const proposalId = (rows[0] as { id?: string } | undefined)?.id;
@@ -5889,7 +5943,7 @@ export async function listAgentTokenProposals(input: { userId: string; workspace
   const status = input.status ?? "pending";
   const limit = Math.max(1, Math.min(100, Math.floor(input.limit ?? 50)));
   const rows = await getSql()`
-    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, reviewer_name, review_reason, reviewed_at, created_at
+    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, requested_access, reviewer_name, review_reason, reviewed_at, created_at
     from bloom_agent_token_proposals
     where workspace_id = ${workspace.id} and (${status} = 'all' or status = ${status})
     order by created_at desc
@@ -5898,12 +5952,29 @@ export async function listAgentTokenProposals(input: { userId: string; workspace
   return (rows as unknown as AgentTokenProposalRow[]).map(agentTokenProposalFromRow);
 }
 
+/**
+ * The pending area request of a token for an area, if any (the same spelling counts): a second ask is not stored again.
+ * Called with the rights of the token itself, so it needs no owner.
+ */
+export async function findPendingAgentAreaRequest(input: { tokenId: string; workspaceId: string; areaKey: string; tool: string }): Promise<string | null> {
+  const token = normalizeUuid(input.tokenId);
+  const workspace = normalizeUuid(input.workspaceId);
+  if (!token || !workspace) return null;
+  await ensureMarketSchema();
+  const rows = await getSql()`
+    select id, area from bloom_agent_token_proposals
+    where access_token_id = ${token} and workspace_id = ${workspace} and tool = ${input.tool} and status = 'pending'
+  `;
+  const match = (rows as unknown as Array<{ id: string; area: string }>).find((row) => areaKey(row.area) === input.areaKey);
+  return match?.id ?? null;
+}
+
 export async function getAgentTokenProposal(input: { userId: string; workspaceId: string; proposalId: string }): Promise<AgentTokenProposalRecord> {
   const workspace = await requireWorkspaceOwner(input.userId, input.workspaceId);
   const id = normalizeUuid(input.proposalId);
   if (!id) throw new Error("Invalid agent proposal.");
   const rows = await getSql()`
-    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, reviewer_name, review_reason, reviewed_at, created_at
+    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, requested_access, reviewer_name, review_reason, reviewed_at, created_at
     from bloom_agent_token_proposals
     where id = ${id} and workspace_id = ${workspace.id} and status = 'pending'
     limit 1

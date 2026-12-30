@@ -11,7 +11,6 @@ import { FileStore } from "@bloommd/core";
 import { documentToYDoc, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseFile, NOTE_HISTORY_LIMIT, parseFrontmatter, serializeForTransport, serializeToMarkdown, yDocToDocument, type MindMapDocument } from "@bloommd/core/browser";
 import * as ui from "@bloommd/ui";
 import { readLocalNote, saveLocalNote } from "../bun/local-note";
-import { requestHostMapLink } from "../../../ui/src/utils/mapLinkNavigation";
 import { sharedBindingsAfterRename } from "../bun/shared-local-file";
 import { resolveSharedConflict } from "./shared-conflict";
 import { DesktopSharedMirror } from "./shared-mirror-file";
@@ -898,7 +897,12 @@ test("@t1482 the chosen version survives the save before restoring from a full h
  * and replaces the document without saving.
  */
 async function followLink(file: string) {
-  if (requestHostMapLink({ raw: "", targetFile: file, label: file }, file)) return;
+  const request = new window.CustomEvent(ui.OPEN_MAP_LINK_EVENT, {
+    cancelable: true,
+    detail: { file, link: { raw: "", targetFile: file, targetNodeId: "", label: file } },
+  });
+  window.dispatchEvent(request);
+  if (request.defaultPrevented) return;
   const next = await (await import("./rpc")).openMindmap(file) as unknown as ReturnType<typeof wire>;
   flushSync(() => ui.useMindMapStore.getState().setDocument({ ...next, nodes: new Map(Object.entries(next.nodes)), rawMarkdown: "" }));
 }

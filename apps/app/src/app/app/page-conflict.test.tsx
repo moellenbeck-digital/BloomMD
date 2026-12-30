@@ -132,6 +132,8 @@ let window: Window;
 let root: Root;
 let previous: [string, PropertyDescriptor | undefined][];
 let statuses: number[];
+/** Set: what the next saves are answered with instead of the save route (#1424). */
+let refusal: { status: number; body: string } | null;
 /** Note reads the server has answered. */
 let reads = 0;
 
@@ -148,7 +150,7 @@ async function answer(url: string, init?: { method?: string; body?: string }): P
       reads += 1;
       return read;
     }
-    const response = await route.PUT(request, params);
+    const response = refusal ? new Response(refusal.body, { status: refusal.status }) : await route.PUT(request, params);
     statuses.push(response.status);
     return response;
   }
@@ -219,6 +221,7 @@ beforeEach(async () => {
   previous = GLOBALS.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
   window = new Window({ url: "http://localhost/app" });
   statuses = [];
+  refusal = null;
   reads = 0;
   await writeFile(join(root_, "a.md"), note("Kind"));
   cloud = { markdown: note("Kind"), version: 1 };
@@ -385,4 +388,27 @@ describe("save copy, file mode: the copy is a note of its own", () => {
     // The original's unsent change stays queued for the original.
     expect(queue.records.has("local:original-1")).toBe(true);
   });
+
+  for (const { name, status, body, told } of [
+    { name: "a 409 without code or conflict", status: 409, body: JSON.stringify({ error: "Document changed on the server. Reload before saving again." }), told: "Document changed on the server. Reload before saving again." },
+    { name: "a 503 without code", status: 503, body: JSON.stringify({ error: "Try again later." }), told: "Try again later." },
+    { name: "a 503 that is not JSON (a proxy page)", status: 503, body: "<html>Service Unavailable</html>", told: "Der Server hat die Änderung abgelehnt (HTTP 503)" },
+  ]) {
+    test(`${name} is told and keeps the input (#1424)`, async () => {
+      await act(async () => openNote("a.md"));
+      await until(() => useMindMapStore.getState().document?.filePath.endsWith("a.md") === true);
+      for (let i = 0; i < 10; i += 1) await tick();
+      await act(async () => {
+        const { document: doc, updateNodeContent } = useMindMapStore.getState();
+        updateNodeContent(doc!.rootId, "Meine Eingabe");
+      });
+      refusal = { status, body };
+      let result: unknown;
+      await act(async () => void (result = await save().catch((error: unknown) => error)));
+
+      expect(result).toBe(false);
+      expect(document.body.textContent).toContain(told);
+      expect(serializeToMarkdown(useMindMapStore.getState().document!)).toContain("Meine Eingabe");
+    });
+  }
 });

@@ -31,3 +31,25 @@ export function keywordSearchHint(query: string, hitCount: number, existing?: st
   if (hitCount > 0 || !isQuestionLike(query)) return undefined;
   return existing ? `${existing} · ${KEYWORD_SEARCH_HINT}` : KEYWORD_SEARCH_HINT;
 }
+
+/**
+ * #1367: the hint for maps that match the query and the filters but are left out only because they are expired or retired
+ * (status veraltet/ersetzt/verworfen) while `includeStale` is not set. Only maps the caller may read are counted. Only the number
+ * leaves — no path, no title.
+ */
+export function retiredSearchHint(count: number): string | undefined {
+  if (!Number.isFinite(count) || count < 1) return undefined;
+  return count === 1
+    ? "1 passende Karte ist überfällig oder veraltet (includeStale: true)"
+    : `${count} passende Karten sind überfällig oder veraltet (includeStale: true)`;
+}
+
+const RETIRED_SEARCH_HINT = /^(?:1 passende Karte ist|[1-9]\d* passende Karten sind) überfällig oder veraltet \(includeStale: true\)$/;
+
+/**
+ * True when every part (split at " · ") of a hint is one the keyword search itself gives: the hint for a question without hits (#821)
+ * or the one for maps left out as overdue (#1367). `semantisch nicht verfügbar` and the like are not.
+ */
+export function isKeywordSearchHintText(hint: string): boolean {
+  return hint.split(" · ").every((part) => part === KEYWORD_SEARCH_HINT || RETIRED_SEARCH_HINT.test(part));
+}

@@ -32,7 +32,7 @@
  * - „Datei-/Pfadnamen“: file and path names of forbidden maps as a query, through every channel, the overview and the list.
  */
 import { format } from "node:util";
-import { KEYWORD_SEARCH_HINT } from "../../packages/core/src/search-hint";
+import { isKeywordSearchHintText } from "../../packages/core/src/search-hint";
 import { learningDeps, cloudService } from "../../packages/wiki-cli/src/agent-cli";
 import { runLearningCommand } from "../../packages/wiki-cli/src/agent-learnings";
 import { CloudAgentError, cloudJson, cloudRequest } from "../../packages/wiki-cli/src/cloud-agent";
@@ -115,8 +115,8 @@ export function istStichwortAntwort(kanal: Kanal, antwort: unknown): boolean {
   const value = antwort as Record<string, unknown> | null;
   const liste = value?.[kanal === "mcp" ? "hits" : "treffer"];
   if (!value || !Array.isArray(liste)) return false;
-  // The keyword hint for a question without hits (#821) belongs to the keyword search; every other hint or mode does not.
-  if (["mode", "hint", "hinweis"].some((key) => key in value && !(key !== "mode" && value[key] === KEYWORD_SEARCH_HINT))) return false;
+  // The keyword hint for a question without hits (#821) and the one for maps left out as overdue (#1367) belong to the keyword search; every other hint or mode does not.
+  if (["mode", "hint", "hinweis"].some((key) => key in value && !(key !== "mode" && typeof value[key] === "string" && isKeywordSearchHintText(value[key] as string)))) return false;
   return liste.every((hit) => ["rank", "foundBy", "rang", "gefunden_durch"].every((key) => !(key in (hit as object))));
 }
 

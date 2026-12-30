@@ -189,8 +189,22 @@ export class ApiFileStore {
     return { revisions: data.revisions ?? [], canRestore: data.canRestore === true };
   }
 
-  /** Restores one version through the server's normal write path (version check, sync room), which keeps the replaced one. */
-  async restoreVersion(filename: string, revisionId: string): Promise<void> {
+  /** The text of one version; undefined when the server does not hand it out (gone, or an older server). */
+  async readVersion(filename: string, revisionId: string): Promise<string | undefined> {
+    const res = await fetch(
+      `${this.baseUrl}/api/mindmaps/${encodeURIComponent(filename)}/history?revisionId=${encodeURIComponent(revisionId)}`,
+      { headers: this.headers({ includeWorkspace: true }) },
+    );
+    if (!res.ok) return undefined;
+    const data = (await res.json()) as { markdown?: string };
+    return data.markdown;
+  }
+
+  /**
+   * Restores one version through the server's normal write path (version check, sync room), which keeps the replaced one.
+   * `kept` is the version as read before: the server has pruned it since (404), so it is written as a normal save (#1482).
+   */
+  async restoreVersion(filename: string, revisionId: string, kept?: string): Promise<void> {
     const res = await fetch(
       `${this.baseUrl}/api/mindmaps/${encodeURIComponent(filename)}/history`,
       {
@@ -199,6 +213,12 @@ export class ApiFileStore {
         body: JSON.stringify({ revisionId }),
       },
     );
+    if (res.status === 404 && kept !== undefined) {
+      const doc = parseFile(filename, kept);
+      doc.storage = (await this.read(filename)).storage;
+      await this.write(doc);
+      return;
+    }
     if (!res.ok) {
       const payload = await res.json().catch(() => null) as { code?: string; error?: string } | null;
       if (payload?.code) throw new Error(payload.code);

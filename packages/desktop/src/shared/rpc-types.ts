@@ -294,9 +294,17 @@ export type BloomMDRPC = {
         params: { filePath: string };
         response: { revisions: NoteRevision[]; canRestore: boolean; error?: string };
       };
-      /** Makes one entry of `listNoteHistory` the current version; the replaced one stays in the history. */
-      restoreNoteVersion: {
+      /** The text of one entry of `listNoteHistory`; without `markdown` when it cannot be read. */
+      readNoteVersion: {
         params: { filePath: string; revisionId: string };
+        response: { markdown?: string };
+      };
+      /**
+       * Makes one entry of `listNoteHistory` the current version; the replaced one stays in the history.
+       * `markdown` is that entry as read before: it is restored when the entry has been pruned since.
+       */
+      restoreNoteVersion: {
+        params: { filePath: string; revisionId: string; markdown?: string };
         response: { success: boolean; error?: string };
       };
       chooseDirectory: {

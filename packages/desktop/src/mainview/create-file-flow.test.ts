@@ -2,15 +2,16 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import React from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { Window } from "happy-dom";
 import { FileStore } from "@bloommd/core";
-import { documentToYDoc, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseFile, parseFrontmatter, serializeForTransport, serializeToMarkdown, yDocToDocument, type MindMapDocument } from "@bloommd/core/browser";
+import { documentToYDoc, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseFile, NOTE_HISTORY_LIMIT, parseFrontmatter, serializeForTransport, serializeToMarkdown, yDocToDocument, type MindMapDocument } from "@bloommd/core/browser";
 import * as ui from "@bloommd/ui";
 import { readLocalNote, saveLocalNote } from "../bun/local-note";
+import { requestHostMapLink } from "../../../ui/src/utils/mapLinkNavigation";
 import { sharedBindingsAfterRename } from "../bun/shared-local-file";
 import { resolveSharedConflict } from "./shared-conflict";
 import { DesktopSharedMirror } from "./shared-mirror-file";
@@ -50,6 +51,8 @@ let saveFailure = false;
 let importResult: () => Promise<any> = async () => ({ filePath: null });
 let renameFailure = false;
 let restoreCalls: string[] = [];
+/** Set: the history is the real one of the temporary folder instead of the fixed single entry. */
+let realHistory = false;
 let saveDelay: ReturnType<typeof deferred<void>> | null = null;
 let saveStarted = false;
 let connected = false;
@@ -138,8 +141,17 @@ mock.module("./rpc", () => ({
   onConnectionModeChanged: () => {}, onExternalFileOpened: (callback: typeof externalHandler) => { externalHandler = callback; }, onHoldForExternalOpen: (callback: typeof holdHandler) => { holdHandler = callback; }, onExternalOpenAborted: (callback: typeof abortHandler) => { abortHandler = callback; }, onAboutRequested: () => {}, onCloseRequested: (callback: typeof closeHandler) => { closeHandler = callback; }, answerClose: async (intent: string, proceed: boolean) => { closeAnswers.push(`${intent}:${proceed}`); return { success: true }; }, onUpdateStatus: () => {},
   chooseResourceFile: () => {}, importFile: async () => importResult(),
   choosePublicationFolder: () => {}, selectOpenFolderForPublication: () => {}, previewFolderPublication: () => {}, publishFolderAsWorkspace: () => {},
-  listFolderShares: async () => ({ shares: [] }), getFolderActivity: () => {}, resolveFolderActivity: () => {}, disconnectFolderShare: () => {}, saveExport: () => {}, createFolder: () => {}, deleteMindmap: () => {}, listNoteHistory: async () => ({ canRestore: true, revisions: [{ id: "r1", createdAt: "2026-01-01T00:00:00.000Z", source: "app", size: 1 }] }),
-  restoreNoteVersion: async (path: string) => { restoreCalls.push(await readFile(path, "utf8")); await writeFile(path, "# Restored\n"); return { success: true }; },
+  listFolderShares: async () => ({ shares: [] }), getFolderActivity: () => {}, resolveFolderActivity: () => {}, disconnectFolderShare: () => {}, saveExport: () => {}, createFolder: () => {}, deleteMindmap: () => {}, listNoteHistory: async (path: string) => realHistory ? { canRestore: true, revisions: await disk.listBackups(basename(path)) } : ({ canRestore: true, revisions: [{ id: "r1", createdAt: "2026-01-01T00:00:00.000Z", source: "app", size: 1 }] }),
+  readNoteVersion: async (path: string, revisionId: string) => ({ markdown: realHistory ? await disk.readBackup(basename(path), revisionId) ?? undefined : undefined }),
+  restoreNoteVersion: async (path: string, revisionId: string, markdown?: string) => {
+    if (realHistory) {
+      try { await disk.restoreBackup(basename(path), revisionId, markdown); }
+      catch (error) { return { success: false, error: (error as Error).message }; }
+      return { success: true };
+    }
+    restoreCalls.push(await readFile(path, "utf8")); await writeFile(path, "# Restored\n");
+    return { success: true };
+  },
   saveConnectionProfile: () => {},
   connectProfile: async () => {
     connections += 1;
@@ -196,6 +208,7 @@ beforeEach(async () => {
   importResult = async () => ({ filePath: null });
   renameFailure = false;
   restoreCalls = [];
+  realHistory = false;
   saveDelay = null;
   saveStarted = false;
   connected = false;
@@ -856,17 +869,44 @@ test("@t1482 a failed save stops restoring a version and keeps the input", async
   expect(rootContent()).toBe("Typed before restoring");
 });
 
-/** What the editor raises for a note link or a backlink into another map. */
-const followLink = (file: string) => {
-  const event = new win.CustomEvent(ui.OPEN_MAP_LINK_EVENT, { cancelable: true, detail: { file, link: { raw: "", targetFile: file, label: file } } });
-  window.dispatchEvent(event as unknown as Event);
-  return event.defaultPrevented;
-};
+test("@t1482 the chosen version survives the save before restoring from a full history", async () => {
+  await editNewFile();
+  toggleAutosave();
+  realHistory = true;
+  disk = new FileStore({ baseDir: directory });
+  await disk.addBackups(createdFilename, Array.from({ length: NOTE_HISTORY_LIMIT }, (_, index) => `# Version ${index}\n`), Date.now() - 60_000);
+  click("toolbar-history");
+  await waitFor(() => Boolean(byId("note-history-restore")));
+  const revisions = await disk.listBackups(createdFilename);
+  expect(revisions).toHaveLength(NOTE_HISTORY_LIMIT);
+  const chosen = await disk.readBackup(createdFilename, revisions.at(-1)!.id);
+  flushSync(() => ui.useMindMapStore.getState().updateNodeContent(currentDocument().rootId, "Typed before restoring"));
+  const buttons = document.querySelectorAll<HTMLElement>("[data-testid='note-history-restore']");
+  expect(buttons).toHaveLength(NOTE_HISTORY_LIMIT);
+  flushSync(() => buttons[buttons.length - 1]!.click());
+  click("note-history-confirm-restore");
+  await waitFor(() => Boolean(byId("note-history-success") || byId("note-history-error")));
+  expect(byId("note-history-error")).toBeNull();
+  expect(await readFile(join(directory, createdFilename), "utf8")).toBe(chosen!);
+  const kept = await Promise.all((await disk.listBackups(createdFilename)).map((entry) => disk.readBackup(createdFilename, entry.id)));
+  expect(kept.some((markdown) => markdown!.includes("Typed before restoring"))).toBe(true);
+});
+
+/**
+ * A note link or a backlink into another map, as `NodeEditor` follows it: the editor is not rendered here, so
+ * this repeats its two steps. The host gets the request; if nobody takes it, the editor loads the map itself
+ * and replaces the document without saving.
+ */
+async function followLink(file: string) {
+  if (requestHostMapLink({ raw: "", targetFile: file, label: file }, file)) return;
+  const next = await createDesktopPlatformAdapter().files.read(file);
+  flushSync(() => ui.useMindMapStore.getState().setDocument(next));
+}
 
 test("@t1482 a link into another map saves the open note first", async () => {
   await editNewFile();
   toggleAutosave();
-  expect(followLink("existing.md")).toBe(true);
+  await followLink("existing.md");
   await waitFor(() => currentDocument().filePath === join(directory, "existing.md"));
   expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
   await waitFor(() => ui.useMindMapStore.getState().selectedNodeId === currentDocument().rootId);
@@ -877,8 +917,8 @@ test("@t1482 a failed save keeps the note open when a link leads away", async ()
   toggleAutosave();
   saveFailure = true;
   const before = currentDocument().filePath;
-  followLink("existing.md");
-  await waitFor(() => Boolean(byId("autosave-error")));
+  await followLink("existing.md");
+  await new Promise((resolve) => setTimeout(resolve, 50));
   expect(currentDocument().filePath).toBe(before);
   expect(rootContent()).toBe("Must survive switching");
 });

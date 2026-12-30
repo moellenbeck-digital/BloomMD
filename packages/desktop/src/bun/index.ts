@@ -1141,12 +1141,24 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         }
       },
 
-      restoreNoteVersion: async ({ filePath, revisionId }) => {
+      readNoteVersion: async ({ filePath, revisionId }) => {
+        try {
+          const markdown = isRemote()
+            ? await remoteStore!.readVersion(filePath.split("/").pop() ?? "", revisionId)
+            : await localStore.readBackup(localNoteName(filePath), revisionId);
+          return { markdown: markdown ?? undefined };
+        } catch (err) {
+          console.error("[BloomMD] readNoteVersion error:", err);
+          return {};
+        }
+      },
+
+      restoreNoteVersion: async ({ filePath, revisionId, markdown }) => {
         try {
           if (isRemote()) {
-            await remoteStore!.restoreVersion(filePath.split("/").pop() ?? "", revisionId);
+            await remoteStore!.restoreVersion(filePath.split("/").pop() ?? "", revisionId, markdown);
           } else {
-            await localStore.restoreBackup(localNoteName(filePath), revisionId);
+            await localStore.restoreBackup(localNoteName(filePath), revisionId, markdown);
           }
           return { success: true };
         } catch (err) {

@@ -131,6 +131,15 @@ describe("note history route", () => {
     expect(await response.json()).toEqual({ source: "cloud", canRestore: true, version: 7, revisions });
   });
 
+  test("hands out the text of one version, so a client can keep it across a save (#1482)", async () => {
+    const response = await GET(new Request("https://bloommd.app/api/mindmaps/synced.md/history?revisionId=r-2"), params);
+
+    expect(await response.json()).toEqual({ markdown: "# Old\n" });
+    expect(readRevisionCalls).toEqual([{ filename: "synced.md", revisionId: "r-2" }]);
+    revisionMarkdown = null;
+    expect((await GET(new Request("https://bloommd.app/api/mindmaps/synced.md/history?revisionId=gone"), params)).status).toBe(404);
+  });
+
   test("a reader sees the cloud versions but is not offered restoring", async () => {
     role = "viewer";
 

@@ -63,7 +63,7 @@ import { documentToYDoc, filenameForTitleInPath, fileRevisionOf, findConflictCop
 import {
   listMindmaps, openMindmap, openWorkspace, saveMindmap, onFileChanged,
   chooseDirectory, chooseResourceFile, importFile, saveExport, createMindmap, createFolder, listFolders, listTemplates, serializeMindmap,
-  renameMindmap, deleteMindmap, listNoteHistory, restoreNoteVersion,
+  renameMindmap, deleteMindmap, listNoteHistory, readNoteVersion, restoreNoteVersion,
   listConnectionProfiles, saveConnectionProfile, connectProfile, useLocalConnection, deleteConnectionProfile, setConnectionProfileWorkspace,
   listRemoteWorkspaces, selectRemoteWorkspace,
   getConnectionMode, onConnectionModeChanged, getBuildInfo, onAboutRequested, onCloseRequested, answerClose,
@@ -1642,12 +1642,14 @@ export function App() {
         syncUrl &&
         (store.syncProvider !== null || store.syncStatus !== "disconnected"),
     );
+    // Saving the open input can push the picked version out of a full history: hold its text first (#1482).
+    const { markdown: picked } = await readNoteVersion(doc.filePath, revision.id);
     // Restoring replaces the document, so open input is written first; if that fails nothing is restored (#1482).
     const restored = await saveBeforeTransition(async () => {
       try {
         // The sync server rejects document mutations while this client still occupies the room.
         if (reconnectRemote) await store.disconnectSync();
-        const result = await restoreNoteVersion(doc.filePath, revision.id);
+        const result = await restoreNoteVersion(doc.filePath, revision.id, picked);
         if (!result.success) throw new Error(result.error ?? "RESTORE_FAILED");
       } catch (error) {
         if (reconnectRemote && currentFileRef.current === filename) {

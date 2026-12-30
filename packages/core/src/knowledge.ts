@@ -116,6 +116,8 @@ export interface KnowledgeChange {
   ids: Record<string, string>;
   created: string[];
   updated: string[];
+  /** Old → new id of the nodes whose id this write changed. */
+  renamed?: Record<string, string>;
 }
 
 export const KNOWLEDGE_MAX_NODES_PER_CALL = 200;
@@ -132,7 +134,7 @@ export class KnowledgeInputError extends Error {
 /** An input names a node id that is not in the map (404 on the node route, 400 on the batch route). */
 export class KnowledgeNodeNotFoundError extends KnowledgeInputError {
   constructor(readonly nodeId: string) {
-    super(`Node "${nodeId}" does not exist in this map.`);
+    super(`Node "${nodeId}" does not exist in this map. Node ids can change when a map is written: read it again with bloommd_get_map.`);
     this.name = "KnowledgeNodeNotFoundError";
   }
 }
@@ -429,7 +431,14 @@ export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput
   // Removing comments changes no section or order: this is an exact serialization, not matching an external edit.
   const ids = new Map(before.map((node, index) => [node.id, after[index]!.id]));
   const mapped = (id: string) => ids.get(id) ?? id;
-  return { markdown: clean, ids: Object.fromEntries(Object.entries(change.ids).map(([key, id]) => [key, mapped(id)])), created: change.created.map(mapped), updated: change.updated.map(mapped) };
+  // Ids come from the titles, so a write can change them: record old → new for every node that was there (#1278).
+  const annotated = new Map(flattenHeadings(parseHeadingTree(materializeHeadingIds(markdown))).map((node) => [node.startLine, node.id]));
+  const renamed: Record<string, string> = {};
+  for (const node of flattenHeadings(parseHeadingTree(markdown))) {
+    const next = mapped(annotated.get(node.startLine) ?? node.id);
+    if (next !== node.id) renamed[node.id] = next;
+  }
+  return { renamed, markdown: clean, ids: Object.fromEntries(Object.entries(change.ids).map(([key, id]) => [key, mapped(id)])), created: change.created.map(mapped), updated: change.updated.map(mapped) };
 }
 
 /** Private annotated mutation snapshot, also used to test equivalence with live Yjs operations. */

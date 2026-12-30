@@ -46,6 +46,8 @@ export interface AgentHistoryEntry {
   path: string;
   before: string | null;
   afterVersion: string;
+  /** Old → new node ids of this write (#1278); missing = unknown, older ids are not followed across it. */
+  nodeIds?: Record<string, string>;
   reason?: string;
   source?: string;
 }
@@ -126,6 +128,24 @@ export function knowledgeVersion(markdown: string): string {
     h2 = Math.imul(h2 ^ code, 0x811c9dc5) >>> 0;
   }
   return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+
+/**
+ * Older node ids of the map at `version` → the ids they may stand for now. `history` is newest first. Only the
+ * unbroken chain of recorded writes counts: after an edit outside these tools nothing is followed (#1278).
+ */
+export function nodeIdAliases(history: readonly AgentHistoryEntry[], path: string, version: string): Map<string, Set<string>> {
+  const aliases = new Map<string, Set<string>>();
+  let cursor = version;
+  for (const entry of history) {
+    if (entry.path !== path || entry.afterVersion !== cursor) continue;
+    if (!entry.nodeIds || entry.before === null) break;
+    // All pairs of one write apply at once, so read the later aliases before adding any.
+    const step = Object.entries(entry.nodeIds).map(([old, next]) => [old, [...(aliases.get(next) ?? [next])]] as const);
+    for (const [old, targets] of step) aliases.set(old, new Set([...(aliases.get(old) ?? []), ...targets]));
+    cursor = knowledgeVersion(entry.before);
+  }
+  return aliases;
 }
 
 /**

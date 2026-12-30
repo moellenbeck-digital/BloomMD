@@ -17,71 +17,55 @@ async function setup(markdown: string) {
   return new KnowledgeService(new VaultKnowledgeStore(root), "test");
 }
 const path = "Arbeit/Plan.md";
+const file = () => readFile(join(root, path), "utf8");
 const idOf = async (service: KnowledgeService, title: string) => (await service.getMap(path)).nodes.find((node) => node.title === title)!.id;
 
+/** A write with an id the map does not have: refused with the hint, and nothing is written. */
+async function expectRefused(service: KnowledgeService, id: string) {
+  const before = await file();
+  await expect(service.updateNode({ path, nodeId: id, patch: { content: "x" } })).rejects.toThrow("read it again with bloommd_get_map");
+  await expect(service.updateMap({ path, nodes: [{ id, content: "x" }] })).rejects.toThrow("read it again with bloommd_get_map");
+  expect(await file()).toBe(before);
+}
+
+/** Alpha is renamed to Beta by a tool write; returns the id Alpha had. */
+async function renamed(service: KnowledgeService) {
+  const alpha = await idOf(service, "Alpha");
+  await service.updateNode({ path, nodeId: alpha, patch: { title: "Beta" } });
+  return alpha;
+}
+
 describe("older node ids after a write (#1278)", () => {
-  test("a second write with the old id hits the same node, also over two renames", async () => {
-    const service = await setup("# Plan\n\n## Alpha\n\n### Kind\n");
-    const alpha = await idOf(service, "Alpha");
-    const child = await idOf(service, "Kind");
-    await service.updateNode({ path, nodeId: alpha, patch: { title: "Beta" } });
-    await service.updateNode({ path, nodeId: alpha, patch: { title: "Gamma" } });
-    const result = await service.updateNode({ path, nodeId: child, patch: { content: "Text" } });
-    expect(result.ids[child]).toBe(await idOf(service, "Kind"));
-    expect((await service.getNode(path, alpha)).node.title).toBe("Gamma");
-    expect(await service.getMap(path, alpha)).toMatchObject({ requestedId: alpha });
-  });
-
-  test("ids from old comments keep working and no comment comes back", async () => {
-    const service = await setup("# Plan <!-- bloommd:id=r1 -->\n\n## Alpha <!-- bloommd:id=a1 -->\n");
-    await service.updateNode({ path, nodeId: "a1", patch: { content: "eins" } });
-    await service.updateNode({ path, nodeId: "a1", patch: { content: "zwei" } });
-    const file = await readFile(join(root, path), "utf8");
-    expect(file).toContain("zwei");
-    expect(file).not.toContain("bloommd:id");
-  });
-
-  test("an id that a renamed node had and a new node has now changes nothing, whatever version is passed", async () => {
+  test("an id from before a rename is refused and the message says to read again", async () => {
     const service = await setup("# Plan\n\n## Alpha\n");
-    const alpha = await idOf(service, "Alpha");
-    await service.updateNode({ path, nodeId: alpha, patch: { title: "Beta" } });
-    const root = await idOf(service, "Plan");
-    // The version of a write answer proves nothing about where an id was read.
-    const { version } = await service.updateMap({ path, nodes: [{ parent: root, title: "Alpha" }] });
-    for (const given of [undefined, version]) {
-      await expect(service.updateNode({ path, nodeId: alpha, patch: { content: "x" }, version: given })).rejects.toThrow("is ambiguous");
-      await expect(service.updateMap({ path, nodes: [{ id: alpha, content: "x" }], version: given })).rejects.toThrow("is ambiguous");
-      await expect(service.updateMap({ path, nodes: [{ parent: alpha, title: "Kind" }], version: given })).rejects.toThrow("is ambiguous");
-      await expect(service.updateMap({ path, nodes: [{ ref: alpha, parent: root, title: "Ref" }, { id: alpha, content: "x" }], version: given })).rejects.toThrow("is ambiguous");
-    }
-    expect((await service.getMap(path)).version).toBe(version!);
+    await expectRefused(service, await renamed(service));
   });
 
-  test("reading such an id says that it may mean another node", async () => {
+  test("after undo, the id of the removed node does not reach another node", async () => {
     const service = await setup("# Plan\n\n## Alpha\n");
-    const alpha = await idOf(service, "Alpha");
-    await service.updateNode({ path, nodeId: alpha, patch: { title: "Beta" } });
-    expect(await service.getNode(path, alpha)).not.toHaveProperty("ambiguousId");
+    const alpha = await renamed(service);
+    const added = await service.updateMap({ path, nodes: [{ parent: await idOf(service, "Plan"), title: "Alpha" }] });
+    expect(added.created).toEqual([alpha]);
+    await service.undo(added.changeId!);
+    await expectRefused(service, alpha);
+  });
+
+  test("after the file is set back outside the tools, that id does not reach another node", async () => {
+    const service = await setup("# Plan\n\n## Alpha\n");
+    const alpha = await renamed(service);
+    const afterRename = await file();
     await service.updateMap({ path, nodes: [{ parent: await idOf(service, "Plan"), title: "Alpha" }] });
-    const ambiguousId = { id: alpha, candidates: [alpha, await idOf(service, "Beta")], hint: expect.stringContaining("bloommd_get_map") };
-    expect(await service.getNode(path, alpha)).toMatchObject({ ambiguousId });
-    expect(await service.getMap(path, alpha)).toMatchObject({ ambiguousId });
+    await writeFile(join(root, path), afterRename);
+    await expectRefused(service, alpha);
   });
 
-  test("renaming back to the old title is not ambiguous", async () => {
+  test("the same for a node that was added and removed outside the tools", async () => {
     const service = await setup("# Plan\n\n## Alpha\n");
-    const alpha = await idOf(service, "Alpha");
-    await service.updateNode({ path, nodeId: alpha, patch: { title: "Beta" } });
-    await service.updateNode({ path, nodeId: alpha, patch: { title: "Alpha" } });
-    await service.updateNode({ path, nodeId: alpha, patch: { content: "x" } });
-    expect(await service.getNode(path, alpha)).not.toHaveProperty("ambiguousId");
-  });
-
-  test("after an edit outside the tools the old id is refused", async () => {
-    const service = await setup("# Plan\n\n## Alpha\n");
-    const alpha = await idOf(service, "Alpha");
-    await service.updateNode({ path, nodeId: alpha, patch: { title: "Beta" } });
-    await writeFile(join(root, path), `${await readFile(join(root, path), "utf8")}\n## Neu\n`);
-    await expect(service.updateNode({ path, nodeId: alpha, patch: { content: "x" } })).rejects.toThrow("read it again");
+    const alpha = await renamed(service);
+    const afterRename = await file();
+    await writeFile(join(root, path), `${afterRename}\n## Alpha\n`);
+    expect(await idOf(service, "Alpha")).toBe(alpha);
+    await writeFile(join(root, path), afterRename);
+    await expectRefused(service, alpha);
   });
 });

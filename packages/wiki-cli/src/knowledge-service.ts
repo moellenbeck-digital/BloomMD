@@ -3,7 +3,7 @@
  * undo, and proposals that only a person can apply (never the agent itself).
  */
 import { resolveCrossMapNode } from "@bloommd/core/obsidian-markdown";
-import { AgentLedger, nodeIdAliases, areaCovers, areaKey, areaSegments, cloudAreaOf, isUnfinishedArea, MAX_TITLE_LENGTH, newAgentId, normalizeAreaPath, shortenTitle, stricter, stripAreaPrefix, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
+import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, isUnfinishedArea, MAX_TITLE_LENGTH, newAgentId, normalizeAreaPath, shortenTitle, stricter, stripAreaPrefix, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
@@ -782,56 +782,6 @@ export class KnowledgeService {
    * as a search hit shows them (`trustFields`: status, review_by, stale_after, owner, expired, replaced_by, ageDays — only
    * those the map has) and, for a knowledge map, `freigabe` as the gate sees it (`effectiveKnowledgeRelease`) (#1366).
    */
-  /** For this map: what older node ids stand for now. A cloud map keeps its ids on the server. */
-  private async olderNodeIds(document: { path: string; version: string }): Promise<Map<string, Set<string>>> {
-    return this.cloud ? new Map() : nodeIdAliases(await this.ledger.history(), document.path, document.version);
-  }
-
-  /**
-   * A read by id (#1278): an id the map still has is read, an older one is followed while it names one node. An id the
-   * map has that an older write knew as another node's is read too, but the answer says so (`ambiguousId`).
-   */
-  private async readableNodeId(document: { path: string; markdown: string; version: string }, id: string) {
-    const present = outlineMarkdown(document.markdown).nodes.some((node) => node.id === id);
-    const targets = (await this.olderNodeIds(document)).get(id);
-    const candidates = [...new Set([...(present ? [id] : []), ...(targets ?? [])])];
-    if (present) {
-      const hint = "This id was also an older id of another node. Read the outline again with bloommd_get_map and check which node you mean.";
-      return { id, extra: candidates.length > 1 ? { ambiguousId: { id, candidates, hint } } : {} };
-    }
-    return candidates.length === 1 ? { id: candidates[0]!, extra: { requestedId: id } } : { id, extra: {} };
-  }
-
-  /**
-   * Older node ids in a write become the current ones. An id that may mean two nodes is refused; a map version
-   * does not show where an id was read, so it does not lift this (#1278).
-   */
-  private async currentNodeInputs(document: { path: string; markdown: string; version: string }, inputs: KnowledgeNodeInput[]) {
-    const older = await this.olderNodeIds(document);
-    const used = new Map<string, string>();
-    if (older.size === 0) return { nodes: inputs, used };
-    const present = new Set(outlineMarkdown(document.markdown).nodes.map((node) => node.id));
-    const refs = new Set(inputs.flatMap((input) => (input.ref ? [input.ref] : [])));
-    const current = (id: string): string => {
-      const targets = older.get(id);
-      if (!targets) return id;
-      const all = [...new Set([...(present.has(id) ? [id] : []), ...targets])];
-      if (all.length > 1) throw new KnowledgeInputError(`Node id "${id}" is ambiguous: it may mean different nodes by now (${all.join(", ")}). Nothing was written. Read the outline again with bloommd_get_map.`);
-      if (all[0] !== id) used.set(id, all[0]!);
-      return all[0]!;
-    };
-    // A ref of this call names a new node, but only where a parent, blocker or relation points to it.
-    const link = (id: string) => (refs.has(id) ? id : current(id));
-    const nodes = inputs.map((input) => ({
-      ...input,
-      ...(input.id ? { id: current(input.id) } : {}),
-      ...(input.parent ? { parent: link(input.parent) } : {}),
-      ...(input.blockedBy ? { blockedBy: link(input.blockedBy) } : {}),
-      ...(input.relations ? { relations: input.relations.map((relation) => (relation.target.includes("#") ? relation : { ...relation, target: link(relation.target) })) } : {}),
-    }));
-    return { nodes, used };
-  }
-
   async getMap(path: string, nodeId?: string, now: Date = new Date()) {
     const document = await this.store.read(path);
     const outline = outlineMarkdown(document.markdown);
@@ -843,12 +793,11 @@ export class KnowledgeService {
     const map = { path: document.path, version: document.version, area: this.areaOf(document.path), ...trust, ...outline };
     if (nodeId === undefined) return map;
     // Outline order is depth first: a parent always comes before its children.
-    const { id, extra } = await this.readableNodeId(document, nodeId);
-    const subtree = new Set([id]);
+    const subtree = new Set([nodeId]);
     for (const node of outline.nodes) if (node.parentId && subtree.has(node.parentId)) subtree.add(node.id);
     const nodes = outline.nodes.filter((node) => subtree.has(node.id));
     if (nodes.length === 0) throw new KnowledgeNodeNotFoundError(nodeId);
-    return { ...map, nodes, ...extra };
+    return { ...map, nodes };
   }
 
   /**
@@ -858,15 +807,14 @@ export class KnowledgeService {
    */
   async getNode(path: string, nodeId: string) {
     const document = await this.store.read(path);
-    const { id, extra } = await this.readableNodeId(document, nodeId);
-    const node = knowledgeNodeDetail(document.markdown, id);
+    const node = knowledgeNodeDetail(document.markdown, nodeId);
     const boundary = node.relations.some((relation) => relation.target.includes("#")) ? await this.readBoundary() : null;
     const relations = await Promise.all(node.relations.map(async (relation) => {
       const target = boundary ? safeCrossMapTarget(relation.target) : null;
       if (!target || !boundary) return relation;
       return { ...relation, resolved: await this.resolveCrossMapTarget(target, boundary) };
     }));
-    return { path: document.path, version: document.version, area: this.areaOf(document.path), node: { ...node, relations }, ...extra };
+    return { path: document.path, version: document.version, area: this.areaOf(document.path), node: { ...node, relations } };
   }
 
   /**
@@ -1028,7 +976,7 @@ export class KnowledgeService {
     const boundary = await this.readBoundary(options.now);
     // Z2 judges as of the same moment as the rights (#666): `boundary.now`, never a second clock read.
     const day = knowledgeValidityDay(boundary.now);
-    const maps = (await this.store.list()).filter((map) => boundary.canRead(map.path) && map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
+    const maps = (await this.store.list({ all: true })).filter((map) => boundary.canRead(map.path) && map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
     const hits: SearchHit[] = [];
     // #1367: readable maps that fit the query and the filters and are left out only because they are expired or retired.
     let retired = 0;
@@ -2049,12 +1997,11 @@ export class KnowledgeService {
       throw new Error(`${input.path} changed since version ${input.version} (now ${document.version}). Read it again with bloommd_get_map.`);
     }
     assertReviewByEvidence(document.markdown, input.frontmatter, input.source);
-    const { nodes, used } = await this.currentNodeInputs(document, input.nodes ?? []);
+    const nodes = input.nodes ?? [];
     await this.assertRelationTargets(nodes);
     // Without nodes the map is left byte for byte as it is (applying nothing would still add heading ids).
     const nodeChange = nodes.length > 0 ? applyKnowledgeNodes(document.markdown, nodes) : { markdown: document.markdown, ids: {}, created: [], updated: [] };
     const withFrontmatter = input.frontmatter ? applyKnowledgeFrontmatter(nodeChange.markdown, input.frontmatter) : { markdown: nodeChange.markdown, fields: [] };
-    for (const [old, id] of used) nodeChange.ids[old] = nodeChange.ids[id] ?? id;
     const change = { ...nodeChange, markdown: withFrontmatter.markdown, ...(withFrontmatter.fields.length > 0 ? { frontmatter: withFrontmatter.fields } : {}) };
     const area = this.areaOf(document.path);
     if (this.store.applyNodes && nodes.length > 0 && !input.frontmatter && (this.cloud || (await this.access(area)) === "write")) {
@@ -2066,8 +2013,7 @@ export class KnowledgeService {
         const after = await this.reconcileRelease(document.path, document.markdown);
         return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
       }
-      for (const [old, id] of used) applied.ids[old] = applied.ids[id] ?? id;
-      const changeId = await this.remember({ origin: "agent", tool, path: document.path, before: document.markdown, afterVersion: applied.version, nodeIds: nodeChange.renamed, reason: input.reason, source: input.source });
+      const changeId = await this.remember({ origin: "agent", tool, path: document.path, before: document.markdown, afterVersion: applied.version, reason: input.reason, source: input.source });
       await this.log({ event: "written", version: applied.version, beforeVersion: document.version, tool, path: document.path, changeId, summary: `${applied.created.length} node(s) created, ${applied.updated.length} updated`, created: applied.created, updated: applied.updated, reason: input.reason, source: input.source });
       const after = (await this.store.read(document.path)).markdown;
       return commitResult({ path: document.path, mode: "written", changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
@@ -2084,16 +2030,14 @@ export class KnowledgeService {
    */
   async updateNode(input: { path: string; nodeId: string; patch: unknown; version?: string } & ChangeMeta): Promise<CommitResult> {
     return this.withLock(input.path, async () => {
-      const parsed = parseKnowledgeNodePatch(input.patch, input.nodeId);
+      const nodes = parseKnowledgeNodePatch(input.patch, input.nodeId);
       const document = await this.store.read(input.path);
       if (input.version && input.version !== document.version) {
         throw new Error(`${input.path} changed since version ${input.version} (now ${document.version}). Read it again with bloommd_get_map.`);
       }
       // Fails for an unknown node or relation target before anything is sent or written.
-      const { nodes, used } = await this.currentNodeInputs(document, parsed);
       await this.assertRelationTargets(nodes);
       const change = applyKnowledgeNodes(document.markdown, nodes);
-      for (const [old, id] of used) change.ids[old] = change.ids[id] ?? id;
       const tool = "bloommd_update_node";
       if (this.cloud && this.store.patchNode) {
         // The server merges the change into the live document and decides by the token's rights.
@@ -2112,7 +2056,7 @@ export class KnowledgeService {
     before: string | null,
     baseVersion: string | null,
     after: string,
-    change: { created: string[]; updated: string[]; ids: Record<string, string>; frontmatter?: string[]; renamed?: Record<string, string> },
+    change: { created: string[]; updated: string[]; ids: Record<string, string>; frontmatter?: string[] },
     meta: ChangeMeta,
   ): Promise<CommitResult> {
     // An agent's write marks the author of a changed text and takes back a release of the old text (#636).
@@ -2142,10 +2086,7 @@ export class KnowledgeService {
     }
     const beforeChangedAt = before === null ? undefined : (await this.store.fileTimes?.(path))?.changedAt;
     const written = await this.store.write(path, after, baseVersion);
-    // A write without node operations (release, frontmatter) keeps older ids usable when no heading id moved.
-    const headingIds = (markdown: string) => JSON.stringify(outlineMarkdown(markdown).nodes.map((node) => node.id));
-    const nodeIds = change.renamed ?? (before !== null && headingIds(before) === headingIds(after) ? {} : undefined);
-    const changeId = await this.remember({ origin: "agent", tool, path, before, afterVersion: written.version, nodeIds, ...meta });
+    const changeId = await this.remember({ origin: "agent", tool, path, before, afterVersion: written.version, ...meta });
     await this.log({ event: "written", version: written.version, fileChangedAt: written.fileChangedAt, beforeVersion: baseVersion, beforeChangedAt, tool, path, changeId, summary, created: change.created, updated: change.updated, ...(fields.length > 0 ? { frontmatter: fields } : {}), reason: meta.reason, source: meta.source });
     return commitResult({ path, mode: "written", changeId, version: written.version, ...change }, after);
   }

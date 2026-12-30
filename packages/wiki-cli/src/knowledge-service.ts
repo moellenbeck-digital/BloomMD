@@ -1561,7 +1561,7 @@ export class KnowledgeService {
       const next = stampKnowledgeWrite(before, current.markdown, this.agent);
       if (next !== current.markdown) {
         const saved = await this.store.write(path, next, current.version);
-        if (current.version === applied && !saved.proposalId) version = saved.version;
+        if (current.version === applied && !saved.proposalId) version = saved.writtenVersion ?? applied;
       }
     } catch (error) {
       if (error instanceof KnowledgeMapOpenError || error instanceof KnowledgeConflictError) return { after, version };

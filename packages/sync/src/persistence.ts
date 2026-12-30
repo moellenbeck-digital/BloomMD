@@ -1,12 +1,15 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createSqlClient, type SqlClient } from "./sql-client";
 import {
+  CONFLICT_COPY_LABELS,
+  conflictCopyPath,
   FileStore,
   NOTE_HISTORY_LIMIT,
   parseFile,
   resolveMarkdownPath,
   serializeForTransport,
   serializeToMarkdown,
+  withNewDocumentId,
   type MindMapDocument,
 } from "@bloommd/core";
 import { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError, decideQuotaWrite, quotaBytes } from "@bloommd/core/account-quota";
@@ -145,6 +148,20 @@ export interface DocumentPersistence {
   readonly snapshots?: false;
 }
 
+/** The longest file name macOS and Linux take, in UTF-8 bytes. */
+const MAX_FILE_NAME_BYTES = 255;
+
+/** The name of a conflict copy. A long note name is cut short, so that the copy can still be written. */
+function syncCopyPath(filename: string, attempt: number): string {
+  const [, folder, name, extension] = /^(.*\/)?(.*?)(\.(?:md|markdown))?$/i.exec(filename)!;
+  const stem = Array.from(name!);
+  for (;;) {
+    const copy = conflictCopyPath(`${stem.join("")}${extension ?? ".md"}`, CONFLICT_COPY_LABELS.sync, attempt);
+    if (stem.length <= 1 || Buffer.byteLength(copy.normalize("NFD"), "utf8") <= MAX_FILE_NAME_BYTES) return `${folder ?? ""}${copy}`;
+    stem.pop();
+  }
+}
+
 export function createFilePersistence(config: SyncServerConfig): DocumentPersistence {
   const store = new FileStore({ baseDir: config.baseDir, backupsEnabled: false });
   /** History entry that holds the unsaved state of a note whose file is gone, by file name. */
@@ -163,6 +180,27 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
     if (text === null) seen.delete(filename);
     else seen.set(filename, text);
   };
+  /** The outside text last kept as a conflict copy, by file name: a retried save must not copy it again. */
+  const kept = new Map<string, string>();
+  /**
+   * A device holds the note open and the file changed beside the room (#1217). The room's state goes
+   * into the note, the outside text stays visible next to it. A failure here stops the save.
+   */
+  const keepOutsideChange = async (filename: string, text: string | null) => {
+    const known = seen.get(filename);
+    if (text === null || known === undefined || text === known || text === kept.get(filename)) return;
+    for (let attempt = 1; ; attempt += 1) {
+      const copy = resolveMarkdownPath(config.baseDir, syncCopyPath(filename, attempt));
+      try {
+        await writeFile(copy, withNewDocumentId(text), { encoding: "utf-8", flag: "wx" });
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    kept.set(filename, text);
+    config.telemetry?.event({ operation: "document.conflict-copy", outcome: "success" });
+  };
   return {
     snapshots: false,
     authorize: async (descriptor) => descriptor.permission ?? "write",
@@ -172,6 +210,7 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
       const document = await store.read(descriptor.filename);
       // A newly loaded note gets an entry of its own: what was kept for an earlier note of this name stays.
       unwritten.delete(descriptor.filename);
+      kept.delete(descriptor.filename);
       return document;
     },
     async save(descriptor, document) {
@@ -180,8 +219,13 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
       const target = { ...document, filePath: resolveMarkdownPath(config.baseDir, descriptor.filename) };
       // A room saves only a file it has loaded. If that file is gone, the note was deleted or renamed:
       // writing would bring it back. The input goes into the version history instead.
-      if (await store.overwrite(target)) {
-        await remember(descriptor.filename);
+      const precondition = (text: string | null) => keepOutsideChange(descriptor.filename, text);
+      const onWritten = (markdown: string) => {
+        seen.set(descriptor.filename, markdown);
+        // The write is through: the same outside text coming again is a new change.
+        kept.delete(descriptor.filename);
+      };
+      if (await store.overwrite(target, { precondition, onWritten })) {
         unwritten.delete(descriptor.filename);
       } else {
         const previous = unwritten.get(descriptor.filename);
@@ -631,7 +675,12 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
               and m.role in ('owner', 'editor')
           )
         returning d.id, d.filename, d.version
-      `;
+      `.catch((error: unknown) => {
+        if (error && typeof error === "object" && "code" in error && error.code === "23505") {
+          throw new Error("DOCUMENT_FILENAME_CONFLICT");
+        }
+        throw error;
+      });
       const row = rows[0] as { id: string; filename: string; version: string | number } | undefined;
       if (!row) {
         if (expectedVersion != null) throw new SyncDocumentVersionConflictError();

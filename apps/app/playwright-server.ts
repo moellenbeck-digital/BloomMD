@@ -8,6 +8,16 @@ const DEV_KEEP_ALIVE = "--require ../../scripts/next-keep-alive.cjs";
  */
 const CI_HEAP_MB = () => process.env.PLAYWRIGHT_NODE_HEAP_MB?.trim() || "6144";
 
+// Only test.trace is used by scripts/qa/first-failure.ts. Capturing the DOM and network
+// of every client on every first attempt pushed the offline suite past its budget (#1510).
+export const firstFailureTrace = {
+  mode: "retain-on-first-failure",
+  screenshots: false,
+  snapshots: false,
+  sources: false,
+  attachments: false,
+} as const;
+
 export function nextDevCommand(port: number): string {
   // The E2E auth bypass is deliberately unavailable in production. Use webpack in
   // CI (Turbopack can serve a partially initialised route tree at startup), but lift

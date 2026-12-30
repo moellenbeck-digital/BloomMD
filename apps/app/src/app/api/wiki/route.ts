@@ -19,6 +19,11 @@ function wikiEnabled(): boolean {
   return process.env.BLOOMMD_WIKI_PUBLIC === "1" && Boolean(process.env.BLOOMMD_WIKI_DIR);
 }
 
+/** The replacement page, or null when this reader does not see it: a page that is withheld must not be named (#950). */
+function shownSuccessor(target: string | null, visible: ReadonlySet<string>): string | null {
+  return target && (visible.has(target) || /^[a-z][a-z\d+.-]*:/i.test(target)) ? target : null;
+}
+
 export async function GET() {
   if (!wikiEnabled()) {
     return NextResponse.json({ enabled: false, message: "The public Wiki is not enabled." }, { status: 404 });
@@ -37,6 +42,7 @@ export async function GET() {
     const sourceHashes = live ? live.sourceHashes : await readSourceHashes();
     const status = await getWikiStatus(rootDir, sourceHashes, live ? wikiSourceCheckOf(live) : {}, { readBoundary, read });
     const graph = buildKnowledgeGraph(bundle);
+    const visible = new Set(bundle.pages.map((page) => page.path));
     // Classification only — nothing is fetched or read here beyond checking that local files exist.
     const previews = await Promise.all(bundle.pages.map((page) => describePageResources(rootDir, page, { readBoundary })));
     const issueByPath = new Map<string, string[]>();
@@ -69,6 +75,7 @@ export async function GET() {
       graphHealth: knowledgeGraphHealth(graph),
       pages: bundle.pages.map((page, index) => ({
         path: page.path,
+        supersededBy: shownSuccessor(page.supersededBy, visible),
         title: page.title,
         type: page.type ?? "concept",
         updated: page.frontmatter.updated ?? page.frontmatter.date ?? null,

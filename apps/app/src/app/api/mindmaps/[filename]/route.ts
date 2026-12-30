@@ -11,6 +11,7 @@ import { agentGuardRefusal, agentReviewersRefusal, carriesReviewerList, guardAge
 import { agentProposalResponse, logAgentChange } from "../../../../lib/agent-access";
 import { agentGate, agentNoAccessResponse, agentReadOnlyResponse, agentWriteRequiredResponse, readAgentMeta, type AgentChangeMeta } from "../../../../lib/agent-gate";
 import { getMindmapStorage } from "../../../../lib/mindmap-storage";
+import { PROPOSED_NOTICE, withOwnProposals } from "../../../../lib/agent-own-proposals";
 import { assertSameOriginForIdentity, readJsonBody, readTextBody, RequestSecurityError } from "../../../../lib/request-security";
 import { isQuotaMutationError, quotaExceededResponse } from "../../../../lib/account-quota";
 import {
@@ -69,6 +70,8 @@ export async function GET(request: Request, { params }: RouteParams) {
   let store: Awaited<ReturnType<typeof getMindmapStorage>>;
   try {
     store = await getMindmapStorage(request, identity);
+    // An agent token can also read its own open proposal, marked as not released (#1298); only this read, writes use the plain storage.
+    if (store.mode === "database") store = await withOwnProposals(store, identity, store.workspace?.id);
   } catch (err) {
     console.error("[BloomMD] Mindmap workspace resolution failed:", err instanceof Error ? err.name : "unknown");
     return workspaceErrorResponse(err, "Mindmap not found.");
@@ -78,7 +81,7 @@ export async function GET(request: Request, { params }: RouteParams) {
     const doc = await store.read(filename);
     // Same read, same rights, same 404: only the shape of the answer differs. User-facing Markdown carries no node ids.
     if (format === "markdown") {
-      return new Response(serializeToMarkdown(doc), { headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+      return new Response(serializeToMarkdown(doc), { headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...(doc.storage?.proposed ? { "X-BloomMD-Proposed": "true" } : {}) } });
     }
     return NextResponse.json({
       filePath: doc.filePath,
@@ -87,6 +90,7 @@ export async function GET(request: Request, { params }: RouteParams) {
       rootId: doc.rootId,
       preamble: doc.preamble ?? "",
       storage: doc.storage,
+      ...(doc.storage?.proposed ? { proposed: true, proposalId: doc.storage.proposalId, notice: PROPOSED_NOTICE } : {}),
       ...(doc.storage ? {} : { fileRevision: contentRevision(serializeToMarkdown(doc)) }),
     });
   } catch (err) {

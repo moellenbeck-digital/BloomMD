@@ -45,6 +45,11 @@ Für einen lokalen Entwicklungs-Checkout wird das Plugin bewusst verlinkt instal
 openclaw plugins install --link ./plugins/openclaw --force
 ```
 
+## Ohne lokale CLI: Remote-MCP
+
+Claude, Cursor und eigene Agenten verbinden sich direkt mit `<App-URL>/mcp` und einem Agent-Token, ohne lokale CLI
+und mit denselben Rechten wie über REST. Einrichtung und Grenzen: [REMOTE-MCP.md](REMOTE-MCP.md).
+
 ## Stabiler HTTP-Vertrag des Plugins
 
 ```bash

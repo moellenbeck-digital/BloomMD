@@ -49,6 +49,17 @@ export interface Translations {
   commandPlaceholder: string;
   categoryCommands: string;
   categoryNodes: string;
+  commandMakeTask: string;
+  commandMoveUp: string;
+  commandMoveDown: string;
+  commandIndent: string;
+  commandOutdent: string;
+  commandEditTask: string;
+  currentValue: string;
+  shortcutMakeTask: string;
+  shortcutToggleDone: string;
+  shortcutMoveNode: string;
+  shortcutIndentNode: string;
   categoryContent: string;
   searchContentsPending: string;
   searchContentsIncomplete: string;
@@ -681,6 +692,17 @@ export const translations: Record<Locale, Translations> = {
     commandPlaceholder: "Mindmap, Node oder Aktion suchen...",
     categoryCommands: "Aktionen",
     categoryNodes: "Knoten",
+    commandMakeTask: "Als Aufgabe",
+    commandMoveUp: "Hoch",
+    commandMoveDown: "Runter",
+    commandIndent: "Einrücken",
+    commandOutdent: "Ausrücken",
+    commandEditTask: "Fällig/Zuständig bearbeiten",
+    currentValue: "Aktueller Wert",
+    shortcutMakeTask: "Thema zur Aufgabe machen",
+    shortcutToggleDone: "Aufgabe erledigt / offen",
+    shortcutMoveNode: "Knoten nach oben / unten",
+    shortcutIndentNode: "Knoten aus- / einrücken",
     categoryContent: "Inhalt",
     searchContentsPending: "Karteninhalte werden durchsucht …",
     searchContentsIncomplete: "Nicht alle Karteninhalte konnten durchsucht werden.",
@@ -1304,6 +1326,17 @@ export const translations: Record<Locale, Translations> = {
     commandPlaceholder: "Search mindmap, node, or action...",
     categoryCommands: "Actions",
     categoryNodes: "Nodes",
+    commandMakeTask: "Make task",
+    commandMoveUp: "Move up",
+    commandMoveDown: "Move down",
+    commandIndent: "Indent",
+    commandOutdent: "Outdent",
+    commandEditTask: "Edit due date/assignee",
+    currentValue: "Current value",
+    shortcutMakeTask: "Turn topic into task",
+    shortcutToggleDone: "Task done / open",
+    shortcutMoveNode: "Move node up / down",
+    shortcutIndentNode: "Outdent / indent node",
     categoryContent: "Content",
     searchContentsPending: "Searching map contents …",
     searchContentsIncomplete: "Not all map contents could be searched.",

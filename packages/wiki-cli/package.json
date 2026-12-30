@@ -7,6 +7,11 @@
   "exports": {
     ".": "./src/index.ts",
     "./workspace": "./src/workspace.ts",
+    "./mcp": "./src/mcp.ts",
+    "./knowledge-mcp": "./src/knowledge-mcp.ts",
+    "./knowledge-service": "./src/knowledge-service.ts",
+    "./knowledge-store": "./src/knowledge-store.ts",
+    "./cloud-semantic": "./src/cloud-semantic.ts",
     "./report": "./src/report.ts"
   },
   "bin": {

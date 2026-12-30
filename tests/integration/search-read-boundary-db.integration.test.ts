@@ -188,7 +188,8 @@ describe.skipIf(!url)("search read boundary @t668 (Postgres, real sync server)",
     const answer = await serviceOf(bot.token, "Archiv-Sucher").search(word, { includeStale: true });
     expect(paths(answer)).toEqual(["Offen T668 – Abgelaufen.md"]);
     expect(JSON.stringify(answer)).not.toContain("Archiv T668");
-    expect(await serviceOf(bot.token, "Archiv-Sucher").search(word)).toEqual({ query: word, hits: [] });
+    // #1367: the readable expired map is counted ("1"); the one in the kein area has the word too and is not.
+    expect(await serviceOf(bot.token, "Archiv-Sucher").search(word)).toEqual({ query: word, hits: [], hint: "1 passende Karte ist überfällig oder veraltet (includeStale: true)" });
     expect(paths(await serviceOf(ownerToken, "Alice").search(word, { includeStale: true })).sort()).toEqual(["Archiv T668 › Intern – Abgelaufen.md", "Offen T668 – Abgelaufen.md"]);
   });
 

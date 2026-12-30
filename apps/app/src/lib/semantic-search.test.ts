@@ -30,13 +30,16 @@ describe("semanticSearch (#694, F2 source check)", () => {
     const statement = source.slice(source.indexOf("function statement("), source.indexOf("/** A failure is logged"));
     const restriction = statement.indexOf("c.document_id = any(");
     const liveCard = statement.indexOf("d.deleted_at is null");
-    const sortByDistance = statement.indexOf("order by c.document_id, c.node_id, distance");
+    const sortByDistance = statement.indexOf("order by ${bestOrder}");
     expect(restriction).toBeGreaterThan(0);
     expect(liveCard).toBeGreaterThan(restriction);
     expect(sortByDistance).toBeGreaterThan(liveCard);
     // Exactly one statement on the table, no approximate-index hint and no distance in the select list that leaves it.
     expect(statement.match(/from bloom_embedding_chunks/g)).toHaveLength(1);
     expect(statement).toContain("select best.document_id, best.node_id, best.chunk_no, best.content_hash");
+    // The unit of "best chunk" (#1312): a node by default, a card with `perCard`; both sorts keep the distance before the chunk number.
+    expect(statement).toContain("p.perCard ? sql`c.document_id` : sql`c.document_id, c.node_id`");
+    expect(statement).toContain("p.perCard ? sql`c.document_id, distance, c.node_id, c.chunk_no` : sql`c.document_id, c.node_id, distance, c.chunk_no`");
     expect(SEMANTIC_SEARCH_LIMIT).toBe(50);
   });
 
@@ -68,13 +71,26 @@ describe("semanticSearch: minimum similarity tau (#695, @t695)", () => {
   function fakeSql(chunkRows: unknown[] = []) {
     const statements: Array<{ text: string; values: unknown[] }> = [];
     const client = ((strings: TemplateStringsArray, ...values: unknown[]) => {
-      const text = strings.join("?");
+      // A nested fragment (sql`...` inside sql`...`) is inlined with its own text and values, as the real client does; everything else is a parameter.
+      let text = strings[0]!;
+      const flat: unknown[] = [];
+      strings.slice(1).forEach((part, index) => {
+        const value = values[index] as { fragmentText?: string; fragmentValues?: unknown[] } | undefined;
+        if (value && typeof value === "object" && typeof value.fragmentText === "string") {
+          text += value.fragmentText + part;
+          flat.push(...(value.fragmentValues ?? []));
+        } else {
+          text += `?${part}`;
+          flat.push(values[index]);
+        }
+      });
+      values = flat;
       if (text.includes("from bloom_documents d") && text.includes("semantic_search_enabled")) return Promise.resolve([{ id: DOCUMENT, filename: "G – Karte.md", markdown: "# Karte\n" }]);
       if (text.includes("from bloom_embedding_chunks")) {
         statements.push({ text, values });
         return Promise.resolve(chunkRows);
       }
-      return Promise.resolve([]);
+      return Object.assign(Promise.resolve([]), { fragmentText: text, fragmentValues: values });
     }) as unknown as SqlClient;
     return { client, statements };
   }
@@ -87,6 +103,26 @@ describe("semanticSearch: minimum similarity tau (#695, @t695)", () => {
     expect(semanticMinSimilarity({ [SEMANTIC_MIN_SIMILARITY_ENV]: "1" })).toBe(1);
     for (const value of [undefined, "", "  ", "abc", "NaN", "Infinity", "1.01", "-1.5", "0,5"]) expect(semanticMinSimilarity({ [SEMANTIC_MIN_SIMILARITY_ENV]: value })).toBeNull();
     expect(semanticMinSimilarity({})).toBeNull();
+  });
+
+  test("perCard (#1312): the best chunk is chosen per card (distinct on the document) before the sort and the cut; by default per node; the hits are the same shape", async () => {
+    const row = { document_id: DOCUMENT, node_id: "n2", chunk_no: 1, content_hash: "sha256:best" };
+    const perNode = fakeSql([row]);
+    await semanticSearch({ ...input, minSimilarity: 0.5 }, { sql: perNode.client });
+    const perCard = fakeSql([row]);
+    const answer = await semanticSearch({ ...input, minSimilarity: 0.5, perCard: true }, { sql: perCard.client });
+    const [nodeText, cardText] = [perNode.statements[0]!.text, perCard.statements[0]!.text];
+    expect(nodeText).toContain("select distinct on (c.document_id, c.node_id)");
+    expect(nodeText).toContain("order by c.document_id, c.node_id, distance, c.chunk_no");
+    expect(cardText).toContain("select distinct on (c.document_id)");
+    expect(cardText).toContain("order by c.document_id, distance, c.node_id, c.chunk_no");
+    // Same filters, same tau, same cut after the choice of the best chunk.
+    for (const text of [nodeText, cardText]) {
+      expect(text).toContain("c.document_id = any(");
+      expect(text).toContain("(c.embedding <=> ?::vector) <= ?::float8");
+      expect(text).toMatch(/order by best\.distance, best\.filename, best\.node_id\s+limit \?/);
+    }
+    expect(answer).toEqual({ hits: [{ documentId: DOCUMENT, path: "G – Karte.md", nodeId: "n2", chunkNo: 1, contentHash: "sha256:best", rank: 1 }] });
   });
 
   test("without a valid tau the answer is empty and the database is not asked (fail closed)", async () => {

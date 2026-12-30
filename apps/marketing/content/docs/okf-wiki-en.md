@@ -17,7 +17,8 @@ origin of every page:
 
 - **Trust tier:** reviewed by a human, verification outdated (the text changed after the review), AI-generated and unreviewed, or unattributed.
 - **Sources** with content hashes. If a source changes, the page is marked as drifted.
-- **Lifecycle:** draft, stable, or deprecated, with an optional expiry date.
+- **Lifecycle:** draft, stable, or deprecated, with an optional expiry date. If a page names its
+  replacement in `superseded_by`, it shows “Replaced by …” with a link, and the list shows “replaced”.
 
 ## The Wiki view at a glance
 

@@ -186,6 +186,42 @@ describe("page view", () => {
     expect(items.find((item) => item.startsWith("Current"))).toContain("verified");
   });
 
+  test("a replaced page names its replacement and is marked in the list; other pages show nothing (#1464)", async () => {
+    const bundle = join(sandbox, "bundle-superseded");
+    await mkdir(join(bundle, "concepts"), { recursive: true });
+    const pages: Record<string, string | null> = { "a-alt": "neu.md", "b-web": "https://example.org/neu", "c-fehlt": "fehlt.md", "d-skript": "javascript:alert(1)", "e-aussen": "../../geheim.md", neu: null };
+    await writeFile(join(bundle, "index.md"), `---\ntype: index\ntitle: Wiki\nokf_version: "0.3"\n---\n# Wiki\n`);
+    for (const [name, target] of Object.entries(pages)) {
+      await writeFile(join(bundle, `concepts/${name}.md`), `---\ntype: concept\ntitle: Seite ${name}\n${target ? `status: deprecated\nsuperseded_by: "${target}"\n` : ""}---\n# ${name}\n`);
+    }
+    out = join(sandbox, "out-superseded");
+    await exportWikiBundle(bundle, out, { now: NOW });
+
+    const { window, document } = await openBrowser({ url: "https://wiki.test/share/index.html?lang=de" });
+    const items = [...document.querySelectorAll('[data-testid="wiki-list-item"]')];
+    expect(items.map((item) => item.querySelector("b")!.textContent)).toEqual(Object.keys(pages).map((name) => `Seite ${name}`));
+    expect(items.map((item) => item.querySelector('[data-testid="wiki-superseded-badge"]') !== null)).toEqual([true, true, true, true, false, false]);
+
+    const show = async (name: string) => {
+      window.location.hash = "#/page/" + encodeURIComponent(`concepts/${name}.md`);
+      await waitForText(document, '[data-testid="wiki-page"] h2', `Seite ${name}`);
+      return document.querySelector('[data-testid="wiki-superseded-by"]');
+    };
+    const inside = await show("a-alt");
+    expect(inside?.textContent).toBe("Ersetzt durch Seite neu");
+    expect(inside?.querySelector("a")?.getAttribute("href")).toBe("#/page/" + encodeURIComponent("concepts/neu.md"));
+    const web = (await show("b-web"))?.querySelector("a");
+    expect(web?.getAttribute("href")).toBe("https://example.org/neu");
+    expect(web?.getAttribute("rel")).toBe("noopener noreferrer nofollow");
+    for (const [name, target] of [["c-fehlt", "concepts/fehlt.md"], ["d-skript", "javascript:alert(1)"]] as const) {
+      const notice = await show(name);
+      expect(notice?.textContent).toBe(`Ersetzt durch ${target}`);
+      expect(notice?.querySelector("a")).toBeNull();
+    }
+    expect(await show("e-aussen")).toBeNull();
+    expect(await show("neu")).toBeNull();
+  });
+
   test("an outdated verification shows its own badge in the page view and the map, in both languages (#532)", async () => {
     const bundle = join(sandbox, "bundle-outdated");
     await mkdir(bundle, { recursive: true });

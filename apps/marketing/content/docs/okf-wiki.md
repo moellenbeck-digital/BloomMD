@@ -18,7 +18,8 @@ Von einer KI geschriebene Dokumentation liest sich autoritativ und lässt sich m
 - **Vertrauensstufe:** von einem Menschen geprüft, Prüfung überholt (der Text hat sich nach der Prüfung geändert), KI-generiert und ungeprüft, oder ohne Angabe.
 - **Quellen** mit Inhalts-Hash. Ändert sich die Quelle, wird die Seite als *Quelle hat sich
   geändert* markiert — genau der Moment, in dem eine Aussage ihre Grundlage verliert.
-- **Lebenszyklus:** Entwurf, stabil, veraltet, samt Ablaufdatum.
+- **Lebenszyklus:** Entwurf, stabil, veraltet, samt Ablaufdatum. Nennt eine Seite mit `superseded_by`
+  ihre Nachfolgeseite, steht dort „Ersetzt durch …“ mit Link, und die Liste zeigt „ersetzt“.
 
 ## Die Wiki-Ansicht im Überblick
 

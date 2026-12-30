@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseConflictCopy, yDocToDocument, yRenameNode } from "@bloommd/core";
+import { FileStore, parseConflictCopy, yDocToDocument, yRenameNode } from "@bloommd/core";
 import { createRoomManager } from "./rooms";
 import type { SyncRoom, SyncServerConfig } from "./types";
 
@@ -20,9 +20,9 @@ afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()!();
 });
 
-function setup() {
+function setup(name = "a.md") {
   const dir = mkdtempSync(join(tmpdir(), "bloommd-room-file-changed-"));
-  const path = join(dir, "a.md");
+  const path = join(dir, name);
   writeFileSync(path, note("Old"));
   const manager = createRoomManager({ baseDir: dir, port: 0, persistDebounceMs: 60_000, destroyDelayMs: 60_000 } as SyncServerConfig);
   cleanups.push(async () => {
@@ -30,6 +30,7 @@ function setup() {
     rmSync(dir, { recursive: true, force: true });
   });
   return {
+    dir,
     path,
     manager,
     file: () => readFileSync(path, "utf8"),
@@ -108,6 +109,54 @@ describe("open room saving over a file changed beside it", () => {
     await manager.persistRoom(room);
     expect(copies()).toEqual(["a (Sync-Konflikt 2).md", "a (Sync-Konflikt).md"]);
     expect(read("a (Sync-Konflikt 2).md")).toContain("## Outside again");
+  });
+
+  test("the same outside text coming again is kept again", async () => {
+    const { dir, path, manager, copies, read } = setup();
+    const room = await manager.getOrCreateRoom("a.md");
+    for (const title of ["One", "Two"]) {
+      writeFileSync(path, note("Outside"));
+      yRenameNode(room.yDoc, "child", title);
+      await manager.persistRoom(room);
+      expect(copies()).toEqual(["a (Sync-Konflikt).md"]);
+      expect(read("a (Sync-Konflikt).md")).toContain("## Outside");
+      rmSync(join(dir, "a (Sync-Konflikt).md"));
+    }
+  });
+
+  test("a change right after the write of the room is not taken as known", async () => {
+    const { path, manager, copies, read } = setup();
+    const room = await manager.getOrCreateRoom("a.md");
+    const overwrite = FileStore.prototype.overwrite;
+    const spy = spyOn(FileStore.prototype, "overwrite").mockImplementationOnce(async function (this: FileStore, ...args) {
+      const written = await overwrite.apply(this, args);
+      writeFileSync(path, note("Right after"));
+      return written;
+    });
+    cleanups.push(() => spy.mockRestore());
+    yRenameNode(room.yDoc, "child", "One");
+    await manager.persistRoom(room);
+    yRenameNode(room.yDoc, "child", "Two");
+    await manager.persistRoom(room);
+
+    expect(copies()).toEqual(["a (Sync-Konflikt).md"]);
+    expect(read("a (Sync-Konflikt).md")).toContain("## Right after");
+  });
+
+  test.each([
+    ["ascii", `${"n".repeat(248)}.md`],
+    ["umlauts", `${"ä".repeat(122)}.md`],
+  ])("a long file name (%s) still gets a copy and keeps saving", async (_kind, name) => {
+    const { path, manager, file, copies, read } = setup(name);
+    const room = await manager.getOrCreateRoom(name);
+    for (const attempt of [1, 2]) {
+      writeFileSync(path, note(`Outside ${attempt}`));
+      yRenameNode(room.yDoc, "child", `Device ${attempt}`);
+      await manager.persistRoom(room);
+      expect(file()).toContain(`## Device ${attempt}`);
+      expect(copies()).toHaveLength(attempt);
+    }
+    expect(copies().map(read).join()).toContain("## Outside 2");
   });
 
   test("saves without an outside change make no copy", async () => {

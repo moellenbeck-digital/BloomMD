@@ -148,6 +148,20 @@ export interface DocumentPersistence {
   readonly snapshots?: false;
 }
 
+/** The longest file name macOS and Linux take, in UTF-8 bytes. */
+const MAX_FILE_NAME_BYTES = 255;
+
+/** The name of a conflict copy. A long note name is cut short, so that the copy can still be written. */
+function syncCopyPath(filename: string, attempt: number): string {
+  const [, folder, name, extension] = /^(.*\/)?(.*?)(\.(?:md|markdown))?$/i.exec(filename)!;
+  const stem = Array.from(name!);
+  for (;;) {
+    const copy = conflictCopyPath(`${stem.join("")}${extension ?? ".md"}`, CONFLICT_COPY_LABELS.sync, attempt);
+    if (stem.length <= 1 || Buffer.byteLength(copy.normalize("NFD"), "utf8") <= MAX_FILE_NAME_BYTES) return `${folder ?? ""}${copy}`;
+    stem.pop();
+  }
+}
+
 export function createFilePersistence(config: SyncServerConfig): DocumentPersistence {
   const store = new FileStore({ baseDir: config.baseDir, backupsEnabled: false });
   /** History entry that holds the unsaved state of a note whose file is gone, by file name. */
@@ -176,7 +190,7 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
     const known = seen.get(filename);
     if (text === null || known === undefined || text === known || text === kept.get(filename)) return;
     for (let attempt = 1; ; attempt += 1) {
-      const copy = resolveMarkdownPath(config.baseDir, conflictCopyPath(filename, CONFLICT_COPY_LABELS.sync, attempt));
+      const copy = resolveMarkdownPath(config.baseDir, syncCopyPath(filename, attempt));
       try {
         await writeFile(copy, withNewDocumentId(text), { encoding: "utf-8", flag: "wx" });
         break;
@@ -196,6 +210,7 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
       const document = await store.read(descriptor.filename);
       // A newly loaded note gets an entry of its own: what was kept for an earlier note of this name stays.
       unwritten.delete(descriptor.filename);
+      kept.delete(descriptor.filename);
       return document;
     },
     async save(descriptor, document) {
@@ -205,8 +220,12 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
       // A room saves only a file it has loaded. If that file is gone, the note was deleted or renamed:
       // writing would bring it back. The input goes into the version history instead.
       const precondition = (text: string | null) => keepOutsideChange(descriptor.filename, text);
-      if (await store.overwrite(target, { precondition })) {
-        await remember(descriptor.filename);
+      const onWritten = (markdown: string) => {
+        seen.set(descriptor.filename, markdown);
+        // The write is through: the same outside text coming again is a new change.
+        kept.delete(descriptor.filename);
+      };
+      if (await store.overwrite(target, { precondition, onWritten })) {
         unwritten.delete(descriptor.filename);
       } else {
         const previous = unwritten.get(descriptor.filename);

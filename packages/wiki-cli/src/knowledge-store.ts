@@ -3,6 +3,7 @@
  * cloud workspace. Both expose the same small interface; access rules, the change log, undo and
  * proposals are handled once in `KnowledgeService`.
  */
+import type { Dirent } from "node:fs";
 import { appendFile, chmod, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { accessFor, AgentLedger, areaSegments, CLOUD_AREA_SEPARATOR, cloudAreaOf, foldName, vaultAreaPath, type AgentAccessConfig, type AgentStateFiles } from "@bloommd/core/agent-ledger";
@@ -180,9 +181,11 @@ export interface VaultFileAccess extends ICloudAccess {
   readText(path: string): Promise<string>;
   /** `realpath`; tests stand in for one that fails while the file is being replaced. */
   realPath?(path: string): Promise<string>;
+  /** `readdir`; tests stand in for a folder that iCloud does not deliver. */
+  readDir?(path: string): Promise<Dirent[]>;
 }
 
-const VAULT_FILE_ACCESS: VaultFileAccess = { ...ICLOUD_ACCESS, readText: (path) => readFile(path, "utf8") };
+export const VAULT_FILE_ACCESS: VaultFileAccess = { ...ICLOUD_ACCESS, readText: (path) => readFile(path, "utf8") };
 
 export class VaultKnowledgeStore implements KnowledgeStore {
   readonly kind = "vault" as const;
@@ -219,16 +222,32 @@ export class VaultKnowledgeStore implements KnowledgeStore {
   }
 
   async list(): Promise<KnowledgeMapEntry[]> {
+    return (await this.walkMaps((error) => console.warn("[BloomMD]", error.message))).entries;
+  }
+
+  /** `list`, and whether maps are missing from it: cut off at the limit, or a folder that did not load. */
+  async listComplete(): Promise<{ entries: KnowledgeMapEntry[]; truncated: boolean; unloaded: boolean }> {
+    let unloaded = false;
+    const listed = await this.walkMaps(() => void (unloaded = true));
+    return { ...listed, unloaded };
+  }
+
+  private async walkMaps(skipped: (error: Error) => void): Promise<{ entries: KnowledgeMapEntry[]; truncated: boolean }> {
     const entries: KnowledgeMapEntry[] = [];
+    let truncated = false;
+    const readDir = this.files.readDir ?? ((dir: string) => readdir(dir, { withFileTypes: true }));
     const walk = async (dir: string) => {
-      if (entries.length >= MAX_FILES) return;
+      if (entries.length >= MAX_FILES) {
+        truncated = true;
+        return;
+      }
       let children;
       try {
-        children = await withICloudDownload(relative(this.root, dir) || ".", dir, () => readdir(dir, { withFileTypes: true }), this.files);
+        children = await withICloudDownload(relative(this.root, dir) || ".", dir, () => readDir(dir), this.files);
       } catch (error) {
         // One folder that iCloud does not deliver must not hide all other maps.
         if (dir === this.root || !(error instanceof VaultFileNotDownloadedError)) throw error;
-        console.warn("[BloomMD]", error.message);
+        skipped(error);
         return;
       }
       for (const entry of children) {
@@ -249,7 +268,7 @@ export class VaultKnowledgeStore implements KnowledgeStore {
       }
     };
     await walk(this.root);
-    return entries.sort((a, b) => a.path.localeCompare(b.path));
+    return { entries: entries.sort((a, b) => a.path.localeCompare(b.path)), truncated };
   }
 
   /**

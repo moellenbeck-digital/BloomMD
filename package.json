@@ -26,8 +26,14 @@
     "dompurify": "3.5.1",
     "esbuild": "0.28.2",
     "fast-uri": "3.1.9",
-    "glob": "14.0.6",
+    "glob": "15.0.5",
     "happy-dom": "21.0.4",
+    "@apidevtools/json-schema-ref-parser": {
+      "js-yaml": "4.3.3"
+    },
+    "@mdxeditor/editor": {
+      "js-yaml": "4.3.3"
+    },
     "import-in-the-middle": "3.3.3",
     "ip-address": "10.7.4",
     "minimatch": "11.0.25",

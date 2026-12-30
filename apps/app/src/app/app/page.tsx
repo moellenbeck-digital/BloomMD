@@ -1,5 +1,7 @@
 "use client";
 
+import { loadMindmap } from "./load-mindmap";
+
 import {
   useEffect,
   useState,
@@ -109,6 +111,8 @@ import { withAppLocale } from "@/lib/locale";
 import { keepJoining, SyncTicketError, type SessionProblem } from "@/lib/sync-join";
 import { WorkspaceManager } from "./WorkspaceManager";
 import { WorkspaceAgentPanel } from "./WorkspaceAgentPanel";
+import { badgeCount } from "./agent-proposal-batch";
+import { useOpenProposalCount } from "./useOpenProposalCount";
 import { ShareLinksDialog } from "./ShareLinksDialog";
 import { NodeComments } from "./NodeComments";
 import {
@@ -320,15 +324,6 @@ function clearActiveWorkspaceContext() {
   document.cookie = "bloommd_workspace=; Max-Age=0; Path=/; SameSite=Lax";
 }
 
-interface ApiResponse {
-  filePath: string;
-  frontmatter: MindMapDocument["frontmatter"];
-  nodes: Record<string, MindMapNode>;
-  rootId: string;
-  preamble?: string;
-  storage?: MindMapDocument["storage"];
-}
-
 interface ApiListResponse {
   files: Array<{
     filename: string;
@@ -381,23 +376,6 @@ function workspaceQuery(workspaceId?: string | null) {
   return workspaceId ? `?workspace=${encodeURIComponent(workspaceId)}` : "";
 }
 
-function loadMindmap(
-  filename: string,
-  workspaceId?: string | null,
-): Promise<MindMapDocument> {
-  return fetch(
-    `/api/mindmaps/${encodeURIComponent(filename)}${workspaceQuery(workspaceId)}`,
-  )
-    .then(async (res) => {
-      if (!res.ok) throw new Error(await res.text());
-      return res.json();
-    })
-    .then((data: ApiResponse) => ({
-      ...data,
-      nodes: new Map(Object.entries(data.nodes)),
-      rawMarkdown: "",
-    }));
-}
 
 /**
  * A refused rename can still sit in a shared room: another client kept it open, and a rename that was
@@ -554,6 +532,7 @@ function HomeContent({
    * document could not be loaded", catastrophic for "this node has no file attached". The user
    * should be told what went wrong and keep working.
    */
+  const [missingTab, setMissingTab] = useState<OpenTab | null>(null);
   const [notice, setNotice] = useState<AppNotice | null>(null);
   const [fileBrowserOpen, setFileBrowserOpen] = useState(false);
   // Files that could not be loaded, from the server list and from a folder opened in the browser (#1261).
@@ -671,6 +650,10 @@ function HomeContent({
     document &&
     (isWorkspaceMindMap(document) ||
       isLocalDoc(document, browserWorkspaceFiles)),
+  );
+  // Open proposals of agent tokens: the badge at the button to the agent panel, only for the workspace owner (#1298).
+  const openProposals = badgeCount(
+    useOpenProposalCount(cloudWorkspace?.id, Boolean(cloudWorkspace && cloudWorkspace.role === "owner" && !localWorkspaceActive), workspaceAgentOpen || nodeAgentOpen),
   );
 
   const editRevision = useMindMapStore((s) => s.editRevision);
@@ -1571,12 +1554,17 @@ function HomeContent({
         setMapView("document");
         return;
       }
+      setMissingTab(null);
+      const attempt = openRequestRef.current + 1;
       try {
         if (tab.source === "local") await openLocalFile(tab.filename);
         else await openMindmapChecked(tab.filename);
       } catch (openError) {
         console.error("[BloomMD] Opening a tab failed:", openError);
-        showNotice(String(openError), null);
+        if (attempt !== openRequestRef.current) return;
+        if (openError instanceof Error && openError.name === "DOCUMENT_NOT_FOUND") {
+          setMissingTab(tab);
+        } else showNotice(String(openError), null);
       }
     },
     [activeTabKey, openLocalFile, openMindmapChecked, showNotice],
@@ -2283,7 +2271,7 @@ function HomeContent({
             error.name === "DOCUMENT_FILENAME_CONFLICT");
         const errorCode = error instanceof Error ? error.name : "";
         const message = conflict
-          ? copy.fileRenameConflict
+          ? t.renameConflict
           : errorCode === "SYNC_ROOM_ACTIVE"
             ? copy.fileRenameRoomActive
             : errorCode === "SYNC_ROOM_PENDING"
@@ -2310,7 +2298,7 @@ function HomeContent({
       isOpenCloudFile,
       isStillOpen,
       openDocumentIsLocal,
-      copy.fileRenameConflict,
+      t.renameConflict,
       copy.fileRenameRoomActive,
       copy.fileRenameRoomPending,
       copy.fileRenameFailed,
@@ -3094,21 +3082,38 @@ function HomeContent({
                 onWorkspaceChange={switchCloudWorkspace}
                 onRename={startWorkspaceRename}
                 onManageAgents={() => setWorkspaceAgentOpen(true)}
+                openProposals={openProposals}
               />
             )}
             <button
               type="button"
               onClick={() => setWorkspaceAgentOpen(true)}
-              className="flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 items-center justify-center rounded text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[#FF6B35]"
+              className="relative flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 items-center justify-center rounded text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[#FF6B35]"
               title={
-                locale === "en" ? "Assign OpenClaw" : "OpenClaw beauftragen"
+                openProposals
+                  ? locale === "en"
+                    ? `Assign OpenClaw · ${openProposals} open proposals`
+                    : `OpenClaw beauftragen · ${openProposals} offene Vorschläge`
+                  : locale === "en" ? "Assign OpenClaw" : "OpenClaw beauftragen"
               }
               aria-label={
-                locale === "en" ? "Assign OpenClaw" : "OpenClaw beauftragen"
+                openProposals
+                  ? locale === "en"
+                    ? `Assign OpenClaw, ${openProposals} open proposals`
+                    : `OpenClaw beauftragen, ${openProposals} offene Vorschläge`
+                  : locale === "en" ? "Assign OpenClaw" : "OpenClaw beauftragen"
               }
               data-testid="open-workspace-agent"
             >
               <Bot size={16} />
+              {openProposals !== null && (
+                <span
+                  className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B35] px-1 text-[10px] font-semibold leading-none text-white"
+                  data-testid="open-proposals-badge"
+                >
+                  {openProposals > 99 ? "99+" : openProposals}
+                </span>
+              )}
             </button>
           </div>
         )}
@@ -4128,6 +4133,18 @@ function HomeContent({
         </div>
       )}
 
+      {missingTab && (
+        <div role="alertdialog" aria-modal="true" aria-label={t.missingNote} onKeyDown={(event) => { if (event.key === "Tab") event.preventDefault(); }} className="fixed inset-0 z-[60] flex items-center justify-center bg-[var(--color-paper)]">
+          <div className="flex flex-col items-center gap-4 p-6">
+            <p>{t.missingNote}</p>
+            <p className="text-sm">{missingTab.title}</p>
+            <button type="button" autoFocus className="rounded border px-4 py-2" onClick={() => {
+              updateTabs((tabs) => removeTab(tabs, missingTab.key));
+              setMissingTab(null);
+            }}>{copy.closeTab}</button>
+          </div>
+        </div>
+      )}
       {/* Main area */}
       <div className="flex flex-1 min-h-0">
         <div className={`h-full min-w-0 flex-1 ${showConflictBanner ? "flex flex-col" : ""}`}>

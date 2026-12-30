@@ -46,6 +46,8 @@ interface WorkspaceManagerProps {
   onWorkspaceChange: (workspace: WorkspaceInfo) => void;
   onRename: () => void;
   onManageAgents?: () => void;
+  /** Number of open proposals of agent tokens (#1298); shown at "Manage agents", nothing at 0 or when unknown. */
+  openProposals?: number | null;
 }
 
 function errorMessage(payload: unknown, fallback: string) {
@@ -53,7 +55,7 @@ function errorMessage(payload: unknown, fallback: string) {
   return fallback;
 }
 
-export function WorkspaceManager({ activeWorkspace, onWorkspaceChange, onRename, onManageAgents }: WorkspaceManagerProps) {
+export function WorkspaceManager({ activeWorkspace, onWorkspaceChange, onRename, onManageAgents, openProposals }: WorkspaceManagerProps) {
   const { locale } = useLocale();
   const copy = locale === "en" ? {
     workspaceLoad: "Could not load workspaces.", membersLoad: "Could not load members.", invitationsLoad: "Could not load invitations.", agentsLoad: "Could not load workspace agents.", dataLoad: "Could not load workspace data.", create: "Could not create team workspace.", created: "Team workspace created.", inviteCreate: "Could not create invitation.", sent: "Invitation sent.", createdNoMail: "Invitation created; email delivery is not configured.", revokeConfirm: "Revoke this invitation?", revoke: "Could not revoke invitation.", revoked: "Invitation revoked.", resend: "Could not resend invitation.", resent: "Invitation resent.", renewedNoMail: "Invitation renewed; email delivery is not configured.", role: "Could not change role.", roleUpdated: "Role updated.", removeConfirm: "Remove this member from the workspace?", remove: "Could not remove member.", removed: "Member removed.", leaveConfirm: "Leave this workspace?", leave: "Could not leave workspace.", rename: "Rename workspace", management: "Workspace management", workspaces: "Workspaces", manage: "Manage cloud team access and roles", active: "active", loading: "Loading workspace data…", newWorkspace: "New team workspace", newWorkspaceLabel: "Name of new team workspace", createButton: "Create", members: "Members", agent: "Agent", reviewOnly: "Review-only proposals", manageAgents: "Manage agents", invite: "Invite member", emailLabel: "Email of member to invite", roleLabel: "Invitation role", review: "Review invitation", invitationTo: "Invitation for", change: "Change", send: "Send invitation", sending: "Sending…", pending: "Open invitations", resendButton: "Resend", revokeButton: "Revoke", leaveButton: "Leave workspace", personal: "This is your personal workspace. You can create team workspaces above.", help: "Team collaboration help", ownerNote: "Owner actions are checked on the server."
@@ -346,7 +348,7 @@ export function WorkspaceManager({ activeWorkspace, onWorkspaceChange, onRename,
                   <div key={agent.id} className="flex items-center gap-2 rounded-md border border-[#FF6B35]/35 bg-[#FF6B35]/5 px-2.5 py-2 text-xs" data-testid="workspace-agent-member">
                     <Bot size={13} className="text-[#FF6B35]" />
                     <span className="min-w-0 flex-1 truncate font-medium">{agent.displayName}<span className="ml-1 text-[var(--color-ink-faint)]">({copy.agent} · {copy.reviewOnly})</span></span>
-                    {onManageAgents && <button type="button" onClick={onManageAgents} className="shrink-0 rounded px-1.5 py-1 font-semibold text-[#C94D20] hover:bg-[#FF6B35]/10">{copy.manageAgents}</button>}
+                    {onManageAgents && <button type="button" onClick={onManageAgents} className="shrink-0 rounded px-1.5 py-1 font-semibold text-[#C94D20] hover:bg-[#FF6B35]/10">{copy.manageAgents}{openProposals ? <span aria-hidden="true" className="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B35] px-1 text-[10px] font-semibold leading-none text-white" data-testid="manage-agents-proposals-badge">{openProposals > 99 ? "99+" : openProposals}</span> : null}</button>}
                   </div>
                 ))}
               </div>

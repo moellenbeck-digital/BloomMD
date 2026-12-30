@@ -6,7 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { parseFile, serializeToMarkdown } from "@bloommd/core/parser";
 import { NOTE_HISTORY_LIMIT } from "@bloommd/core/note-history";
 import { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError, decideQuotaWrite, isAccountQuotaEnforced, quotaBytes } from "@bloommd/core/account-quota";
-import { areaKey, CLOUD_ACCESS, storedAreaName, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
+import { areaKey, AREA_REQUEST_TOOL, CLOUD_ACCESS, storedAreaName, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   hashSecret,
   isValidAuthCode,
@@ -5950,6 +5950,37 @@ export async function listAgentTokenProposals(input: { userId: string; workspace
     limit ${limit}
   `;
   return (rows as unknown as AgentTokenProposalRow[]).map(agentTokenProposalFromRow);
+}
+
+/**
+ * The open proposals of ONE token (#1298), for the agent itself: the token id and the workspace bind the query, so an
+ * agent never sees a proposal of another token, also not in the same area. Needs no owner. Newest first; with
+ * `includeAreaRequests` the requests for an area come along (they change no map).
+ */
+export async function listOwnPendingAgentProposals(input: { tokenId: string; workspaceId: string; includeAreaRequests?: boolean; limit?: number }): Promise<AgentTokenProposalRecord[]> {
+  const token = normalizeUuid(input.tokenId);
+  const workspace = normalizeUuid(input.workspaceId);
+  if (!token || !workspace) return [];
+  await ensureMarketSchema();
+  const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 100)));
+  const includeAreaRequests = input.includeAreaRequests === true;
+  const rows = await getSql()`
+    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, requested_access, reviewer_name, review_reason, reviewed_at, created_at
+    from bloom_agent_token_proposals
+    where access_token_id = ${token} and workspace_id = ${workspace} and status = 'pending' and (${includeAreaRequests} or tool <> ${AREA_REQUEST_TOOL})
+    order by created_at desc
+    limit ${limit}
+  `;
+  return (rows as unknown as AgentTokenProposalRow[]).map(agentTokenProposalFromRow);
+}
+
+/** The number of open proposals of a workspace, area requests included: the same entries as the owner's list "Offene Vorschläge", for the badge (#1298). */
+export async function countPendingAgentProposals(input: { userId: string; workspaceId: string }): Promise<number> {
+  const workspace = await requireWorkspaceOwner(input.userId, input.workspaceId);
+  const rows = await getSql()`
+    select count(*)::int as n from bloom_agent_token_proposals where workspace_id = ${workspace.id} and status = 'pending'
+  `;
+  return Number((rows[0] as { n?: number } | undefined)?.n ?? 0);
 }
 
 /**

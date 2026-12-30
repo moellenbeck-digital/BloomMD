@@ -106,6 +106,7 @@ import { getBuildInfo, type BloomMDBuildInfo } from "@/lib/build-info";
 import { createStarterMarkdown } from "@/lib/starter-markdown";
 import { publicMarketingUrl } from "@/lib/deployment";
 import { withAppLocale } from "@/lib/locale";
+import { givesWay } from "./open-choices";
 import { keepJoining, SyncTicketError, type SessionProblem } from "@/lib/sync-join";
 import { WorkspaceManager } from "./WorkspaceManager";
 import { WorkspaceAgentPanel } from "./WorkspaceAgentPanel";
@@ -1125,22 +1126,49 @@ function HomeContent({
   // Counts what the user chose to see: a cloud map still waiting to open gives way to any later choice.
   const openRequestRef = useRef(0);
 
+  const openingsRef = useRef(new Map<number, Promise<boolean>>());
+  const pendingOpeningsRef = useRef(0);
+  const supersededBy = useCallback(
+    (request: number) => givesWay(openingsRef.current, request, () => openRequestRef.current),
+    [],
+  );
+
   /**
-   * A discard lasts until the latest opening has ended: a note still on screen then (failed read,
-   * back to its tab) is saved like any other again, so later input is not lost.
+   * Ends one choice under way. A discard lasts until all have ended, or the latest one has opened its
+   * note: a note still on screen then (failed read) is saved like any other again, so later input is
+   * not lost.
    */
-  const endingDiscard = useCallback(async (opening: Promise<boolean>): Promise<boolean> => {
-    // Read before the first await: the number of the opening just started.
-    const request = openRequestRef.current;
-    try {
-      return await opening;
-    } finally {
-      if (request === openRequestRef.current) {
-        discardedRef.current = null;
-        useMindMapStore.getState().keepUnsaved();
-      }
+  const endOpening = useCallback((latestOpened: boolean) => {
+    pendingOpeningsRef.current -= 1;
+    // A failed latest opening leaves the discard to an earlier one that may still take over.
+    if (pendingOpeningsRef.current === 0 || latestOpened) {
+      discardedRef.current = null;
+      useMindMapStore.getState().keepUnsaved();
     }
   }, []);
+
+  /**
+   * Records whether an opening opened its note, for the earlier ones waiting on it. One that left the
+   * screen alone because `holdsScreen` counts as opened for them: none of them may replace it.
+   */
+  const trackOpening = useCallback(
+    async (start: () => Promise<boolean>, holdsScreen: () => boolean = () => false): Promise<boolean> => {
+      const before = openRequestRef.current;
+      const opening = start();
+      // Read before the first await: the number of the opening just started.
+      const request = openRequestRef.current;
+      if (request !== before) openingsRef.current.set(request, opening.catch(() => false).then((opened) => opened || holdsScreen()));
+      pendingOpeningsRef.current += 1;
+      let opened = false;
+      try {
+        opened = await opening;
+        return opened;
+      } finally {
+        endOpening(opened && request === openRequestRef.current);
+      }
+    },
+    [endOpening],
+  );
 
   /** Resolves to false, without opening anything, when pending edits could not be saved first. */
   const readLocalFile = useCallback(
@@ -1169,7 +1197,7 @@ function HomeContent({
           return false;
         }
         // A later click wins.
-        if (keepScreen?.() || request !== openRequestRef.current) return false;
+        if (keepScreen?.() || (await supersededBy(request))) return false;
         // Input made during the read is saved first; then the file is read again.
         if (useMindMapStore.getState().editRevision === revision) break;
         if (!(await settleCurrentDocument())) return false;
@@ -1180,12 +1208,16 @@ function HomeContent({
       setMapView("document");
       return true;
     },
-    [clearLocalForwardNavigation, locale, rememberTabOrigin, setDocument, settleCurrentDocument, showNotice],
+    [clearLocalForwardNavigation, locale, rememberTabOrigin, setDocument, settleCurrentDocument, showNotice, supersededBy],
   );
 
   const openLocalFile = useCallback(
-    (...args: Parameters<typeof readLocalFile>) => endingDiscard(readLocalFile(...args)),
-    [endingDiscard, readLocalFile],
+    (...[path, preserveForwardNavigation, origin, keepScreen]: Parameters<typeof readLocalFile>) => {
+      let kept = false;
+      const ask = keepScreen && (() => (kept = keepScreen()));
+      return trackOpening(() => readLocalFile(path, preserveForwardNavigation, origin, ask), () => kept);
+    },
+    [trackOpening, readLocalFile],
   );
 
   /** Opens the real file behind an overview node; for a heading it selects exactly that section (fails closed if it changed). */
@@ -1226,31 +1258,37 @@ function HomeContent({
       takeOver?: () => Promise<boolean>,
     ) => {
       openRequestRef.current += 1;
-      const MAX_FILES = 500;
-      const entries = files.slice(0, MAX_FILES);
-      const { files: loaded, issues } = await readFolderNotes(workspace, entries);
-      if (takeOver && !(await takeOver())) return;
-      clearLocalForwardNavigation();
-      setWorkspaceMapError(
-        files.length > MAX_FILES
-          ? locale === "en"
-            ? `Large workspace: the map shows the first ${MAX_FILES} of ${files.length} files.`
-            : `Sehr großer Workspace: die Karte zeigt die ersten ${MAX_FILES} von ${files.length} Dateien.`
-          : null,
-      );
+      // Under way like any opening: a discard must outlast it, although no earlier choice waits on it.
+      pendingOpeningsRef.current += 1;
+      try {
+        const MAX_FILES = 500;
+        const entries = files.slice(0, MAX_FILES);
+        const { files: loaded, issues } = await readFolderNotes(workspace, entries);
+        if (takeOver && !(await takeOver())) return;
+        clearLocalForwardNavigation();
+        setWorkspaceMapError(
+          files.length > MAX_FILES
+            ? locale === "en"
+              ? `Large workspace: the map shows the first ${MAX_FILES} of ${files.length} files.`
+              : `Sehr großer Workspace: die Karte zeigt die ersten ${MAX_FILES} von ${files.length} Dateien.`
+            : null,
+        );
 
-      setFolderLoadIssues(issues);
-      setWorkspaceGraphFiles(loaded);
-      currentFileRef.current = source;
-      setDocument(
-        buildWorkspaceMindMap(loaded, {
-          title: workspace.name,
-          source: workspace.name,
-        }),
-      );
-      setMapView("document");
+        setFolderLoadIssues(issues);
+        setWorkspaceGraphFiles(loaded);
+        currentFileRef.current = source;
+        setDocument(
+          buildWorkspaceMindMap(loaded, {
+            title: workspace.name,
+            source: workspace.name,
+          }),
+        );
+        setMapView("document");
+      } finally {
+        endOpening(false);
+      }
     },
-    [clearLocalForwardNavigation, setDocument],
+    [clearLocalForwardNavigation, endOpening, setDocument],
   );
 
   const chooseBrowserWorkspace = useCallback(async () => {
@@ -1459,7 +1497,7 @@ function HomeContent({
       const filename = pendingRenamesRef.current.has(requested)
         ? await nameAfterRenames(pendingRenamesRef.current, requested)
         : requested;
-      if (request !== openRequestRef.current) return false;
+      if (await supersededBy(request)) return false;
       const { document: open, syncProvider, syncStatus } = useMindMapStore.getState();
       // The note on screen is not loaded again while its sync session is up or starting: session and latest
       // input stay as they are. Without a session, or after it failed, the click saves and loads as usual.
@@ -1481,7 +1519,7 @@ function HomeContent({
         const revision = useMindMapStore.getState().editRevision;
         doc = await loadMindmap(filename, cloudWorkspace?.id);
         // A later click wins, also the one that went back to the note still on screen.
-        if (request !== openRequestRef.current) return false;
+        if (await supersededBy(request)) return false;
         // Input made while the answer was on its way is saved first; then the note is read again.
         if (useMindMapStore.getState().editRevision === revision) break;
         if (!(await settleCurrentDocument())) return false;
@@ -1498,12 +1536,12 @@ function HomeContent({
       setDocument(doc);
       return true;
     },
-    [browserWorkspaceFiles, clearLocalForwardNavigation, cloudWorkspace?.id, rememberTabOrigin, setDocument, settleCurrentDocument],
+    [browserWorkspaceFiles, clearLocalForwardNavigation, cloudWorkspace?.id, rememberTabOrigin, setDocument, settleCurrentDocument, supersededBy],
   );
 
   const openMindmapChecked = useCallback(
-    (...args: Parameters<typeof loadAndOpenMindmap>) => endingDiscard(loadAndOpenMindmap(...args)),
-    [endingDiscard, loadAndOpenMindmap],
+    (...args: Parameters<typeof loadAndOpenMindmap>) => trackOpening(() => loadAndOpenMindmap(...args)),
+    [trackOpening, loadAndOpenMindmap],
   );
 
   /**
@@ -1513,6 +1551,7 @@ function HomeContent({
    */
   const createMindmap = useCallback(
     async (draft: MindMapDocument): Promise<boolean> => {
+      const chosen = openRequestRef.current;
       if (!(await settleCurrentDocument())) return false;
       try {
         const response = await fetch(`/api/mindmaps${workspaceQuery(cloudWorkspace?.id)}`, {
@@ -1528,6 +1567,8 @@ function HomeContent({
           showNotice(created.code === "QUOTA_EXCEEDED" && created.error ? created.error : copy.createFailed, null);
           return false;
         }
+        // A note chosen while the file was being created stays on screen (#1244).
+        if (await supersededBy(chosen)) return false;
         const opened = await openMindmapChecked(created.filePath.split("/").pop() || created.filePath);
         if (opened) setMapView("document");
         return opened;
@@ -1537,7 +1578,7 @@ function HomeContent({
         return false;
       }
     },
-    [cloudWorkspace?.id, copy.createFailed, openMindmapChecked, settleCurrentDocument, showNotice],
+    [cloudWorkspace?.id, copy.createFailed, openMindmapChecked, settleCurrentDocument, showNotice, supersededBy],
   );
 
   const openMindmap = useCallback(

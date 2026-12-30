@@ -19,7 +19,9 @@ if (!hadWindow) {
 
 let openNote: (filename: string) => void = () => undefined;
 let save: () => Promise<unknown> = async () => undefined;
+let create: (doc: unknown) => Promise<boolean> = async () => false;
 let renameRoot: (title: string) => Promise<void> = async () => undefined;
+let reload: () => Promise<unknown> = async () => undefined;
 const nothing = () => null;
 const t = new Proxy({}, { get: (_, key) => String(key) });
 
@@ -29,7 +31,9 @@ mock.module("@bloommd/ui", () => ({
     return null;
   },
   ResizableEditor: nothing,
-  Toolbar: forwardRef(function Toolbar({ onSaveFile }: { onSaveFile: (doc: unknown) => Promise<unknown> }, _ref) {
+  Toolbar: forwardRef(function Toolbar({ onSaveFile, onNewFile, onReload }: { onSaveFile: (doc: unknown) => Promise<unknown>; onNewFile: (doc: unknown) => Promise<boolean>; onReload: () => Promise<unknown> }, _ref) {
+    create = onNewFile;
+    reload = onReload;
     save = () => onSaveFile(useMindMapStore.getState().document);
     return null;
   }),
@@ -75,6 +79,30 @@ const platform = { files: { list: async () => [] }, api: {} };
 const locale = { t, locale: "de" };
 const theme = { theme: "light" };
 
+// A folder opened from disk (#1244): x.md and y.md. A read named in `holding` waits like a request.
+const folder = {
+  name: "Ordner",
+  refresh: async () => [{ path: "x.md" }, { path: "y.md" }],
+  permissionState: async () => "readwrite",
+  readTemplates: async () => [],
+  write: async (path: string, text: string) => void written.push(`${path}: ${text}`),
+  read: (path: string): Promise<string> => {
+    const text = markdown(path.replace(".md", ""));
+    if (!holding.has(path)) return Promise.resolve(text);
+    // `ok = false`: the file turns out to be one that cannot be parsed.
+    return new Promise((resolve) => {
+      held.set(path, (ok = true) => act(async () => resolve(ok ? text : "---\na: [\n---\n")));
+    });
+  },
+};
+const browserWorkspace = await import("@/lib/browser-workspace");
+const { readFolderNotes } = browserWorkspace;
+mock.module("@/lib/browser-workspace", () => ({
+  openBrowserWorkspace: async () => folder,
+  supportsBrowserWorkspaces: () => true,
+  readFolderNotes,
+}));
+
 const { default: Home } = await import("./page");
 
 const GLOBALS = ["window", "document", "navigator", "localStorage", "HTMLElement", "Node", "Event", "CustomEvent", "EventSource", "fetch", "IS_REACT_ACT_ENVIRONMENT"] as const;
@@ -85,6 +113,7 @@ let previous: [string, PropertyDescriptor | undefined][];
 let written: string[];
 let held: Map<string, (ok?: boolean) => Promise<void>>;
 let holding: Set<string>;
+let refusedSaves = 0;
 
 const markdown = (name: string) => `# ${name}\n\n## Kind\n`;
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
@@ -93,6 +122,10 @@ function answer(url: string, init?: { method?: string; body?: string }): Promise
   const path = url.split("?")[0]!;
   const name = /^\/api\/mindmaps\/(.+)$/.exec(path)?.[1];
   if (name && init?.method === "PUT") {
+    if (refusedSaves > 0) {
+      refusedSaves -= 1;
+      return Promise.resolve(json({}, 500));
+    }
     written.push(`${name}: ${(JSON.parse(init.body!) as { markdown: string }).markdown}`);
     return Promise.resolve(json({}));
   }
@@ -104,6 +137,12 @@ function answer(url: string, init?: { method?: string; body?: string }): Promise
     if (!holding.has(name)) return Promise.resolve(note());
     return new Promise((resolve) => {
       held.set(name, (ok = true) => act(async () => resolve(ok ? note() : json({}, 500))));
+    });
+  }
+  if (path === "/api/mindmaps" && init?.method === "POST") {
+    const created = () => json({ filePath: "neu.md" });
+    return new Promise((resolve) => {
+      held.set("POST", () => act(async () => resolve(created())));
     });
   }
   if (path === "/api/mindmaps") return Promise.resolve(json({ files: ["a.md", "b.md", "c.md"].map((filename) => ({ filename })) }));
@@ -151,6 +190,7 @@ beforeEach(async () => {
   written = [];
   held = new Map();
   holding = new Set();
+  refusedSaves = 0;
   useMindMapStore.setState({ document: null });
   class Events {
     addEventListener() {}
@@ -271,5 +311,206 @@ describe("discarding the edits of a tab (#1358)", () => {
     await until(() => openFile() === "c.md");
     expect(written.length).toBe(1);
     expect(written[0]).toStartWith("b.md: ");
+  });
+});
+
+/** a.md is open; b.md and whatever else is named answer only when the test says so. */
+async function answerHeld(name: string, ok = true) {
+  const respond = held.get(name)!;
+  held.delete(name);
+  await respond(ok);
+  await tick();
+}
+async function chooseBThenC() {
+  holding.add("b.md").add("c.md");
+  await act(async () => openNote("b.md"));
+  await until(() => held.has("b.md"));
+  await act(async () => openNote("c.md"));
+  await until(() => held.has("c.md"));
+}
+
+describe("the last click wins (#1244)", () => {
+  test("back on the open tab while another note loads: the open note stays", async () => {
+    await act(async () => openNote("a.md"));
+    await until(() => openFile() === "a.md" && tabs().length === 1);
+    holding.add("b.md");
+    await act(async () => openNote("b.md"));
+    await until(() => held.has("b.md"));
+    await click("mindmap-tab", 0);
+    await answerHeld("b.md");
+    expect(openFile()).toBe("a.md");
+  });
+
+  test("the later note cannot be loaded after the earlier one answered: the earlier one opens", async () => {
+    await chooseBThenC();
+    await answerHeld("b.md");
+    await answerHeld("c.md", false);
+    await until(() => openFile() === "b.md");
+  });
+
+  test("the later note cannot be loaded before the earlier one answered: the earlier one opens", async () => {
+    await chooseBThenC();
+    await answerHeld("c.md", false);
+    await answerHeld("b.md");
+    await until(() => openFile() === "b.md");
+  });
+
+  test("the later note opens: the earlier one stays away", async () => {
+    await chooseBThenC();
+    await answerHeld("b.md");
+    await answerHeld("c.md");
+    await until(() => openFile() === "c.md");
+  });
+
+  test("discarding a tab, then a click that fails: the neighbour opens and nothing is saved", async () => {
+    await discardA();
+    holding.add("c.md");
+    await act(async () => openNote("c.md"));
+    await until(() => held.has("c.md"));
+    await answerHeld("c.md", false);
+    await answerHeld("b.md");
+    await until(() => openFile() === "b.md");
+    expect(written).toEqual([]);
+    expect(tabs().length).toBe(1);
+  });
+
+  test("another note chosen while a new one is being created stays on screen", async () => {
+    let switched: Promise<boolean> = Promise.resolve(true);
+    await act(async () => void (switched = create(parseFile("neu.md", markdown("neu")))));
+    await until(() => held.has("POST"));
+    await act(async () => openNote("b.md"));
+    await until(() => openFile() === "b.md");
+    await answerHeld("POST");
+    await act(async () => void (await switched));
+    expect(openFile()).toBe("b.md");
+    expect(await switched).toBe(false);
+  });
+
+  test("a new note opens when the click made meanwhile fails", async () => {
+    let switched: Promise<boolean> = Promise.resolve(false);
+    await act(async () => void (switched = create(parseFile("neu.md", markdown("neu")))));
+    await until(() => held.has("POST"));
+    holding.add("c.md");
+    await act(async () => openNote("c.md"));
+    await until(() => held.has("c.md"));
+    await answerHeld("c.md", false);
+    await answerHeld("POST");
+    await until(() => openFile() === "neu.md");
+    expect(await switched).toBe(true);
+  });
+});
+
+/** The folder is opened and shows its map; its files can be chosen from then on. */
+async function openFolder() {
+  await click("open-browser-workspace");
+  await until(() => document.querySelector('select[aria-label="Local workspace file"] option[value="x.md"]') !== null);
+}
+const chooseFile = (path: string) =>
+  act(async () => {
+    const select = document.querySelector('select[aria-label="Local workspace file"]') as HTMLSelectElement;
+    select.value = path;
+    select.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+  });
+
+describe("the last click wins with refused saves and folder files (#1244)", () => {
+  test("saving for the later choice is refused once: the earlier one saves and opens", async () => {
+    await act(async () => openNote("a.md"));
+    await until(() => openFile() === "a.md");
+    holding.add("b.md");
+    await act(async () => openNote("b.md"));
+    await until(() => held.has("b.md"));
+    await type("noch nicht gespeichert");
+    refusedSaves = 1;
+    await act(async () => openNote("c.md"));
+    await tick();
+    expect(openFile()).toBe("a.md");
+    await answerHeld("b.md");
+    // Read again after saving.
+    if (held.has("b.md")) await answerHeld("b.md");
+    await until(() => openFile() === "b.md");
+    expect(written.length).toBe(1);
+    expect(written[0]).toContain("noch nicht gespeichert");
+  });
+
+  test("saving stays refused: the note and its input stay", async () => {
+    await act(async () => openNote("a.md"));
+    await until(() => openFile() === "a.md");
+    holding.add("b.md");
+    await act(async () => openNote("b.md"));
+    await until(() => held.has("b.md"));
+    await type("noch nicht gespeichert");
+    refusedSaves = Infinity;
+    await act(async () => openNote("c.md"));
+    await tick();
+    await answerHeld("b.md");
+    await tick();
+    expect(openFile()).toBe("a.md");
+    expect(useMindMapStore.getState().editRevision).toBeGreaterThan(useMindMapStore.getState().savedRevision);
+    expect(written).toEqual([]);
+  });
+
+  test("a folder file chosen later cannot be parsed: the earlier note opens", async () => {
+    await openFolder();
+    holding.add("b.md").add("x.md");
+    await act(async () => openNote("b.md"));
+    await until(() => held.has("b.md"));
+    await chooseFile("x.md");
+    await until(() => held.has("x.md"));
+    await answerHeld("b.md");
+    await answerHeld("x.md", false);
+    await until(() => openFile() === "b.md");
+  });
+
+  test("an earlier folder file gives way to a later note, and opens when that fails", async () => {
+    await openFolder();
+    holding.add("x.md").add("c.md");
+    await chooseFile("x.md");
+    await until(() => held.has("x.md"));
+    await act(async () => openNote("c.md"));
+    await until(() => held.has("c.md"));
+    await answerHeld("x.md");
+    expect(openFile()).not.toBe("x.md");
+    await answerHeld("c.md", false);
+    await until(() => openFile() === "x.md");
+  });
+
+  test("a reload that keeps an unconfirmed rename is not replaced by an earlier click", async () => {
+    await openFolder();
+    await chooseFile("x.md");
+    await until(() => openFile() === "x.md");
+    holding.add("b.md").add("x.md");
+    await act(async () => openNote("b.md"));
+    await until(() => held.has("b.md"));
+    await act(async () => void reload());
+    await until(() => held.has("x.md"));
+    const field = document.createElement("input");
+    field.setAttribute("data-testid", "node-rename-input");
+    document.body.appendChild(field);
+    await answerHeld("b.md");
+    await answerHeld("x.md");
+    await tick();
+    expect(openFile()).toBe("x.md");
+  });
+
+  test("a folder still being read keeps the discard until it has taken over", async () => {
+    const { discardUnsaved, keepUnsaved } = useMindMapStore.getState();
+    const calls: string[] = [];
+    useMindMapStore.setState({ discardUnsaved: () => void calls.push("discard"), keepUnsaved: () => void calls.push("keep") });
+    try {
+      await discardA();
+      holding.add("x.md");
+      await click("open-browser-workspace");
+      await until(() => held.has("x.md"));
+      await answerB();
+      // The discarded note is still on screen: its queued edits must stay held.
+      expect(openFile()).toBe("a.md");
+      expect(calls.at(-1)).toBe("discard");
+      await answerHeld("x.md");
+      await until(() => openFile() !== "a.md");
+      expect(calls.at(-1)).toBe("keep");
+      expect(written).toEqual([]);
+    } finally {
+      useMindMapStore.setState({ discardUnsaved, keepUnsaved });
+    }
   });
 });

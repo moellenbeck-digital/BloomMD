@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { defineConfig, devices } from "@playwright/test";
 import { MAIL_OUTBOX_PATH } from "./e2e/fixtures/mail-outbox";
-import { nextDevCommand } from "./playwright-server";
+import { firstFailureTrace, nextDevCommand } from "./playwright-server";
 
 /**
  * @t261 in cloud mode (#492): the offline conflict spec against a real database instead of a workspace folder.
@@ -53,7 +53,7 @@ export default defineConfig({
   reporter: [["list"], ["html", { open: "never", outputFolder: "playwright-report-offline-cloud" }]],
   use: {
     baseURL,
-    trace: "on-first-retry",
+    trace: firstFailureTrace,
     screenshot: "only-on-failure",
     ...devices["Desktop Chrome"],
     viewport: { width: 1280, height: 800 },

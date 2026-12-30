@@ -84,7 +84,7 @@ import { collectChangedMaps } from "./changed-maps";
 import { frontmatterCitation, nodeCitations, type Citation } from "@bloommd/core/citation";
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
 import { rankMaps, similarMaps, type SimilarMap, type SimilarMapInput } from "@bloommd/core/knowledge-similar";
-import { keywordSearchHint } from "@bloommd/core/search-hint";
+import { keywordSearchHint, retiredSearchHint } from "@bloommd/core/search-hint";
 import { readAhead, readInBatches, SEARCH_READ_CONCURRENCY } from "./read-ahead";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, READ_MANY_BATCH, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeMapEntry, type KnowledgeStore } from "./knowledge-store";
@@ -965,7 +965,7 @@ export class KnowledgeService {
   }
 
   /** `similar` only where nothing was found: maps that cover most of the query in other word forms. Never mixed into `hits`. */
-  private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[]; similar?: SimilarSuggestion[] }> {
+  private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[]; similar?: SimilarSuggestion[]; hint?: string }> {
     const limit = options.limit ?? 40;
     const filter: KnowledgeFilter = { status: options.status, tag: options.tag, scope: options.scope };
     const moreTags = options.tags ?? [];
@@ -978,6 +978,8 @@ export class KnowledgeService {
     const day = knowledgeValidityDay(boundary.now);
     const maps = (await this.store.list()).filter((map) => boundary.canRead(map.path) && map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
     const hits: SearchHit[] = [];
+    // #1367: readable maps that fit the query and the filters and are left out only because they are expired or retired.
+    let retired = 0;
     // What the search looked at: readable, valid and within the filters, so a suggestion cannot name anything else.
     const candidates: Array<SimilarMapInput & { hits: Array<() => SearchHit> }> = [];
     // #1364: the readable maps are read in bulk when the store can (`readMany`: a cloud store asks the server for packages of maps), else
@@ -998,7 +1000,11 @@ export class KnowledgeService {
         const frontmatter = readKnowledgeFrontmatter(document.markdown);
         if (!matchesKnowledgeFilter(frontmatter, filter) || moreTags.some((tag) => !matchesKnowledgeFilter(frontmatter, { tag }))) continue;
         const lifecycle = knowledgeLifecycle(frontmatter, day);
-        if (!options.includeStale && filter.status === undefined && isKnowledgeRetired(lifecycle)) continue;
+        if (!options.includeStale && filter.status === undefined && isKnowledgeRetired(lifecycle)) {
+          // Counted by the rule of a hit: the map must have one (frontmatter or node) for this query. A search without a word lists by filter only and stops at `limit`, so it has no count.
+          if (query.trim() && (searchKnowledgeFrontmatter(frontmatter, query, document.markdown) || searchKnowledge(document.markdown, query, 1).length > 0)) retired++;
+          continue;
+        }
         const trust = trustFields(lifecycle, frontmatter);
         if (!query.trim()) {
           const snippet = [frontmatter.status && `status: ${frontmatter.status}`, frontmatter.scope && `scope: ${frontmatter.scope}`, frontmatter.tags.length > 0 && `tags: ${frontmatter.tags.join(", ")}`].filter(Boolean).join("; ");
@@ -1031,7 +1037,8 @@ export class KnowledgeService {
     hits.push(...pickHits(query, candidates.filter((candidate) => candidate.hits.length > 0), limit, options.rankByFit === true).map((hit) => hit()));
     // Only path and title leave: `matched` would repeat words of the query, which the actor typed but a measurement of leaks cannot tell from a forbidden text.
     const similar: SimilarSuggestion[] = hits.length === 0 ? similarMaps(query, candidates).map(({ path, title }) => ({ path, title })) : [];
-    return { query, hits: hits.slice(0, limit), ...(similar.length > 0 ? { similar } : {}) };
+    const hint = retiredSearchHint(retired);
+    return { query, hits: hits.slice(0, limit), ...(similar.length > 0 ? { similar } : {}), ...(hint ? { hint } : {}) };
   }
 
   /**

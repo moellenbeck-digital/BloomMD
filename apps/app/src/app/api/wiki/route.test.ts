@@ -179,6 +179,16 @@ describe("BLOOMMD_WIKI_PUBLIC_AREAS: the anonymous reader sees only released are
     expect(await leaked(["offen", "team"])).toEqual([]);
   });
 
+  test("the replacement page is named only when the reader sees it; a missing one looks the same (#1464)", async () => {
+    process.env.BLOOMMD_WIKI_PUBLIC_AREAS = "offen, team";
+    for (const [target, shown] of [["/team/seite.md", "team/seite.md"], ["/intern/seite.md", null], ["/team/fehlt.md", null], ["https://example.org/neu", "https://example.org/neu"]] as const) {
+      await writeFile(join(bundle, "offen", "alt.md"), `---\ntype: concept\ntitle: Alt\nstatus: deprecated\nsuperseded_by: "${target}"\n---\n# Alt\n`);
+      const page = (await read()).pages.find((entry) => entry.path === "offen/alt.md") as unknown as { supersededBy: string | null };
+      expect([target, page.supersededBy]).toEqual([target, shown]);
+      expect(await leaked(["offen", "team"])).toEqual([]);
+    }
+  });
+
   test("`*` releases the whole bundle (the earlier behavior, now stated by the operator)", async () => {
     process.env.BLOOMMD_WIKI_PUBLIC_AREAS = "*";
     expect((await read()).pages.length).toBeGreaterThanOrEqual(AREAS.length);

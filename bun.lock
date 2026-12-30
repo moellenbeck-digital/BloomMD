@@ -30,7 +30,7 @@
     },
     "apps/app": {
       "name": "@bloommd/web-app",
-      "version": "0.8.0-develop.86",
+      "version": "0.8.0-develop.88",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ui": "workspace:*",
@@ -85,7 +85,7 @@
     },
     "apps/marketing": {
       "name": "@bloommd/marketing",
-      "version": "0.8.0-develop.86",
+      "version": "0.8.0-develop.88",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ui": "workspace:*",
@@ -475,7 +475,7 @@
     },
     "packages/sync": {
       "name": "@bloommd/sync",
-      "version": "0.8.0-develop.86",
+      "version": "0.8.0-develop.88",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "hono": "^4.13.26",
@@ -529,7 +529,7 @@
     },
     "packages/wiki-cli": {
       "name": "@bloommd/wiki-cli",
-      "version": "0.8.0-develop.86",
+      "version": "0.8.0-develop.88",
       "bin": {
         "bloommd-wiki": "./src/cli.ts",
       },
@@ -601,7 +601,7 @@
     "tar": "8.2.3",
     "terser": "5.51.3",
     "uuid": "11.1.1",
-    "ws": "8.23.0",
+    "ws": "8.23.4",
   },
   "packages": {
     "@alloc/quick-lru": ["@alloc/quick-lru@5.2.0", "", {}, "sha512-UrcABB+4bUrFABwbluTIBErXwvbsU/V7TZWfmbgJfbkwiBuziS9gxdODUyuiecfdGQ85jglMW6juS3+z5TsKLw=="],
@@ -2838,7 +2838,7 @@
 
     "wrappy": ["wrappy@1.0.2", "", {}, "sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ=="],
 
-    "ws": ["ws@8.23.0", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ=="],
+    "ws": ["ws@8.23.4", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw=="],
 
     "xcode": ["xcode@3.0.1", "", { "dependencies": { "simple-plist": "^1.1.0", "uuid": "^7.0.3" } }, "sha512-kCz5k7J7XbJtjABOvkc5lJmkiDh8VhjVCGNiqdKCscmVpdVUpEAyXv1xmCLkQJ5dsHqx3IPO4XW+NTDhU/fatA=="],
 

@@ -64,7 +64,8 @@ export interface KnowledgeWriteResult extends KnowledgeDocument {
 
 export interface KnowledgeStore {
   readonly kind: "vault" | "cloud";
-  list(): Promise<KnowledgeMapEntry[]>;
+  /** `all`: a vault listing is otherwise cut off at MAX_FILES; a search must not miss maps (#1264). */
+  list(options?: { all?: boolean }): Promise<KnowledgeMapEntry[]>;
   read(path: string): Promise<KnowledgeDocument>;
   /**
    * Many maps at once (cloud only, #1364): one entry per path in the order asked, `null` for a map that cannot be read
@@ -221,8 +222,8 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     return Promise.race([this.files.readText(full), timeout]).finally(() => clearTimeout(timer));
   }
 
-  async list(): Promise<KnowledgeMapEntry[]> {
-    return (await this.walkMaps((error) => console.warn("[BloomMD]", error.message))).entries;
+  async list(options: { all?: boolean } = {}): Promise<KnowledgeMapEntry[]> {
+    return (await this.walkMaps((error) => console.warn("[BloomMD]", error.message), options.all ? Infinity : MAX_FILES)).entries;
   }
 
   /** `list`, and whether maps are missing from it: cut off at the limit, or a folder that did not load. */
@@ -232,12 +233,12 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     return { ...listed, unloaded };
   }
 
-  private async walkMaps(skipped: (error: Error) => void): Promise<{ entries: KnowledgeMapEntry[]; truncated: boolean }> {
+  private async walkMaps(skipped: (error: Error) => void, maxFiles = MAX_FILES): Promise<{ entries: KnowledgeMapEntry[]; truncated: boolean }> {
     const entries: KnowledgeMapEntry[] = [];
     let truncated = false;
     const readDir = this.files.readDir ?? ((dir: string) => readdir(dir, { withFileTypes: true }));
     const walk = async (dir: string) => {
-      if (entries.length >= MAX_FILES) {
+      if (entries.length >= maxFiles) {
         truncated = true;
         return;
       }

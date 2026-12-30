@@ -61,7 +61,7 @@ if [ "$((passed + flaky))" -ne "$want_passed" ]; then
   status=1
 fi
 if [ "$flaky" -gt 0 ]; then
-  echo "::error title=$label::$flaky flaky: passed only on a retry; look at the retry traces"
+  echo "::error title=$label::$flaky flaky: passed only on a retry; inspect the first failed attempt"
   status=1
 fi
 exit "$status"

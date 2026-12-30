@@ -49,7 +49,11 @@ async function serverFiles(request: APIRequestContext, marker: string): Promise<
   const found = new Map<string, string>();
   for (const { filename } of files) {
     if (!filename.includes(marker)) continue;
-    const response = await request.get(`/api/mindmaps/${filename.split("/").map(encodeURIComponent).join("/")}?format=markdown`, { headers: HEADERS });
+    // The route `/api/mindmaps/[filename]` takes one segment: encode the whole name, a `/` included.
+    const response = await request.get(`/api/mindmaps/${encodeURIComponent(filename)}?format=markdown`, { headers: HEADERS });
+    // Without a marker every file of the list is looked at, foreign ones included (e.g. `wiki/log.md` of another test): skip what cannot be read.
+    // With a marker the file is the run's own, and unreadable stays an error.
+    if (!marker && !response.ok()) continue;
     expect(response.ok(), `read ${filename}: ${response.status()}`).toBe(true);
     found.set(filename, await response.text());
   }
@@ -210,7 +214,7 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
       expect(comparable(await fileNamed(request, a))).toBe(comparable(before));
     });
 
-    test(`@t882 ${action.id}: offene Änderung bleibt in A, Name schon vergeben`, async ({ page, request }) => {
+    test(`@t882 @t1490 ${action.id}: offene Änderung bleibt in A, Name schon vergeben`, async ({ page, request }) => {
       const stem = `t882n-${action.id}-b-${runId}`;
       const a = `${stem}.md`;
       await prepare(page, request, `${action.id}-b`);

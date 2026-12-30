@@ -174,9 +174,15 @@ function inCurrentIds(result: CommitResult, current: string, proposed: string, i
   if (result.mode !== "proposed" || inputs.length === 0) return result;
   const known = knowledgeProposalIds(current, proposed, inputs);
   const now = (id: string) => known.get(id) ?? id;
+  const metadataNow = (metadata: NonNullable<CommitResult["nodes"][number]["metadata"]>) => ({
+    ...metadata,
+    ...(metadata.relations ? { relations: metadata.relations.map((relation) => ({ ...relation, target: now(relation.target) })) } : {}),
+    // Free text stays as it is: only the id of a node of the map is in `known`.
+    ...(metadata.blockedBy ? { blockedBy: now(metadata.blockedBy) } : {}),
+  });
   return {
     ...result,
-    nodes: result.nodes.map((node) => ({ ...node, id: now(node.id), ...(node.parentId ? { parentId: now(node.parentId) } : {}) })),
+    nodes: result.nodes.map((node) => ({ ...node, id: now(node.id), ...(node.parentId ? { parentId: now(node.parentId) } : {}), ...(node.metadata ? { metadata: metadataNow(node.metadata) } : {}) })),
     created: result.created.map(now),
     updated: result.updated.map(now),
     ids: Object.fromEntries(Object.entries(result.ids).map(([key, id]) => [key, now(id)])),

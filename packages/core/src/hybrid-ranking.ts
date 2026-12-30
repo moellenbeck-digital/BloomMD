@@ -135,5 +135,6 @@ export interface SemanticBackendAnswer {
  * and workspace and never throws what it knows about a card; a fault is `available: false`.
  */
 export interface SemanticBackend {
-  search(query: string, options: { includeStale: boolean }): Promise<SemanticBackendAnswer>;
+  /** `perCard` (#1312): one hit per card (its best chunk) instead of one per node; the cut then counts cards. Not set: per node. */
+  search(query: string, options: { includeStale: boolean; perCard?: boolean }): Promise<SemanticBackendAnswer>;
 }

@@ -40,7 +40,8 @@ export function createCloudSemanticBackend(options: CloudOptions & { timeoutMs?:
         const workspace = options.workspaceId ? encodeURIComponent(options.workspaceId) : CURRENT_WORKSPACE;
         const response = await cloudRequest(options, `/api/workspaces/${workspace}/semantic-search`, {
           method: "POST",
-          body: JSON.stringify({ query, includeStale }),
+          // The knowledge service fuses nodes (hybrid, RRF) and cites a node: it asks for one hit per node, not per card (#1312).
+          body: JSON.stringify({ query, includeStale, perCard: false }),
           signal: AbortSignal.timeout(options.timeoutMs ?? CLOUD_SEMANTIC_TIMEOUT_MS),
         });
         if (!response.ok) return UNAVAILABLE;

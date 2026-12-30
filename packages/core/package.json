@@ -68,6 +68,10 @@
       "import": "./src/knowledge-reviewers.ts",
       "types": "./src/knowledge-reviewers.ts"
     },
+    "./knowledge-lesestand": {
+      "import": "./src/knowledge-lesestand.ts",
+      "types": "./src/knowledge-lesestand.ts"
+    },
     "./knowledge-release": {
       "import": "./src/knowledge-release.ts",
       "types": "./src/knowledge-release.ts"

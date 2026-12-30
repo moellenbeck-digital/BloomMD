@@ -53,7 +53,7 @@ export default defineConfig({
   reporter: [["list"], ["html", { open: "never", outputFolder: "playwright-report-offline-cloud" }]],
   use: {
     baseURL,
-    trace: "on-first-retry",
+    trace: "retain-on-first-failure",
     screenshot: "only-on-failure",
     ...devices["Desktop Chrome"],
     viewport: { width: 1280, height: 800 },

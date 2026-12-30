@@ -51,7 +51,7 @@ export default defineConfig({
   use: {
     baseURL,
     actionTimeout: 30_000,
-    trace: "on-first-retry",
+    trace: "retain-on-first-failure",
     screenshot: "only-on-failure",
   },
   webServer: {

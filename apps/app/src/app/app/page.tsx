@@ -1431,9 +1431,14 @@ function HomeContent({
     const doc = await loadMindmap(filename, cloudWorkspace?.id);
     // Load into the requested note only.
     const open = useMindMapStore.getState().document;
-    if ((currentFileRef.current || open?.filePath) !== filename || open?.storage?.documentId !== current?.storage?.documentId) return;
+    if ((currentFileRef.current || open?.filePath) !== filename || open?.storage?.documentId !== current?.storage?.documentId) {
+      // The same note under a new name: renamed while the answer was on its way. That is said, not dropped.
+      if (open?.storage && open.storage.documentId === current?.storage?.documentId) showNotice(copy.reloadKept);
+      return;
+    }
     // A rename of this note is under way: its answer settles the name, so nothing is joined under the old one.
-    if (pendingRenamesRef.current.has(filename) || keepScreen()) return;
+    if (pendingRenamesRef.current.has(filename)) return showNotice(copy.reloadKept);
+    if (keepScreen()) return;
     setDocument(doc);
     // The new document has no session, and the same note does not rerun the effect that joins (#1213).
     // The conflict dialog passes no argument: it must not bring the discarded edits back.

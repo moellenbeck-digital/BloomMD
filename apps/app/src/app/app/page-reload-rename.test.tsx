@@ -18,9 +18,9 @@ if (!hadWindow) {
 }
 
 let reload: () => Promise<void> = async () => undefined;
-let openNote: (filename: string) => void = () => undefined;
 let save: () => Promise<unknown> = async () => undefined;
 let renameRoot: (title: string) => Promise<void> = async () => undefined;
+let resolveConflict: ((resolution: "reload") => Promise<void>) | null = null;
 const nothing = () => null;
 const t = new Proxy({}, { get: (_, key) => String(key) });
 
@@ -47,11 +47,11 @@ mock.module("@bloommd/ui", () => ({
   RenameMindmapDialog: nothing,
   SyncStatus: nothing,
   UnsentChangeBanner: nothing,
-  UnsentNotesBanner: ({ onOpen }: { onOpen: (filename: string) => void }) => {
-    openNote = onOpen;
+  UnsentNotesBanner: nothing,
+  ConflictDialog: ({ onResolve }: { onResolve: (resolution: "reload") => Promise<void> }) => {
+    resolveConflict = onResolve;
     return null;
   },
-  ConflictDialog: nothing,
   WorkspaceLoadNotice: nothing,
   PlatformProvider: ({ children }: { children: unknown }) => children,
   usePlatform: () => platform,
@@ -87,9 +87,11 @@ let realConnect: ReturnType<typeof useMindMapStore.getState>["connectSyncUrl"];
 let previous: [string, PropertyDescriptor | undefined][];
 /** File names a sync ticket was asked for. */
 let joins: string[];
-let heldRename: (() => Promise<void>) | null;
-let held: Map<string, (ok?: boolean) => Promise<void>>;
+let heldRename: ((ok?: boolean) => Promise<void>) | null;
+let held: Map<string, () => Promise<void>>;
 let holding: Set<string>;
+/** The next save is refused because the stored note moved on. */
+let refuseSave: boolean;
 
 const markdown = (name: string) => `# ${name}\n\n## Kind\n`;
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
@@ -97,11 +99,16 @@ const json = (data: unknown, status = 200) => new Response(JSON.stringify(data),
 function answer(url: string, init?: { method?: string; body?: string }): Promise<Response> {
   const path = url.split("?")[0]!;
   const name = /^\/api\/mindmaps\/(.+)$/.exec(path)?.[1];
-  if (name && init?.method === "PUT") return Promise.resolve(json({}));
+  if (name && init?.method === "PUT") {
+    if (!refuseSave) return Promise.resolve(json({}));
+    refuseSave = false;
+    return Promise.resolve(json({ conflict: { markdown: markdown("anders"), version: 2 } }, 409));
+  }
   if (name && init?.method === "PATCH") {
     const { newFilename } = JSON.parse(init.body!) as { newFilename: string };
     return new Promise((resolve) => {
-      heldRename = () => act(async () => resolve(json({ success: true, newFilename, newFilePath: newFilename })));
+      heldRename = (ok = true) =>
+        act(async () => resolve(ok ? json({ success: true, newFilename, newFilePath: newFilename }) : json({ code: "FILE_RENAME_FAILED" }, 500)));
     });
   }
   if (name) {
@@ -112,7 +119,7 @@ function answer(url: string, init?: { method?: string; body?: string }): Promise
     };
     if (!holding.has(name)) return Promise.resolve(note());
     return new Promise((resolve) => {
-      held.set(name, (ok = true) => act(async () => resolve(ok ? note() : json({}, 500))));
+      held.set(name, () => act(async () => resolve(note())));
     });
   }
   if (path === "/api/config") return Promise.resolve(json({ syncUrl: "ws://127.0.0.1:1" }));
@@ -130,33 +137,30 @@ async function until(done: () => boolean) {
   expect(done()).toBe(true);
 }
 const openFile = () => useMindMapStore.getState().document?.filePath;
-const tabs = () => [...document.querySelectorAll('[data-testid="mindmap-tab"]')];
-const click = (testId: string, index = 0) =>
-  act(async () => (document.querySelectorAll(`[data-testid="${testId}"]`)[index] as HTMLElement).click());
-const type = (text: string) =>
-  act(async () => {
-    const { document: doc, updateNodeContent } = useMindMapStore.getState();
-    updateNodeContent(doc!.rootId, text);
-  });
+const rootTitle = () => {
+  const doc = useMindMapStore.getState().document!;
+  return doc.nodes.get(doc.rootId)!.title;
+};
+const notice = () => document.querySelector('[data-testid="app-notice"]')?.textContent ?? "";
+const settle = async () => {
+  for (let i = 0; i < 20; i += 1) await tick();
+};
 
-/** a.md and b.md are tabs, a.md is open with an unsaved edit, and discarding it waits for b.md. */
-async function discardA() {
-  await act(async () => openNote("b.md"));
-  await until(() => openFile() === "b.md" && tabs().length === 2);
-  await act(async () => openNote("a.md"));
-  await until(() => openFile() === "a.md");
-  await type("verworfen");
-  holding.add("b.md");
-  await click("mindmap-tab-close", 0);
-  await click("mindmap-tab-close-discard");
-  await until(() => held.has("b.md"));
+async function startRename() {
+  await until(() => joins.includes("a.md"));
+  await act(async () => void renameRoot("Neu"));
+  await until(() => heldRename !== null);
 }
 
-async function answerB(ok = true) {
-  const respond = held.get("b.md")!;
-  held.delete("b.md");
-  await respond(ok);
-  await tick();
+/** Starts a reload and returns the answer of the server, still to be delivered. */
+async function askForStored(run: () => Promise<unknown> = () => reload()) {
+  holding.add("a.md");
+  await act(async () => void run());
+  await until(() => held.has("a.md"));
+  const loaded = held.get("a.md")!;
+  holding.delete("a.md");
+  joins = [];
+  return loaded;
 }
 
 beforeEach(async () => {
@@ -164,6 +168,8 @@ beforeEach(async () => {
   window = new Window({ url: "http://localhost/app" });
   joins = [];
   heldRename = null;
+  refuseSave = false;
+  resolveConflict = null;
   // No server here: joining is recorded by the ticket request.
   realConnect = useMindMapStore.getState().connectSyncUrl;
   useMindMapStore.setState({ connectSyncUrl: () => useMindMapStore.setState({ syncStatus: "connecting" }) });
@@ -206,22 +212,69 @@ afterEach(async () => {
 });
 
 describe("reload while the note is being renamed (#1213)", () => {
-  test("the old name is not joined again, and the rename ends on the new one", async () => {
-    await until(() => joins.includes("a.md"));
-    await act(async () => void renameRoot("Neu"));
-    await until(() => heldRename !== null);
-    holding.add("a.md");
-    await act(async () => void reload());
-    await until(() => held.has("a.md"));
-    const loaded = held.get("a.md")!;
-    holding.delete("a.md");
-    joins = [];
+  test("the old name is not joined again, the user is told, and the rename ends on the new one", async () => {
+    await startRename();
+    const loaded = await askForStored();
     await loaded();
-    for (let i = 0; i < 20; i += 1) await tick();
+    await settle();
     expect(joins).toEqual([]);
+    expect(notice()).toContain("Nicht neu geladen");
     await heldRename!();
     await until(() => joins.includes("neu.md"));
     expect(joins).not.toContain("a.md");
     expect(openFile()).toBe("neu.md");
+  });
+
+  test("an answer that arrives after the rename is not applied, and the user is told", async () => {
+    await startRename();
+    const loaded = await askForStored();
+    await heldRename!();
+    await until(() => openFile() === "neu.md");
+    await loaded();
+    await settle();
+    expect(notice()).toContain("Nicht neu geladen");
+    expect(openFile()).toBe("neu.md");
+    expect(rootTitle()).toBe("Neu");
+    expect(joins).not.toContain("a.md");
+  });
+
+  test("\"load the stored version\" in the conflict dialog is not dropped without a word", async () => {
+    await until(() => joins.includes("a.md"));
+    refuseSave = true;
+    await act(async () => void save());
+    await until(() => resolveConflict !== null);
+    await startRename();
+    const loaded = await askForStored(() => resolveConflict!("reload"));
+    await loaded();
+    await settle();
+    expect(notice()).toContain("Nicht neu geladen");
+    // Nothing on screen was replaced.
+    expect(rootTitle()).toBe("Neu");
+    await heldRename!();
+    await until(() => openFile() === "neu.md");
+  });
+
+  test("a refused rename after the answer leaves the old note and title", async () => {
+    await startRename();
+    const loaded = await askForStored();
+    await loaded();
+    await settle();
+    await heldRename!(false);
+    await until(() => rootTitle() === "a");
+    await settle();
+    expect(openFile()).toBe("a.md");
+    expect(joins).not.toContain("neu.md");
+  });
+
+  test("an answer that arrives after a refused rename leaves the old note and title", async () => {
+    await startRename();
+    const loaded = await askForStored();
+    await heldRename!(false);
+    await until(() => rootTitle() === "a");
+    await loaded();
+    await settle();
+    expect(openFile()).toBe("a.md");
+    expect(rootTitle()).toBe("a");
+    expect(joins).not.toContain("neu.md");
   });
 });

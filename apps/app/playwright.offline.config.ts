@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { nextDevCommand } from "./playwright-server";
+import { firstFailureTrace, nextDevCommand } from "./playwright-server";
 
 const WEB_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_PORT ?? 3612);
 const SYNC_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_SYNC_PORT ?? 4612);
@@ -26,7 +26,7 @@ export default defineConfig({
   reporter: [["list"], ["html", { open: "never", outputFolder: "playwright-report-offline" }]],
   use: {
     baseURL,
-    trace: "retain-on-first-failure",
+    trace: firstFailureTrace,
     screenshot: "only-on-failure",
     ...devices["Desktop Chrome"],
     viewport: { width: 1280, height: 800 },

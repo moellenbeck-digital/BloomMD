@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { firstFailureTrace } from "../../apps/app/playwright-server";
 import { firstFailure } from "./first-failure";
 
 const root = join(import.meta.dir, "../..");
@@ -17,6 +18,9 @@ test("only source locations and known signals of the first error reach the publi
 });
 
 test("offline and agent-gate diagnose a failed first attempt even if Playwright itself exits zero", () => {
+  expect(firstFailureTrace).toEqual({
+    mode: "retain-on-first-failure", screenshots: false, snapshots: false, sources: false, attachments: false,
+  });
   type Step = { id?: string; run?: string; if?: string };
   const { jobs } = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8")) as {
     jobs: Record<string, { steps: Step[] }>;
@@ -32,6 +36,6 @@ test("offline and agent-gate diagnose a failed first attempt even if Playwright 
     if (job === "e2e-offline-cloud") expect(command).toContain('"offline cloud mode" 32 2');
     expect(steps[index + 1]?.if).toBe("failure() && steps.playwright.outcome == 'failure'");
     expect(steps[index + 1]?.run).toContain("first-failure.ts");
-    expect(readFileSync(join(root, `apps/app/playwright.${config}.config.ts`), "utf8")).toContain('trace: "retain-on-first-failure"');
+    expect(readFileSync(join(root, `apps/app/playwright.${config}.config.ts`), "utf8")).toContain("trace: firstFailureTrace");
   }
 });

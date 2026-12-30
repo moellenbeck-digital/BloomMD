@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { MAIL_OUTBOX_PATH } from "./e2e/fixtures/mail-outbox";
-import { nextServerCommand } from "./playwright-server";
+import { firstFailureTrace, nextServerCommand } from "./playwright-server";
 
 /**
  * `agent gate start` and `agent gate finish` in the cloud (#599 K6, #600 K7), local stage: real database, real auth (no auth bypass), a real agent token.
@@ -51,7 +51,7 @@ export default defineConfig({
   use: {
     baseURL,
     actionTimeout: 30_000,
-    trace: "retain-on-first-failure",
+    trace: firstFailureTrace,
     screenshot: "only-on-failure",
   },
   webServer: {

@@ -7,6 +7,7 @@ import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, isUnfinish
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
+  knowledgeProposalIds,
   crossMapTarget,
   crossMapTargets,
   type CrossMapTarget,
@@ -165,6 +166,20 @@ function commitResult(result: Omit<CommitResult, "status" | "nodes">, markdown: 
     updated,
     ids,
     ...(frontmatter ? { frontmatter } : {}),
+  };
+}
+
+/** A proposal is not in the map yet: name the nodes the map already has by the ids it has now (#1270). */
+function inCurrentIds(result: CommitResult, current: string, proposed: string, inputs: KnowledgeNodeInput[]): CommitResult {
+  if (result.mode !== "proposed" || inputs.length === 0) return result;
+  const known = knowledgeProposalIds(current, proposed, inputs);
+  const now = (id: string) => known.get(id) ?? id;
+  return {
+    ...result,
+    nodes: result.nodes.map((node) => ({ ...node, id: now(node.id), ...(node.parentId ? { parentId: now(node.parentId) } : {}) })),
+    created: result.created.map(now),
+    updated: result.updated.map(now),
+    ids: Object.fromEntries(Object.entries(result.ids).map(([key, id]) => [key, now(id)])),
   };
 }
 
@@ -2009,7 +2024,7 @@ export class KnowledgeService {
       // decides by the token's rights: it writes, or keeps the change as a proposal.
       const applied = await this.store.applyNodes(document.path, nodes, { tool, reason: input.reason, source: input.source });
       if (this.cloud) {
-        if (applied.proposalId) return commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: nodeChange.ids, created: nodeChange.created, updated: nodeChange.updated }, nodeChange.markdown);
+        if (applied.proposalId) return inCurrentIds(commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: nodeChange.ids, created: nodeChange.created, updated: nodeChange.updated }, nodeChange.markdown), document.markdown, nodeChange.markdown, nodes);
         const after = await this.reconcileRelease(document.path, document.markdown);
         return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
       }
@@ -2018,7 +2033,7 @@ export class KnowledgeService {
       const after = (await this.store.read(document.path)).markdown;
       return commitResult({ path: document.path, mode: "written", changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
     }
-    return this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input);
+    return inCurrentIds(await this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input), document.markdown, change.markdown, nodes);
   }
 
   /**
@@ -2042,11 +2057,11 @@ export class KnowledgeService {
       if (this.cloud && this.store.patchNode) {
         // The server merges the change into the live document and decides by the token's rights.
         const applied = await this.store.patchNode(document.path, input.nodeId, input.patch as Record<string, unknown>, { tool, reason: input.reason, source: input.source });
-        if (applied.proposalId) return commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: change.ids, created: change.created, updated: change.updated }, change.markdown);
+        if (applied.proposalId) return inCurrentIds(commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: change.ids, created: change.created, updated: change.updated }, change.markdown), document.markdown, change.markdown, nodes);
         const after = await this.reconcileRelease(document.path, document.markdown);
         return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
       }
-      return this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input);
+      return inCurrentIds(await this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input), document.markdown, change.markdown, nodes);
     });
   }
 

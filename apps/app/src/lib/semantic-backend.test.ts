@@ -28,6 +28,8 @@ function fakeSql(options: { switchedOn?: boolean; documents?: Array<{ id: string
   const asked: string[] = [];
   const client = ((strings: TemplateStringsArray, ...values: unknown[]) => {
     const text = strings.join("?");
+    // The unit of the best chunk is its own fragment of the vector statement: per card it is the document alone (#1312).
+    if (text === "c.document_id") asked.push("per-card");
     if (text.includes("select 1 as on_")) {
       asked.push("switch");
       return Promise.resolve(options.switchedOn === false ? [] : [{ on_: 1 }]);
@@ -51,6 +53,17 @@ describe("createSemanticBackend (@t695)", () => {
     const answer = await backend.search("Frage", { includeStale: false });
     expect(answer).toEqual({ available: true, modelId: "m", hits: [{ path: "G – Karte.md", nodeId: "n1", chunkNo: 1, contentHash: "sha256:abc" }] });
     expect(asked).toEqual(["switch", "chunks"]);
+  });
+
+  test("perCard (#1312) is handed on to the vector statement; without it the search stays per node", async () => {
+    const run = async (options: { includeStale: boolean; perCard?: boolean }) => {
+      const { client, asked } = fakeSql();
+      await createSemanticBackend({ workspaceId: WORKSPACE, identity, embed: async () => ({ modelId: "m", vector }), minSimilarity: 0.5 }, { sql: client }).search("Frage", options);
+      return asked;
+    };
+    expect(await run({ includeStale: false, perCard: true })).toContain("per-card");
+    expect(await run({ includeStale: false })).not.toContain("per-card");
+    expect(await run({ includeStale: false, perCard: false })).not.toContain("per-card");
   });
 
   test("no embedding, no tau, an invalid tau, an empty question or the switch off: no semantic side, and the vector query is not run", async () => {

@@ -1205,7 +1205,8 @@ export class KnowledgeService {
     const withoutOwner: Array<{ path: string; title: string; area: string }> = [];
     const nodes: StaleNode[] = [];
     let nodesWithoutUpdatedAt = 0;
-    const listed = (await this.store.list()).filter((entry) => options.area === undefined || inArea(entry.area, options.area));
+    const listing = await this.listWithFolders({ area: options.area });
+    const listed = listing.maps.filter((entry) => options.area === undefined || inArea(entry.area, options.area));
     const available = listed.filter((entry) => entry.available !== false);
     let mapsNotRead = listed.length - available.length;
     for await (const { map, document } of this.readListed(available)) {
@@ -1252,6 +1253,7 @@ export class KnowledgeService {
             ...(mapsNotRead ? { mapsNotRead } : {}),
           }
         : {}),
+      ...unavailableFolderNote(listing.folders),
     };
   }
 

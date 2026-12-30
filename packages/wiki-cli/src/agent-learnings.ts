@@ -588,6 +588,16 @@ async function read(service: KnowledgeService, parsed: Parsed, deps: LearningDep
   };
 }
 
+/** Folders that did not load (#1291), as JSON field; nothing when the listing is complete. */
+function missingFolders(folders: string[] | undefined) {
+  return folders?.length ? { nicht_geladene_ordner: folders } : {};
+}
+
+/** The same as closing lines of a plain-text message, so that a routine never takes a gap for "nothing to report". */
+export function missingFolderLines(folders: string[] | undefined): string[] {
+  return folders?.length ? ["", `Nicht geladen (vermutlich nur in iCloud), Karten daraus fehlen (${folders.length}):`, ...folders.map((folder) => `• ${folder}`)] : [];
+}
+
 async function stale(service: KnowledgeService, parsed: Parsed, deps: LearningDeps) {
   const days = Number(one(parsed, "--days") ?? 0);
   if (!Number.isInteger(days) || days < 0 || days > 3650) throw usageError("--days erwartet eine ganze Zahl von 0 bis 3650.");
@@ -596,7 +606,7 @@ async function stale(service: KnowledgeService, parsed: Parsed, deps: LearningDe
   // --ohne-owner lists the knowledge maps without owner instead of the expired ones.
   if (withoutOwner) {
     const list = (result.withoutOwner ?? []).map((entry) => ({ pfad: entry.path, titel: entry.title, bereich: entry.area }));
-    return { ohne_owner: list, anzahl: list.length };
+    return { ohne_owner: list, anzahl: list.length, ...missingFolders(result.unavailableFolders) };
   }
   const list = result.stale.map((entry) => ({
     pfad: entry.path,
@@ -609,7 +619,7 @@ async function stale(service: KnowledgeService, parsed: Parsed, deps: LearningDe
     abgelaufen: entry.daysOverdue >= 0,
     scope: entry.scope ?? null,
   }));
-  return { stale: list, anzahl: list.length, tage: days };
+  return { stale: list, anzahl: list.length, tage: days, ...missingFolders(result.unavailableFolders) };
 }
 
 /** Splits `--inhalt` into the sections "## Symptom", "## Ursache", "## Regel"; text without these headings is the Regel. */
@@ -834,7 +844,8 @@ async function reviewData(service: KnowledgeService, parsed: Parsed, deps: Learn
   const isRetired = (status: string | undefined) => status !== undefined && RETIRED.has(status);
 
   const open = learnings.filter((entry) => entry.status === "neu").sort((a, b) => (b.age ?? -1) - (a.age ?? -1) || a.path.localeCompare(b.path));
-  const stale = (await service.stale({ area: LEARNINGS_AREA, days, now })).stale.filter((entry) => !isRetired(entry.status?.toLowerCase()));
+  const { stale: expiredMaps, unavailableFolders = [] } = await service.stale({ area: LEARNINGS_AREA, days, now });
+  const stale = expiredMaps.filter((entry) => !isRetired(entry.status?.toLowerCase()));
   const active = learnings.filter((entry) => !isRetired(entry.status));
   const duplicates = [];
   for (let i = 0; i < active.length; i += 1) {
@@ -847,7 +858,7 @@ async function reviewData(service: KnowledgeService, parsed: Parsed, deps: Learn
   // Created on or after (today - 7 days); a learning without a created date is not counted.
   const recent = open.filter((entry) => entry.created !== undefined && entry.age !== undefined && entry.age <= QUALITY_WINDOW_DAYS).length;
   const quality = recent > QUALITY_NEW_LIMIT ? `Qualitätsmeldung: ${recent} neue Learnings ohne Bestätigung` : null;
-  return { day, days, open, stale, duplicates, recent, quality, empty: open.length === 0 && stale.length === 0 && duplicates.length === 0 && quality === null };
+  return { day, days, open, stale, duplicates, recent, quality, unavailableFolders, empty: open.length === 0 && stale.length === 0 && duplicates.length === 0 && quality === null && unavailableFolders.length === 0 };
 }
 
 /** The weekly message as short text: one line per learning, no content; exactly `NO_REPLY` when there is nothing. */
@@ -864,6 +875,7 @@ function reviewText(data: Awaited<ReturnType<typeof reviewData>>): string {
     ...(expired.length ? ["", `Abgelaufen (${expired.length}):`, ...expired.map(staleLine)] : []),
     ...(expiring.length ? ["", `Läuft in den nächsten ${days} ${days === 1 ? "Tag" : "Tagen"} ab (${expiring.length}):`, ...expiring.map(staleLine)] : []),
     ...(duplicates.length ? ["", `Duplikat-Kandidaten (${duplicates.length}), Ähnlichkeit ab ${DUPLICATE_THRESHOLD}:`, ...duplicates.map((pair) => `• ${pair.a.title} ↔ ${pair.b.title} (${pair.score}): ${pair.a.path} | ${pair.b.path}`)] : []),
+    ...missingFolderLines(data.unavailableFolders),
   ].join("\n");
 }
 
@@ -877,6 +889,7 @@ function reviewJson(data: Awaited<ReturnType<typeof reviewData>>) {
     duplikate: data.duplicates.map((pair) => ({ a: { pfad: pair.a.path, titel: pair.a.title }, b: { pfad: pair.b.path, titel: pair.b.title }, aehnlichkeit: pair.score })),
     qualitaet: { neu_letzte_7_tage: data.recent, grenze: QUALITY_NEW_LIMIT, meldung: data.quality },
     tage: data.days,
+    ...missingFolders(data.unavailableFolders),
   };
 }
 

@@ -3,6 +3,8 @@ import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { dueSummary, staleSummary } from "./agent-cli";
+import { runLearningCommand } from "./agent-learnings";
 import { KnowledgeService } from "./knowledge-service";
 import { VAULT_FILE_ACCESS, VaultKnowledgeStore } from "./knowledge-store";
 import { GuardedVaultStore, NarrowedVaultStore, type VaultIdentity } from "./vault-agents";
@@ -63,4 +65,42 @@ test("an agent without access to an area does not learn the name of its folder",
     expect(answer).toMatchObject({ unavailableFolders: ["Arbeit/Fern"] });
     expect(JSON.stringify(answer)).not.toContain("Privat");
   }
+});
+
+test("agent due and agent stale never answer NO_REPLY while a folder is missing", async () => {
+  const service = new KnowledgeService(store(), "Test");
+
+  for (const message of [await dueSummary(service, 0), await staleSummary(service, 0)]) {
+    expect(message).not.toBe("NO_REPLY");
+    expect(message).toContain("Karten daraus fehlen (2):\n• Arbeit/Fern\n• Privat/Fern");
+  }
+  expect(await service.stale()).toMatchObject({ stale: [], unavailableFolders: all });
+});
+
+test("agent due keeps the notice next to the tasks it did find", async () => {
+  await writeFile(join(root, "Arbeit", "Aufgabe.md"), '# Plan <!-- bloommd:id=root -->\n\n## Angebot senden <!-- bloommd:id=t1 --> <!-- bloommd:meta={"kind":"task","status":"open","due":"2020-01-01"} -->\n');
+  try {
+    const message = await dueSummary(new KnowledgeService(store(), "Test"), 0);
+    expect(message).toContain("Angebot senden");
+    expect(message).toContain("• Arbeit/Fern");
+  } finally {
+    await rm(join(root, "Arbeit", "Aufgabe.md"));
+  }
+});
+
+test("the learnings routines report a missing learnings folder", async () => {
+  await mkdir(join(root, "Learnings", "Fern"), { recursive: true });
+  const printed: string[] = [];
+  const log = spyOn(console, "log").mockImplementation((line: string) => void printed.push(line));
+  try {
+    const deps = { open: async () => new KnowledgeService(store(), "Test") };
+    for (const [command, ...args] of [["review"], ["review", "--json"], ["stale", "--json"]]) await runLearningCommand(command!, ["--vault", root, ...args], deps);
+  } finally {
+    log.mockRestore();
+    await rm(join(root, "Learnings"), { recursive: true });
+  }
+
+  expect(printed[0]).toContain("• Learnings/Fern");
+  expect(JSON.parse(printed[1]!)).toMatchObject({ befund: true, nicht_geladene_ordner: ["Learnings/Fern"] });
+  expect(JSON.parse(printed[2]!)).toMatchObject({ stale: [], nicht_geladene_ordner: ["Learnings/Fern"] });
 });

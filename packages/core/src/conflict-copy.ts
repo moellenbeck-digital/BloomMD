@@ -1,16 +1,18 @@
 /**
- * Conflict copies: the note a mobile app writes next to the original when the file changed on
- * another device while it was being edited ("Physik (iPad-Konflikt).md", then
- * "Physik (iPad-Konflikt 2).md", …). The naming scheme lives here, once. The apps create the names
+ * Conflict copies: the note a mobile app or the sync server writes next to the original when the file
+ * changed on another side while it was being edited ("Physik (iPad-Konflikt).md", then
+ * "Physik (iPad-Konflikt 2).md", …). The naming scheme lives here, once. Writers create the names
  * with `conflictCopyPath` and every list recognises them with `parseConflictCopy`.
  *
  * Browser-safe: no Node imports.
  */
 
-/** What each mobile platform calls its conflict copies. */
+/** What each writer of conflict copies calls them. */
 export const CONFLICT_COPY_LABELS = {
   ios: "iPad-Konflikt",
   android: "Android-Konflikt",
+  /** Written by the sync server in folder mode: the file changed while it held the note open (#1217). */
+  sync: "Sync-Konflikt",
 } as const;
 
 export type ConflictCopyLabel = (typeof CONFLICT_COPY_LABELS)[keyof typeof CONFLICT_COPY_LABELS];
@@ -22,7 +24,7 @@ export function conflictCopyPath(path: string, label: string, attempt: number): 
 }
 
 export interface ConflictCopyInfo {
-  /** The platform label from the file name, e.g. "iPad-Konflikt". */
+  /** The writer's label from the file name, e.g. "iPad-Konflikt". */
   label: ConflictCopyLabel;
   /** 1 for the first copy, 2 for "(iPad-Konflikt 2)", … */
   attempt: number;

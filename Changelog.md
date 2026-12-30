@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Neu (Web-App, Desktop und Mobil-App): Aufgaben setzen und Knoten umsortieren per Tastatur und Palette. T macht aus einem Thema eine Aufgabe, X hakt ab, Alt+Shift+Pfeile verschieben, ein- und ausrücken. Die Palette kennt Befehle für die ausgewählten Knoten (auch am Handy); ein Status gilt für alle ausgewählten Aufgaben und ist ein Rückgängig-Schritt (Refs 1267). / New (web app, desktop and mobile app): set tasks and reorder nodes by keyboard and command palette. T turns a topic into a task, X checks it off, Alt+Shift+arrows move, indent and outdent. The palette has commands for the selected nodes (on the phone too); a status applies to all selected tasks and is one undo step (refs 1267).
 
 ## [Web-App 0.8.0-develop.87, Marketing 0.8.0-develop.87, Sync 0.8.0-develop.87] - 30.12.2026
 - Keine Änderungen für Anwender (Ticket 1479: CI-Abhängigkeit tar auf 8.1.9 angehoben, bun audit grün; Ticket 1300: nur Tests). / No user-facing changes (ticket 1479: CI dependency tar raised to 8.1.9, bun audit green; ticket 1300: tests only).

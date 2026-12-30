@@ -24,6 +24,16 @@ describe("agent access tokens", () => {
     expect(accessTokenAllows(request("POST", "/api/sync-ticket"), read)).toBe(false);
   });
 
+  test("the remote MCP endpoint (#1301) takes a POST of an agent token, also a read-only one; nothing else of it", () => {
+    for (const scope of ["read", "write"] as const) {
+      const agent = { scope, workspaceIds: null, agentName: "OpenClaw" };
+      expect(accessTokenAllows(request("POST", "/mcp"), agent)).toBe(true);
+      // The tools go on as REST calls with the same token: a read-only token still writes nowhere there.
+      expect(accessTokenAllows(request("PUT", "/api/mindmaps/a.md"), agent)).toBe(scope === "write");
+      expect(accessTokenAllows(request("POST", "/mcp/other"), agent)).toBe(false);
+    }
+  });
+
   test("a read-only token may use the bundled read (a read that travels as POST) and nothing else with POST (#1364)", () => {
     for (const agentName of [null, "OpenClaw"]) {
       const read = { scope: "read" as const, workspaceIds: null, agentName };

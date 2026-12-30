@@ -1,0 +1,266 @@
+/**
+ * Ticket #1301 — Remote-MCP: die Wissens-Werkzeuge als MCP-Server der Cloud (`POST <app>/mcp`, Streamable HTTP, zustandslos,
+ * Agent-Token). Alle Fälle tragen @t1301.
+ *
+ * Läuft nicht gegen das Dateimodus-System (kein Workspace, kein Agent-Token), sondern mit eigener App und Postgres in der Suite
+ * `bun run test:e2e:agent-gate` (`playwright.agent-gate-t599.config.ts`, braucht eine migrierte Wegwerf-Datenbank und den Sync-Server).
+ * Die Config setzt die Grenzwerte niedrig: `BLOOMMD_MCP_RATE_LIMIT=12` (Anfragen je Minute und Token) und
+ * `BLOOMMD_MCP_MAX_RESPONSE_BYTES=8000`; `BLOOMMD_MCP_SELF_URL` zeigt auf die App selbst.
+ *
+ * Ein Konto, ein Team-Workspace (und ein zweiter), vier Agent-Tokens mit Rechten je Bereich. Die Kriterien des Tickets stehen als
+ * Schritte (`K1` … `K8`) in einem Fall, damit nur ein Konto angelegt und gelöscht wird (Limit: 5 Löschungen je Stunde und IP).
+ * Der Agent ruft nur `POST /mcp` auf, kein Browser, keine Sitzung. Die Oberfläche prüft der tester.
+ */
+import { expect, test, type APIRequestContext, type APIResponse, type Page } from "@playwright/test";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { latestLink } from "./fixtures/mail-outbox";
+import { WIKI_CLI } from "./learnings-w0-paths";
+
+const PASSWORD = "Testpass12345";
+const API_ORIGIN = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${process.env.PLAYWRIGHT_AGENT_GATE_PORT ?? "3599"}`;
+const RATE_LIMIT = Number(process.env.BLOOMMD_MCP_RATE_LIMIT ?? 12);
+const DOC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../docs/REMOTE-MCP.md");
+
+// Anmeldung und Registrierung zählen je Client-Adresse (Login: 10 je 15 Minuten). Die Suite teilt sich eine Adresse; weitere
+// Konten dieser Suite stoßen sonst an die Grenze und lassen fremde Fälle scheitern. Der Testserver (`next dev`) wertet
+// `X-Forwarded-For` aus, dieser Fall bekommt damit eine eigene Adresse.
+const OWN_SOURCE = { "X-Forwarded-For": `198.51.100.${1 + Math.floor(Math.random() * 250)}` };
+
+const json = () => ({ headers: { Origin: API_ORIGIN, "Content-Type": "application/json" } });
+
+async function login(page: Page, email: string) {
+  const response = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN, ...OWN_SOURCE }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+  expect(response.status(), "Login-Antwort").toBe(303);
+  expect(decodeURIComponent(response.headers().location ?? ""), "Login-Weiterleitung").not.toContain("error");
+}
+
+type Rpc = { jsonrpc: "2.0"; id?: number; method: string; params?: Record<string, unknown> };
+const rpc = (method: string, params?: Record<string, unknown>, id = 1): Rpc => ({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) });
+const call = (name: string, args: Record<string, unknown>, id = 1): Rpc => rpc("tools/call", { name, arguments: args }, id);
+
+/** Ein Aufruf von `POST /mcp` ohne Sitzung des Browsers; `workspaceId` null = ohne Header. */
+function mcp(request: APIRequestContext, token: string | null, workspaceId: string | null, body: Rpc | Rpc[] | string): Promise<APIResponse> {
+  return request.post("/mcp", {
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(workspaceId ? { "X-BloomMD-Workspace-ID": workspaceId } : {}),
+    },
+    data: typeof body === "string" ? body : JSON.stringify(body),
+  });
+}
+
+interface ToolAnswer {
+  isError: boolean;
+  text: string;
+  value: Record<string, unknown> | undefined;
+}
+
+async function tool(request: APIRequestContext, token: string, workspaceId: string, name: string, args: Record<string, unknown> = {}): Promise<ToolAnswer> {
+  const response = await mcp(request, token, workspaceId, call(name, args));
+  expect(response.status(), await response.text()).toBe(200);
+  expect(response.headers()["content-type"] ?? "").toContain("application/json");
+  const body = (await response.json()) as { result?: { isError?: boolean; content: Array<{ text: string }>; structuredContent?: Record<string, unknown> } };
+  return { isError: body.result?.isError ?? false, text: body.result?.content[0]?.text ?? "", value: body.result?.structuredContent };
+}
+
+/** Werkzeugnamen des CLI-MCP im Cloud-Modus (`agent mcp --cloud`), mit demselben Token und Workspace. */
+function cliToolNames(token: string, workspaceId: string): string[] {
+  const env: NodeJS.ProcessEnv = { ...process.env, BLOOMMD_TOKEN: token };
+  delete env.BLOOMMD_AGENT_KEY;
+  const lines = [
+    rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t1301", version: "1" } }, 1),
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    rpc("tools/list", undefined, 2),
+  ].map((line) => JSON.stringify(line)).join("\n");
+  const run = spawnSync("bun", [WIKI_CLI, "agent", "mcp", "--cloud", API_ORIGIN, "--workspace", workspaceId, "--name", "T1301-CLI"], { encoding: "utf8", input: `${lines}\n`, timeout: 60_000, env });
+  const answer = run.stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line) as { id?: number; result?: { tools?: Array<{ name: string }> } }).find((message) => message.id === 2);
+  expect(answer, run.stdout + run.stderr).toBeDefined();
+  return answer!.result!.tools!.map((entry) => entry.name);
+}
+
+const map = (title: string, ...children: string[]) => `# ${title}\n\n${children.map((child) => `## ${child}\n`).join("\n")}`;
+
+test.describe("Remote-MCP (Cloud)", () => {
+  test("@t1301 K1–K8 Remote-MCP: Werkzeuge wie der CLI-MCP, Rechte wie bei REST, 401/403/429, Größenlimit, Doku", async ({ page, request }) => {
+    const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const email = `e2e-t1301-${run}@bloommd.local`;
+    const teamName = `Team T1301 ${run}`;
+    const note = "Team – Notiz.md";
+    const big = "Team – Gross.md";
+    const addition = `Ergänzung ${run}`;
+
+    const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN, ...OWN_SOURCE }, form: { name: "T1301 Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
+    expect(signup.status()).toBe(303);
+    expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
+    await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
+    await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
+    await login(page, email);
+    // Besitzer: Sitzung des Browsers. Agent: nur `request` ohne Cookies, nur das Token.
+    const owner = page.request;
+    const tokenIds: string[] = [];
+    try {
+      const workspace = async (name: string) => {
+        const created = await owner.post("/api/workspaces", { ...json(), data: { name } });
+        expect(created.status(), await created.text()).toBe(201);
+        return ((await created.json()) as { workspace: { id: string } }).workspace.id;
+      };
+      const workspaceId = await workspace(teamName);
+      const otherWorkspaceId = await workspace(`${teamName} zwei`);
+
+      const issue = async (label: string, rights: { access: "kein" | "read" | "propose" | "write"; areas: Record<string, string> }) => {
+        const issued = await owner.post("/api/account/access-tokens", { ...json(), data: { name: `T1301 ${label} ${run}`, agentName: `${label}-${run}`, scope: "write", workspaceIds: [workspaceId], expiresInDays: 1 } });
+        expect(issued.status(), await issued.text()).toBe(201);
+        const body = (await issued.json()) as { id: string; token: string };
+        tokenIds.push(body.id);
+        const saved = await owner.put(`/api/workspaces/${workspaceId}/agent-rights`, { ...json(), data: { tokenId: body.id, ...rights } });
+        expect(saved.status(), await saved.text()).toBe(200);
+        return { token: body.token, id: body.id, agent: `${label}-${run}` };
+      };
+      const proposer = await issue("propose", { access: "kein", areas: { Team: "propose" } });
+      const reader = await issue("read", { access: "kein", areas: { Team: "read" } });
+      const nobody = await issue("kein", { access: "kein", areas: {} });
+      const limited = await issue("limit", { access: "kein", areas: { Team: "propose" } });
+
+      // Daten des Besitzers: eine kleine Karte und eine, deren Antwort über dem Größenlimit liegt.
+      const seed = async (filename: string, markdown: string) => {
+        const created = await owner.post("/api/mindmaps", { headers: { Origin: API_ORIGIN, "Content-Type": "application/json", "X-BloomMD-Workspace-ID": workspaceId }, data: { filename, markdown } });
+        expect(created.ok(), await created.text()).toBe(true);
+      };
+      await seed(note, map("Notiz", "Zahlenwort", "Zweiter Punkt"));
+      await seed(big, map("Gross", ...Array.from({ length: 60 }, (_, index) => `Fuellwort ${index} ${"lang ".repeat(30)}`.trim())));
+      const ownerMap = async (filename: string) => {
+        const response = await owner.get(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: { Origin: API_ORIGIN, "X-BloomMD-Workspace-ID": workspaceId } });
+        expect(response.status(), await response.text()).toBe(200);
+        return response.text();
+      };
+      const proposals = async () => {
+        const response = await owner.get(`/api/workspaces/${workspaceId}/agent-token-proposals?status=pending`, { headers: { Origin: API_ORIGIN } });
+        expect(response.status(), await response.text()).toBe(200);
+        return ((await response.json()) as { proposals: Array<{ id: string; tokenId: string; filename: string }> }).proposals;
+      };
+
+      await test.step("K1 initialize und tools/list liefern dieselben Werkzeugnamen wie der CLI-MCP im Cloud-Modus", async () => {
+        const init = await mcp(request, proposer.token, workspaceId, rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t1301", version: "1" } }));
+        expect(init.status(), await init.text()).toBe(200);
+        expect(init.headers()["content-type"] ?? "").toContain("application/json");
+        expect(((await init.json()) as { result: { capabilities: { tools: unknown } } }).result.capabilities.tools).toBeDefined();
+        const list = await mcp(request, proposer.token, workspaceId, rpc("tools/list", undefined, 2));
+        expect(list.status()).toBe(200);
+        const names = ((await list.json()) as { result: { tools: Array<{ name: string }> } }).result.tools.map((entry) => entry.name);
+        expect(names).toContain("bloommd_search");
+        expect(names).toEqual(cliToolNames(proposer.token, workspaceId));
+        // Ohne Sitzungen und ohne Stream: GET und DELETE gibt es nicht.
+        for (const method of ["get", "delete"] as const) {
+          const refused = await request[method]("/mcp", { headers: { Authorization: `Bearer ${proposer.token}` } });
+          expect(refused.status(), method).toBe(405);
+        }
+      });
+
+      await test.step("K2 propose: Suchen und Lesen gehen, bloommd_update_map legt einen Vorschlag an, den der Owner sieht", async () => {
+        const found = await tool(request, proposer.token, workspaceId, "bloommd_search", { query: "Zahlenwort" });
+        expect(found.isError, found.text).toBe(false);
+        expect(found.text).toContain(note);
+        const read = await tool(request, proposer.token, workspaceId, "bloommd_get_map", { path: note });
+        expect(read.isError, read.text).toBe(false);
+        expect(read.text).toContain("Zahlenwort");
+
+        const before = await proposals();
+        const written = await tool(request, proposer.token, workspaceId, "bloommd_update_map", { path: note, nodes: [{ title: addition }], reason: "T1301" });
+        expect(written.isError, written.text).toBe(false);
+        expect(written.value).toMatchObject({ status: "proposed" });
+        const proposalId = String(written.value?.proposalId ?? "");
+        expect(proposalId).not.toBe("");
+        const after = await proposals();
+        expect(after.length).toBe(before.length + 1);
+        expect(after.find((entry) => entry.id === proposalId)).toMatchObject({ tokenId: proposer.id, filename: note });
+        // Nichts ist angewendet, bis der Owner freigibt.
+        expect(await ownerMap(note)).not.toContain(addition);
+      });
+
+      await test.step("K3 read: Der Schreibversuch wird abgelehnt und schreibt nichts; kein überall ist 403", async () => {
+        const before = await proposals();
+        const refused = await tool(request, reader.token, workspaceId, "bloommd_update_map", { path: note, nodes: [{ title: `${addition} read` }] });
+        expect(refused.isError, refused.text).toBe(true);
+        expect(await proposals()).toHaveLength(before.length);
+        expect(await ownerMap(note)).not.toContain(`${addition} read`);
+        // Lesen geht mit read weiterhin.
+        expect((await tool(request, reader.token, workspaceId, "bloommd_get_map", { path: note })).text).toContain("Zahlenwort");
+
+        const none = await mcp(request, nobody.token, workspaceId, rpc("tools/list"));
+        expect(none.status(), await none.text()).toBe(403);
+      });
+
+      await test.step("K4 fremder Workspace im Header ist 403", async () => {
+        const foreign = await mcp(request, proposer.token, otherWorkspaceId, rpc("tools/list"));
+        expect(foreign.status(), await foreign.text()).toBe(403);
+        // Ohne Header gilt der Workspace des Tokens.
+        expect((await mcp(request, proposer.token, null, rpc("tools/list"))).status()).toBe(200);
+      });
+
+      await test.step("K5 ohne Token und mit ungültigem Token ist 401 mit WWW-Authenticate: Bearer", async () => {
+        for (const token of [null, "bloom_pat_ungueltig0123456789"]) {
+          const refused = await mcp(request, token, workspaceId, rpc("tools/list"));
+          expect(refused.status(), String(token)).toBe(401);
+          expect(refused.headers()["www-authenticate"] ?? "").toMatch(/^Bearer/);
+        }
+      });
+
+      await test.step("K6 über der Aufrufbegrenzung kommt 429 mit Retry-After", async () => {
+        // Das Zeitfenster ist eine feste Minute: mit 2 × Limit + 1 Anfragen liegt in einem Fenster sicher eine über dem Limit.
+        const statuses: number[] = [];
+        let retryAfter: string | undefined;
+        for (let index = 0; index < RATE_LIMIT * 2 + 1; index += 1) {
+          const response = await mcp(request, limited.token, workspaceId, rpc("ping", undefined, index + 1));
+          statuses.push(response.status());
+          if (response.status() === 429) {
+            retryAfter = response.headers()["retry-after"];
+            break;
+          }
+        }
+        expect(statuses, `Statuscodes ${statuses.join(",")}`).toContain(429);
+        expect(statuses.filter((status) => status !== 429 && status !== 200)).toEqual([]);
+        expect(Number(retryAfter)).toBeGreaterThanOrEqual(1);
+        // Die Grenze gilt je Token: ein anderes Token ist nicht betroffen.
+        expect((await mcp(request, reader.token, workspaceId, rpc("ping"))).status()).toBe(200);
+      });
+
+      await test.step("K7 eine zu große Antwort wird ein Werkzeugfehler mit Hinweis statt der Daten", async () => {
+        const large = await tool(request, proposer.token, workspaceId, "bloommd_get_map", { path: big });
+        expect(large.isError, large.text.slice(0, 300)).toBe(true);
+        expect(large.text).toContain("bloommd_get_node");
+        expect(large.text).not.toContain("Fuellwort 5");
+        expect(large.value).toBeUndefined();
+        // Enger lesen geht (Schritt unter dem Limit).
+        const narrow = await tool(request, proposer.token, workspaceId, "bloommd_get_map", { path: note });
+        expect(narrow.isError, narrow.text).toBe(false);
+      });
+
+      await test.step("K8 die Doku hat die Einrichtung für Claude, Cursor und eigene Agenten in je höchstens 5 Zeilen", () => {
+        const lines = readFileSync(DOC, "utf8").split("\n");
+        const section = (title: string) => {
+          const start = lines.findIndex((line) => line.trim() === `### ${title}`);
+          expect(start, `Abschnitt „${title}“`).toBeGreaterThanOrEqual(0);
+          const rest = lines.slice(start + 1);
+          const end = rest.findIndex((line) => /^#{1,3} /.test(line));
+          return (end < 0 ? rest : rest.slice(0, end)).filter((line) => line.trim() !== "");
+        };
+        for (const title of ["Claude (Claude Code)", "Cursor", "Eigene Agenten"]) {
+          const body = section(title);
+          expect(body.length, `${title}: ${body.length} Zeilen`).toBeLessThanOrEqual(5);
+          expect(body.join("\n"), title).toContain("/mcp");
+          expect(body.join("\n"), title).toContain("Bearer");
+          expect(body.join("\n"), title).toContain("X-BloomMD-Workspace-ID");
+        }
+        expect(readFileSync(path.resolve(path.dirname(DOC), "OPENCLAW-WORKSPACE-AGENT.md"), "utf8")).toContain("REMOTE-MCP.md");
+      });
+    } finally {
+      for (const tokenId of tokenIds) await owner.delete("/api/account/access-tokens", { ...json(), data: { tokenId }, timeout: 20_000 }).catch(() => undefined);
+      const removed = await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN, ...OWN_SOURCE }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+      expect.soft(decodeURIComponent(removed?.headers().location ?? ""), `Aufräumen: Konto gelöscht (Status ${removed?.status() ?? "keine Antwort"}; Limit: 5 Löschungen je Stunde und IP)`).toContain("account=deleted");
+    }
+  });
+});

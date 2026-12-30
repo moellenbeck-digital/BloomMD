@@ -49,7 +49,7 @@ async function serverFiles(request: APIRequestContext, marker: string): Promise<
   const found = new Map<string, string>();
   for (const { filename } of files) {
     if (!filename.includes(marker)) continue;
-    const response = await request.get(`/api/mindmaps/${filename.split("/").map(encodeURIComponent).join("/")}?format=markdown`, { headers: HEADERS });
+    const response = await request.get(`/api/mindmaps/${encodeURIComponent(filename)}?format=markdown`, { headers: HEADERS });
     expect(response.ok(), `read ${filename}: ${response.status()}`).toBe(true);
     found.set(filename, await response.text());
   }
@@ -210,7 +210,7 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
       expect(comparable(await fileNamed(request, a))).toBe(comparable(before));
     });
 
-    test(`@t882 ${action.id}: offene Änderung bleibt in A, Name schon vergeben`, async ({ page, request }) => {
+    test(`@t882 @t1491 ${action.id}: offene Änderung bleibt in A, Name schon vergeben`, async ({ page, request }) => {
       const stem = `t882n-${action.id}-b-${runId}`;
       const a = `${stem}.md`;
       await prepare(page, request, `${action.id}-b`);

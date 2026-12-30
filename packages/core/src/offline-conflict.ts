@@ -319,7 +319,8 @@ function yRepairTree(
   keep: readonly string[],
   origin?: unknown,
 ): void {
-  const document = yDocToDocument(yDoc);
+  // Raw lists: the positions removed below are positions in the Y.Arrays.
+  const document = yDocToDocument(yDoc, { rawChildren: true });
   const { nodes, rootId } = document;
   if (!nodes.has(rootId)) return;
 

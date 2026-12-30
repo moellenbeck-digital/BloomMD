@@ -97,6 +97,8 @@ import {
 } from "@bloommd/core/browser";
 import {
   openBrowserWorkspace,
+  FolderFileChangedError,
+  resolveFolderConflict,
   supportsBrowserWorkspaces,
   type BrowserWorkspace,
   type BrowserWorkspaceEntry,
@@ -586,6 +588,8 @@ function HomeContent({
     /** The note the dialog was opened for, and its workspace. */
     workspaceId: string | null;
     documentId: string | undefined;
+    /** A note of a folder opened in the browser: the file itself, not the server. */
+    folder?: true;
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<{
     filename: string;
@@ -956,7 +960,14 @@ function HomeContent({
         workspace &&
         isLocalDoc(doc, browserWorkspaceFiles)
       ) {
-        await workspace.write(doc.filePath, serializeToMarkdown(doc));
+        const mine = serializeToMarkdown(doc);
+        try {
+          await workspace.write(doc.filePath, mine);
+        } catch (error) {
+          if (!(error instanceof FolderFileChangedError)) throw error;
+          setConflict({ filename: doc.filePath, mine, theirs: error.theirs, theirVersion: null, workspaceId: null, documentId: doc.storage?.documentId, folder: true });
+          return "blocked";
+        }
         return saved();
       }
       // Yjs room persistence is authoritative while connected. When disconnected, the API sends a
@@ -1157,9 +1168,10 @@ function HomeContent({
       if (!(await settleCurrentDocument())) return false;
       if (!preserveForwardNavigation) clearLocalForwardNavigation();
       let doc: MindMapDocument;
+      let markdown: string;
       for (;;) {
         const revision = useMindMapStore.getState().editRevision;
-        const markdown = await workspace.read(path);
+        markdown = await workspace.read(path);
         try {
           doc = parseFile(path, markdown);
         } catch (parseError) {
@@ -1174,6 +1186,7 @@ function HomeContent({
         if (useMindMapStore.getState().editRevision === revision) break;
         if (!(await settleCurrentDocument())) return false;
       }
+      workspace.adopt(path, markdown);
       currentFileRef.current = path;
       rememberTabOrigin({ source: "local", workspaceId: null, filename: path }, origin);
       setDocument(doc);
@@ -3809,6 +3822,21 @@ function HomeContent({
               if (!stillChosen()) return;
               if (await useMindMapStore.getState().adoptStored(stored)) await connectDocumentSync(stored);
             };
+            if (pending.folder) {
+              const workspace = browserWorkspaceRef.current;
+              if (!workspace) return setConflict(pending);
+              try {
+                await resolveFolderConflict(workspace, { ...pending, path: pending.filename }, resolution, withNewDocumentId);
+              } catch (error) {
+                return setConflict(error instanceof FolderFileChangedError ? { ...pending, theirs: error.theirs } : pending);
+              }
+              if (resolution === "save-copy") setBrowserWorkspaceFiles(await workspace.refresh());
+              if (!stillChosen()) return;
+              // The chosen version is stored; what is on screen must not be saved over it while it is read again.
+              useMindMapStore.getState().markSaved(useMindMapStore.getState().editRevision);
+              await reload();
+              return;
+            }
             if (resolution === "reload") {
               await showStored();
               return;

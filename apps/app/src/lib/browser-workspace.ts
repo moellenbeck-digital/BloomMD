@@ -219,24 +219,61 @@ export class BrowserWorkspace {
     return [...found].sort((a, b) => a.localeCompare(b));
   }
 
+  /** The text of each note as the screen last took it over or this workspace wrote it, without a byte order mark. */
+  private readonly known = new Map<string, string>();
+
+  /** Says which state of a note is now on screen; `write` refuses to replace any other one (#1285). */
+  adopt(path: string, markdown: string): void {
+    this.known.set(path, markdown.replace(/^\uFEFF/, ""));
+  }
+
   async write(path: string, markdown: string): Promise<void> {
     const handle = this.files.get(path);
     if (!handle) throw new Error(`Markdown file is not part of this workspace: ${path}`);
     if (!(await ensurePermission(handle, "readwrite"))) throw new Error("Write access to this Markdown file was denied.");
     // `File.text()` drops a byte order mark; decoding the bytes keeps it, so it is written back.
     const previous = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await (await handle.getFile()).arrayBuffer());
+    const stored = previous.replace(/^\uFEFF/, "");
+    const known = this.known.get(path);
+    if (known !== undefined && known !== stored) throw new FolderFileChangedError(stored);
     if (!hasReadableFrontmatter(previous.replace(/^\uFEFF/, ""))) {
       throw new Error(`Not saved: the YAML header of ${path} is invalid. The file stays unchanged.`);
     }
     const writable = await handle.createWritable();
     try {
       // Only what changed is written anew; the rest keeps the bytes of the file (#1263).
-      await writable.write(keepSource(path, previous, markdown));
+      const next = keepSource(path, previous, markdown);
+      await writable.write(next);
       await writable.close();
+      this.adopt(path, next);
     } catch (error) {
       await writable.abort();
       throw error;
     }
+  }
+}
+
+/** The file was changed by another program since it was opened; `theirs` is what it holds now. */
+export class FolderFileChangedError extends Error {
+  constructor(readonly theirs: string) {
+    super("The file was changed since it was opened.");
+    this.name = "FolderFileChangedError";
+  }
+}
+
+/** Carries out the choice of the conflict dialog for a folder note; "reload" only needs the file read again. */
+export async function resolveFolderConflict(
+  workspace: BrowserWorkspace,
+  conflict: { path: string; mine: string; theirs: string },
+  resolution: "reload" | "keep-mine" | "save-copy",
+  copy: (markdown: string) => string = (markdown) => markdown,
+): Promise<void> {
+  if (resolution === "keep-mine") {
+    // Replaces only the version the dialog showed; a later change is asked about again.
+    workspace.adopt(conflict.path, conflict.theirs);
+    await workspace.write(conflict.path, conflict.mine);
+  } else if (resolution === "save-copy") {
+    await workspace.createFile(`${conflict.path.replace(/\.md$/i, "")}-kopie-${Date.now()}.md`, copy(conflict.mine));
   }
 }
 

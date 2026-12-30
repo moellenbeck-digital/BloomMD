@@ -899,8 +899,8 @@ test("@t1482 the chosen version survives the save before restoring from a full h
  */
 async function followLink(file: string) {
   if (requestHostMapLink({ raw: "", targetFile: file, label: file }, file)) return;
-  const next = await createDesktopPlatformAdapter().files.read(file);
-  flushSync(() => ui.useMindMapStore.getState().setDocument(next));
+  const next = await (await import("./rpc")).openMindmap(file) as unknown as ReturnType<typeof wire>;
+  flushSync(() => ui.useMindMapStore.getState().setDocument({ ...next, nodes: new Map(Object.entries(next.nodes)), rawMarkdown: "" }));
 }
 
 test("@t1482 a link into another map saves the open note first", async () => {

@@ -897,37 +897,20 @@ jobs:
       # the shared offline workspace in its global setup. Not part of this step: test:e2e:offline-t346 (own app start on
       # ports 3613, 4613, 300 s per test instead of 180 s; the run with video is test:e2e:offline-t346:video). It has its
       # own strict step right below; its CI run time was measured at about 3.7 minutes (#862).
-      # The step is strict: the run must report exactly 41 passed and no flaky, skipped, failed, interrupted or did-not-run
-      # case. A skipped case proves nothing (@t493 skips itself unless the project is chromium-offline). Playwright counts a
-      # case that passed on a retry (CI: 2 retries) as flaky, not as passed, so a flaky case fails the step. The known
-      # flakes are fixed: #1010 (cold start of the dev server, first @t261 case) in PR #1017 and #1015 (@t551) in PR #1016.
-      # The run takes about 5–6.5 minutes locally (CI: 16–19 minutes measured) with one sync server and one dev server.
-      - name: Run offline conflict and first sync end-to-end tests in file mode (@t261, @t529, @t551, @t860, @t861, @t1060, @t1213, @t1251, @t1305, @t1462, #862)
+      # Count every case, including a failure that only passed on retry (#1049).
+      - id: playwright
+        name: Run offline conflict and first sync end-to-end tests in file mode (@t261, @t529, @t551, @t860, @t861, @t1060, @t1213, @t1251, @t1305, @t1462, #862)
         working-directory: apps/app
         timeout-minutes: 28
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/offline.log"
-          # Number from a Playwright summary line such as "  12 passed (6.5m)" or "  1 flaky"; 0 if the line is missing.
-          count() { sed -nE "s/^ +([0-9]+) $1( \(.*\))?\$/\1/p" "$log" | head -n 1; }
-          bun run test:e2e:offline 2>&1 | tee "$log" || {
-            code=$?
-            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
-            echo "offline flaky cases: $(count flaky || true)"
-            exit "$code"
-          }
-          passed=$(count passed || true); flaky=$(count flaky || true); skipped=$(count skipped || true)
-          failed=$(count failed || true); interrupted=$(count interrupted || true); notrun=$(count "did not run" || true)
-          passed=${passed:-0}; flaky=${flaky:-0}; skipped=${skipped:-0}
-          failed=${failed:-0}; interrupted=${interrupted:-0}; notrun=${notrun:-0}
-          echo "offline: $passed passed, $flaky flaky, $skipped skipped, $failed failed, $interrupted interrupted, $notrun did not run"
-          {
-            echo "### Offline file mode"
-            echo "$passed passed, $flaky flaky, $skipped skipped, $failed failed, $interrupted interrupted, $notrun did not run"
-          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-          [ "$((failed + interrupted + notrun))" -eq 0 ] || { echo "::error title=offline file mode::failed, interrupted or not run cases found"; exit 1; }
-          [ "$skipped" -eq 0 ] || { echo "::error title=offline file mode::skipped cases found; a skipped case proves nothing"; exit 1; }
-          [ "$passed" -eq 41 ] && [ "$flaky" -eq 0 ] || { echo "::error title=offline file mode::expected 41 passed and 0 flaky, got $passed passed, $flaky flaky (known flake causes: #1010 cold start, #1015 @t551)"; exit 1; }
+          bun run test:e2e:offline 2>&1 | tee "$log"
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline file mode" 41 0
+      - &first-failure
+        name: Summarize the first failed attempt without publishing traces
+        if: failure() && steps.playwright.outcome == 'failure'
+        run: bun scripts/qa/first-failure.ts apps/app/test-results
       # The offline acceptance @t346 (#862): playwright.offline-t346.config.ts has its own sync server and app on ports 3613 and
       # 4613 (300 s per test, no retries) and runs after the file-mode step, never beside it (two `next dev` in the same project
       # refuse to start). Two cases: offline-t346.spec.ts (conflict, resolution, export, restore, error cases, repetition) and
@@ -999,7 +982,8 @@ jobs:
       # alone proves nothing. A flaky case (passed only on a retry; CI: 2 retries) turns the step red (#1049); look at the retry
       # traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 34.
       # If a skip is removed or added on purpose, change the two numbers and this comment together.
-      - name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1221, @t1223, @t1248, @t1307, #492)
+      - id: playwright
+        name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1221, @t1223, @t1248, @t1307, #492)
         working-directory: apps/app
         timeout-minutes: 40
         env:
@@ -1015,6 +999,7 @@ jobs:
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 34 2
+      - *first-failure
 
   # `agent gate` in the cloud: migrated database and its sync server.
   e2e-agent-gate:
@@ -1072,19 +1057,15 @@ jobs:
           done
           echo "::error title=agent-gate sync server::did not become healthy"; cat "$RUNNER_TEMP/agent-gate-sync.log"
           exit 1
-      - name: Run agent gate cloud end-to-end tests
+      - id: playwright
+        name: Run agent gate cloud end-to-end tests
         working-directory: apps/app
         env:
           PLAYWRIGHT_AGENT_GATE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_agent_gate
           PLAYWRIGHT_AGENT_GATE_SYNC_SECRET: ci-only-sync-secret-that-is-long-and-random-32
           PLAYWRIGHT_SERVER_MODE: production
-        # The job log is the only place the page state of a failed case shows up: print Playwright's page snapshots.
-        run: |
-          bun run test:e2e:agent-gate || {
-            code=$?
-            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
-            exit "$code"
-          }
+        run: bun run test:e2e:agent-gate
+      - *first-failure
 
   # The gate. Green only if `changes` and every part report success; failure, cancelled and skipped are red
   # (scripts/ci-require-success.sh). It is skipped only where the parts are skipped on purpose (the condition above, for

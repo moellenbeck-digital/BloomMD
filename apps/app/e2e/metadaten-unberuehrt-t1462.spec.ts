@@ -9,14 +9,17 @@ type Stored = Record<string, string>;
 
 const storedMetadata = async (run: Run, title: string): Promise<Stored> => {
   const nodes = Object.values((await readServerDocument(run, run.alphaFile)).nodes) as { title: string; metadata?: Stored }[];
-  return nodes.find((entry) => entry.title === title)?.metadata ?? {};
+  const stored = nodes.find((entry) => entry.title === title);
+  expect(stored, "the server must still hold the edited node").toBeDefined();
+  return stored!.metadata ?? {};
 };
 
 /** Opens the node editor of a node (the toolbar of the selected node may lie over its neighbour, so the click goes to the node). */
 async function openEditor(page: Page, title: string) {
   await node(page, title).dispatchEvent("click");
+  await expect(node(page, title)).toHaveAttribute("data-selected", "true");
   if (!(await page.getByTestId("node-editor").isVisible())) await page.getByTestId("node-action-open-editor").click();
-  await expect(page.getByTestId("node-editor")).toBeVisible();
+  await expect(page.getByTestId("node-editor").locator("h2")).toHaveText(title);
 }
 
 const fields = (page: Page) => {
@@ -142,7 +145,10 @@ test("@t1462 leaving an untouched field saves nothing; changed and emptied field
 
     // K5: an emptied field is removed on leaving and stays empty after a reload.
     await fillAndLeave(fields(page).assignee, "");
-    await expect.poll(async () => "assignee" in (await storedMetadata(run!, "Alpha")), { timeout: 45_000 }).toBe(false);
+    await expect.poll(async () => {
+      const metadata = await storedMetadata(run!, "Alpha");
+      return { kind: metadata.kind, hasAssignee: "assignee" in metadata };
+    }, { timeout: 45_000 }).toEqual({ kind: "task", hasAssignee: false });
     // K5: the field stays empty after the reload, while Alpha and its kind are still there.
     await reloadAlpha(page, run, testInfo, "K5", null);
   } finally {
@@ -168,15 +174,15 @@ test("@t1462 a change of a second client survives leaving an untouched field", a
 
     await fillAndLeave(fields(b.page).assignee, "Jan");
     await expect.poll(() => storedMetadata(run!, "Alpha"), { timeout: 45_000 }).toMatchObject({ assignee: "Jan" });
-    // Give A's connection the time to deliver B's change before the field is left.
-    await expect(a.page.getByTestId("sync-status")).toContainText("Synced");
-    await a.page.waitForTimeout(1_500);
+    // The untouched draft follows the other client even while focused (#1422).
+    await expect(first, "A received B's edit before blur").toHaveValue("Jan");
+    await expect(first).toBeFocused();
 
     // K2: A leaves the field without input; the value of B stays everywhere.
     await first.blur();
     await expect(first, "A shows the stored value").toHaveValue("Jan");
     await expect(a.page.getByTestId("canvas-undo"), "A wrote nothing").toBeDisabled();
-    await a.page.waitForTimeout(1_500);
+    await expect(a.page.getByTestId("sync-offline-pending")).toHaveCount(0);
     expect(await storedMetadata(run, "Alpha")).toMatchObject({ assignee: "Jan" });
     await openEditor(b.page, "Alpha");
     await expect(fields(b.page).assignee).toHaveValue("Jan");

@@ -55,7 +55,7 @@ import { useOverviewZoom } from "../hooks/useOverviewZoom";
 import { useMindMapStore, type LocalViewState } from "../hooks/useMindMapStore";
 import type { RootRenameEvent } from "../hooks/useMindMapLayout";
 import { dropTargetToMoveIntent, findCanvasDropTarget, type CanvasDropTarget } from "../utils/canvas-drag";
-import { isNodeVisibleInViewport, focusNodeElement, isCurrentNodeFocusRequest, type NodeFocusRequest } from "../utils/nodeFocus";
+import { isNodeVisibleInViewport, focusNodeElement, hasMovedToField, isCurrentNodeFocusRequest, type NodeFocusRequest } from "../utils/nodeFocus";
 import { useLocale } from "../i18n/LocaleContext";
 import { CANVAS_ZOOM_VAR } from "../utils/canvas-zoom";
 import { useInitialCanvasViewport } from "../hooks/useInitialCanvasViewport";
@@ -263,13 +263,15 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
   }, [canvasMode, t.mindMap]);
   useEffect(() => {
     const focusNode = (event: Event) => {
-      const { nodeId, requestId, reveal, center } = (event as CustomEvent<Partial<NodeFocusRequest>>).detail ?? {};
+      const { nodeId, requestId, reveal, center, activeAtRequest = null } = (event as CustomEvent<Partial<NodeFocusRequest>>).detail ?? {};
       if (!nodeId || typeof requestId !== "number" || !isCurrentNodeFocusRequest(requestId)) return;
-      pendingFocusRef.current = { nodeId, requestId, reveal, center };
+      pendingFocusRef.current = { nodeId, requestId, reveal, center, activeAtRequest };
       if (!initialViewportReady || layoutPending) return;
+      // The pan takes a moment: whoever clicked into a field meanwhile keeps the focus.
+      const focusTarget = () => { if (!hasMovedToField(activeAtRequest)) focusNodeElement(nodeId); };
       const revealTarget = () => {
         if (!isCurrentNodeFocusRequest(requestId)) return;
-        focusNodeElement(nodeId);
+        focusTarget();
         if (reveal === false) { pendingFocusRef.current = null; return; }
         const node = getNode(nodeId);
         if (!node) return;
@@ -291,7 +293,7 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
           // A culled node mounts after the viewport reaches it. Focus only the current request.
           window.setTimeout(() => {
             if (isCurrentNodeFocusRequest(requestId)) {
-              focusNodeElement(nodeId);
+              focusTarget();
               pendingFocusRef.current = null;
             }
           }, 0);

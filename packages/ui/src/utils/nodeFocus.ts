@@ -17,6 +17,7 @@ export interface NodeFocusRequest {
   requestId: number;
   reveal?: boolean;
   center?: boolean;
+  activeAtRequest?: Element | null;
 }
 
 let latestRequestId = 0;
@@ -31,8 +32,14 @@ let pendingTimer: number | null = null;
 const FOCUS_RETRY_INTERVAL_MS = 50;
 const FOCUS_RETRY_ATTEMPTS = 30;
 
-function isEditableElement(element: Element | null): boolean {
+export function isEditableElement(element: Element | null): boolean {
   return element instanceof HTMLElement && element.matches("input, textarea, select, [contenteditable='true']");
+}
+
+/** Someone moved into another field after the request: a late focus leaves them there. */
+export function hasMovedToField(activeAtRequest: Element | null): boolean {
+  const active = document.activeElement;
+  return active !== activeAtRequest && isEditableElement(active);
 }
 
 /** Cancel focus retries when the active document or workspace changes. */
@@ -58,20 +65,20 @@ export function requestNodeFocus(nodeId: string, reveal = true, center = false):
 
   cancelPendingNodeFocus();
   const requestId = latestRequestId;
+  const activeAtRequest = document.activeElement;
 
   window.dispatchEvent(new window.CustomEvent<NodeFocusRequest>("bloommd:focus-node", {
-    detail: { nodeId, requestId, reveal, center },
+    detail: { nodeId, requestId, reveal, center, activeAtRequest },
   }));
 
   let attempts = 0;
-  const activeAtRequest = document.activeElement;
   const tryFocus = () => {
     pendingTimer = null;
     if (!isCurrentNodeFocusRequest(requestId)) return;
-    if (focusNodeElement(nodeId) || attempts >= FOCUS_RETRY_ATTEMPTS) return;
     // Someone moved into another field (search box, dialog input) while we waited: leave it there.
-    const active = document.activeElement;
-    if (attempts > 0 && active !== activeAtRequest && isEditableElement(active)) return;
+    // Checked before the retry focuses, because the node may have become focusable since then.
+    if (attempts > 0 && hasMovedToField(activeAtRequest)) return;
+    if (focusNodeElement(nodeId) || attempts >= FOCUS_RETRY_ATTEMPTS) return;
     attempts += 1;
     pendingTimer = window.setTimeout(tryFocus, FOCUS_RETRY_INTERVAL_MS);
   };

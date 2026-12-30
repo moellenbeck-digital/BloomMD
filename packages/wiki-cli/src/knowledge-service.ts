@@ -997,7 +997,7 @@ export class KnowledgeService {
     const boundary = await this.readBoundary(options.now);
     // Z2 judges as of the same moment as the rights (#666): `boundary.now`, never a second clock read.
     const day = knowledgeValidityDay(boundary.now);
-    const maps = (await this.store.list()).filter((map) => boundary.canRead(map.path) && map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
+    const maps = (await this.store.list({ all: true })).filter((map) => boundary.canRead(map.path) && map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
     const hits: SearchHit[] = [];
     // #1367: readable maps that fit the query and the filters and are left out only because they are expired or retired.
     let retired = 0;

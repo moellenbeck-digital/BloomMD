@@ -979,8 +979,8 @@ jobs:
       # cases, sync-unsaved-t1248 sixteen, @t1213 (sync-reopen) three, rename-open-note-t1221 eleven (two of them @t1223) and @t1307 (unsent notes) one; the two @t493 cases (restart of the sync server) skip themselves unless the project is chromium-offline, because
       # they need a local sync server to restart. They stay skipped in cloud mode, so the expectation is 2 skipped, not 0; a
       # third skip, a missing case or a failed one turns the step red. Playwright exits 0 for skipped cases, so the exit code
-      # alone proves nothing. A flaky case (passed only on a retry; CI: 2 retries) turns the step red (#1049); look at the retry
-      # traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 34.
+      # alone proves nothing. A flaky case (passed only on a retry; CI: 2 retries) turns the step red (#1049).
+      # Playwright counts it as flaky, not as passed, so passed + flaky must be 34.
       # If a skip is removed or added on purpose, change the two numbers and this comment together.
       - id: playwright
         name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1221, @t1223, @t1248, @t1307, #492)
@@ -993,11 +993,7 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/offline-cloud.log"
-          bun run test:e2e:offline-cloud 2>&1 | tee "$log" || {
-            code=$?
-            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
-            exit "$code"
-          }
+          bun run test:e2e:offline-cloud 2>&1 | tee "$log"
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 34 2
       - *first-failure
 

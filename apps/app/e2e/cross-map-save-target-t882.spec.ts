@@ -15,6 +15,7 @@ const PASSWORD = "Testpass12345";
 const API_ORIGIN = (process.env.PLAYWRIGHT_BASE_URL?.trim() || `http://localhost:${process.env.PLAYWRIGHT_PORT ?? "3211"}`).replace(/\/$/, "");
 const HEADERS = { Origin: API_ORIGIN };
 const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+const runIdBase = runId;
 const EDIT = "Neu nach dem Klick";
 
 function markdown(title: string, body: string[]) {
@@ -107,6 +108,79 @@ async function cloudTitles(request: APIRequestContext, filename: string): Promis
 
 const folderFiles = (page: Page) => page.evaluate(() => (window as unknown as { __folder: Record<string, string> }).__folder);
 const node = (page: Page, title: string) => page.locator(`[data-testid="mindmap-node"][data-node-label="${title}"]`).first();
+
+/**
+ * Diagnose #1461: Zeitleiste der Anfragen, Navigationen und Sockets sowie die Knoten im 250-ms-Raster nach „Kind anlegen“.
+ * Sie steht nur in der Fehlermeldung, wenn das Eingabefeld ausbleibt.
+ */
+function recordTimeline(page: Page) {
+  const t0 = Date.now();
+  const lines: string[] = [];
+  const mark = (what: string) => lines.push(`${String(Date.now() - t0).padStart(6)} ms  ${what}`);
+  const path = (url: string) => { try { return new URL(url).pathname; } catch { return url; } };
+  page.on("request", (r) => { if (r.url().includes("/api/")) mark(`-> ${r.method()} ${path(r.url())}`); });
+  page.on("response", (r) => { if (r.url().includes("/api/")) mark(`<- ${r.status()} ${r.request().method()} ${path(r.url())}`); });
+  page.on("websocket", (ws) => { mark(`ws offen ${ws.url().replace(/[?].*/, "")}`); ws.on("close", () => mark(`ws zu ${ws.url().replace(/[?].*/, "")}`)); });
+  page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) mark(`Navigation ${path(frame.url())}`); });
+  page.on("console", (message) => { if (["error", "warning"].includes(message.type()) || message.text().includes("[BloomMD]")) mark(`console.${message.type()}: ${message.text().slice(0, 160)}`); });
+  page.on("pageerror", (error) => mark(`pageerror: ${error.message.slice(0, 160)}`));
+  return { mark, t0, text: () => lines.join("\n") };
+}
+
+/** Merkt sich Canvas und Knoten im DOM und zeichnet danach alle 250 ms auf, was sichtbar ist. */
+async function startSampling(page: Page) {
+  await page.evaluate(() => {
+    const w = window as unknown as Record<string, unknown>;
+    (document.querySelector("#mindmap-canvas") as unknown as Record<string, unknown>).__t1461 = true;
+    document.querySelectorAll('[data-testid="mindmap-node"]').forEach((el) => { (el as unknown as Record<string, unknown>).__t1461 = true; });
+    const samples: string[] = [];
+    const t0 = Date.now();
+    w.__t1461samples = samples;
+    w.__t1461timer = setInterval(() => {
+      const nodes = [...document.querySelectorAll('[data-testid="mindmap-node"]')];
+      const canvas = document.querySelector("#mindmap-canvas") as unknown as Record<string, unknown> | null;
+      samples.push(`${String(Date.now() - t0).padStart(5)} ms Knoten=${nodes.length} davon_alt=${nodes.filter((n) => (n as unknown as Record<string, unknown>).__t1461).length} Eingabefelder=${document.querySelectorAll('[data-testid="mindmap-node"] input').length} Dialog=${Boolean(document.querySelector('[data-testid="rename-mindmap-dialog"]'))} Sync="${document.querySelector('[data-testid="sync-status"]')?.textContent?.trim() ?? "-"}" Canvas_alt=${Boolean(canvas?.__t1461)} [${nodes.map((n) => n.getAttribute("data-node-label")).join(" | ")}]`);
+    }, 250);
+  });
+}
+
+async function samplesText(page: Page) {
+  const all = await page.evaluate(() => (window as unknown as { __t1461samples?: string[] }).__t1461samples ?? []).catch(() => [] as string[]);
+  // Nur Änderungen des Zustands, ohne die Zeitangabe verglichen.
+  return all.filter((line, index) => index === 0 || line.slice(11) !== all[index - 1]!.slice(11)).slice(-80).join("\n");
+}
+
+/** Spur des Browsers: jeder Fokuswechsel mit Element und Knoten. Steht nur in der Fehlermeldung, wenn das Eingabefeld ausbleibt. */
+async function installTrace(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __t1461trace: Array<[number, string]> };
+    w.__t1461trace = [];
+    const describe = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      const node = el?.closest?.("[data-node-id]") as HTMLElement | null;
+      return `${el?.tagName ?? "?"}${el?.getAttribute?.("data-testid") ? `[${el.getAttribute("data-testid")}]` : ""}${node ? ` in Knoten ${node.dataset.nodeId}` : ""}`;
+    };
+    for (const type of ["focusin", "focusout"] as const) document.addEventListener(type, (event) => w.__t1461trace.push([Date.now(), `${type} ${describe(event.target)}`]), true);
+  });
+}
+
+async function traceText(page: Page, t0: number) {
+  const entries = await page.evaluate(() => (window as unknown as { __t1461trace?: Array<[number, string]> }).__t1461trace ?? []).catch(() => [] as Array<[number, string]>);
+  return entries.slice(-200).map(([time, what]) => `${String(time - t0).padStart(6)} ms  ${what}`).join("\n");
+}
+
+/** Wartet auf das Eingabefeld des neuen Knotens; bleibt es aus, steht die Messung in der Fehlermeldung. */
+async function inputOfNewNode(page: Page, timeline: ReturnType<typeof recordTimeline>) {
+  const input = page.locator('[data-testid="mindmap-node"] input').first();
+  try {
+    await input.waitFor({ state: "visible", timeout: 15_000 });
+  } catch (error) {
+    const report = `Kein Eingabefeld nach „Kind anlegen“.\n--- Zeitleiste ---\n${timeline.text()}\n--- Knoten im Raster ---\n${await samplesText(page)}\n--- Spur im Browser ---\n${await traceText(page, timeline.t0)}`;
+    console.log(`[t1461] ${report}`);
+    throw new Error(report, { cause: error });
+  }
+  return input;
+}
 
 // Öffnen per Tastatur: die neu geladene Liste darf den Fokus nicht vom Eintrag wegholen (#1323).
 async function openCloudMap(page: Page, filename: string) {
@@ -413,30 +487,39 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     expect(await cloudTitles(request, source)).toEqual(expect.arrayContaining(["CLOUD Ziel", "B vorher", "B dabei"]));
   });
 
-  test("@t882 Cloud-Map auf einen Namen aus dem Ordner umbenannt: gespeichert wird weiter in die Cloud-Map", async ({ page }) => {
+  test("@t882 Cloud-Map auf einen Namen aus dem Ordner umbenannt: gespeichert wird weiter in die Cloud-Map", async ({ page }, testInfo) => {
     const request = page.request;
+    // Mit --repeat-each braucht jeder Durchlauf eigene Namen und eine eigene Anmeldung.
+    const runId = `${runIdBase}-${testInfo.repeatEachIndex}`;
+    const timeline = recordTimeline(page);
     const goal = `e2e-t882s-nz-${runId}.md`;
     // Der Name, den die Cloud-Map beim Umbenennen bekommt, liegt schon im Ordner.
     const folder = { [`zweitname-${runId}.md`]: goalMarkdown("LOKAL") };
-    await prepare(page, "renamed", folder);
+    await prepare(page, `renamed-${testInfo.repeatEachIndex}`, folder);
+    await installTrace(page);
     await createCloudMap(request, goal, goalMarkdown("CLOUD"));
     await page.reload();
     await openFolder(page);
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
     await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
     await expect(node(page, "CLOUD Ziel")).toBeVisible();
+    await startSampling(page);
 
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
     await page.locator(`[data-testid="file-drawer-item"][data-filename="${goal}"]`).click({ button: "right", position: { x: 24, y: 18 } });
     await page.getByTestId("file-context-rename").click();
     await page.getByTestId("rename-mindmap-input").fill(`Zweitname ${runId}`);
+    timeline.mark("Umbenennen abgeschickt");
     await page.getByTestId("rename-mindmap-submit").click();
     await expect.poll(() => allCloudTitles(request)).toContain(`Zweitname ${runId}`);
+    timeline.mark(`Cloud-Liste kennt den neuen Namen (Dialog noch offen: ${await page.getByTestId("rename-mindmap-input").isVisible()})`);
     await page.keyboard.press("Escape");
 
+    timeline.mark("Klick auf Ergebnis");
     await node(page, "Ergebnis").click();
+    timeline.mark("Klick auf Kind anlegen");
     await page.getByTestId("node-action-add-child").click();
-    const input = page.locator('[data-testid="mindmap-node"] input').first();
+    const input = await inputOfNewNode(page, timeline);
     await input.fill(EDIT);
     await input.press("Enter");
     await expect(node(page, EDIT)).toBeVisible();
@@ -448,6 +531,47 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     expect(await folderFiles(page)).toEqual(folder);
     await expect.poll(async () => (await allCloudTitles(request)).includes(EDIT)).toBe(true);
     await expect(page.locator(`[data-testid="mindmap-tab"][data-filename="zweitname-${runId}.md"]`)).toHaveCount(1);
+  });
+
+  // #1461: nach dem Umbenennen einer Cloud-Map öffnet „Kind anlegen“ ein Eingabefeld, und die Eingabe bleibt erhalten.
+  test("@t1461 Cloud-Map umbenannt: „Kind anlegen“ öffnet ein Eingabefeld, die Eingabe bleibt erhalten", async ({ page }, testInfo) => {
+    const request = page.request;
+    const runId = `${runIdBase}-${testInfo.repeatEachIndex}`;
+    const timeline = recordTimeline(page);
+    const goal = `e2e-t1461-${runId}.md`;
+    await prepare(page, `t1461-${testInfo.repeatEachIndex}`, {});
+    await installTrace(page);
+    await createCloudMap(request, goal, goalMarkdown("CLOUD"));
+    await page.reload();
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
+    await expect(node(page, "CLOUD Ziel")).toBeVisible();
+    await startSampling(page);
+
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-item"][data-filename="${goal}"]`).click({ button: "right", position: { x: 24, y: 18 } });
+    await page.getByTestId("file-context-rename").click();
+    await page.getByTestId("rename-mindmap-input").fill(`Eins ${runId}`);
+    timeline.mark("Umbenennen abgeschickt");
+    await page.getByTestId("rename-mindmap-submit").click();
+    await expect.poll(() => allCloudTitles(request)).toContain(`Eins ${runId}`);
+    timeline.mark(`Cloud-Liste kennt den neuen Namen (Dialog noch offen: ${await page.getByTestId("rename-mindmap-input").isVisible()})`);
+    await page.keyboard.press("Escape");
+
+    timeline.mark("Klick auf Ergebnis");
+    await node(page, "Ergebnis").click();
+    timeline.mark("Klick auf Kind anlegen");
+    await page.getByTestId("node-action-add-child").click();
+    const input = await inputOfNewNode(page, timeline);
+    await input.fill(EDIT);
+    await input.press("Enter");
+    await expect(node(page, EDIT)).toBeVisible();
+    // Ohne Sync-Raum (Datei-Modus) gibt es kein Auto-Speichern: dann speichert der Knopf, wie im t882-Fall oben.
+    const save = page.getByTestId("toolbar-save");
+    if ((await save.count()) && (await save.isEnabled())) await save.click();
+    await expect.poll(async () => (await allCloudTitles(request)).includes(EDIT)).toBe(true);
+    // Der Titel steht in der Cloud-Map und bleibt auch nach dem Speichern auf der Karte.
+    await expect(node(page, EDIT)).toBeVisible();
   });
 
   // Nur mit Datenbank und Sync gibt es das Ticket: bis es da ist, ist die Map noch in keinem Raum.

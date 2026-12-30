@@ -432,9 +432,14 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await page.getByTestId("rename-mindmap-input").fill(`Zweitname ${runId}`);
     await page.getByTestId("rename-mindmap-submit").click();
     await expect.poll(() => allCloudTitles(request)).toContain(`Zweitname ${runId}`);
-    await page.keyboard.press("Escape");
+    // The server can already list the new name while the dialog still intercepts clicks (#1461).
+    await expect(page.getByTestId("rename-mindmap-dialog")).toBeHidden();
+    const drawer = page.getByTestId("file-drawer");
+    if (await drawer.isVisible()) await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
 
     await node(page, "Ergebnis").click();
+    await expect(node(page, "Ergebnis")).toHaveAttribute("aria-selected", "true");
     await page.getByTestId("node-action-add-child").click();
     const input = page.locator('[data-testid="mindmap-node"] input').first();
     await input.fill(EDIT);
@@ -443,10 +448,9 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     const save = page.getByTestId("toolbar-save");
     if ((await save.count()) && (await save.isEnabled())) await save.click();
 
-    // Zuerst der Ordner: ohne Fix landet die Eingabe dort.
-    await page.waitForTimeout(1_500);
+    // Check both destinations once the renamed cloud file has actually received the edit.
+    await expect.poll(() => cloudTitles(request, `zweitname-${runId}.md`)).toContain(EDIT);
     expect(await folderFiles(page)).toEqual(folder);
-    await expect.poll(async () => (await allCloudTitles(request)).includes(EDIT)).toBe(true);
     await expect(page.locator(`[data-testid="mindmap-tab"][data-filename="zweitname-${runId}.md"]`)).toHaveCount(1);
   });
 

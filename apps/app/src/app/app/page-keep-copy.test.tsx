@@ -29,6 +29,8 @@ if (!hadWindow) {
 }
 
 let mode: "file" | "database" = "file";
+/** A file mode server with a sync server: its conflict dialog starts the note over. */
+let fileSync = false;
 let root_: string;
 /** The stored note in database mode. */
 let cloud: { markdown: string; version: number };
@@ -123,6 +125,7 @@ mock.module("@bloommd/ui", () => ({
     <div>
       <pre data-testid="conflict-mine">{mine}</pre>
       <pre data-testid="conflict-theirs">{theirs}</pre>
+      <button data-testid="conflict-reload" onClick={() => onResolve("reload")} />
       <button data-testid="conflict-keep-mine" onClick={() => onResolve("keep-mine")} />
       <button data-testid="conflict-save-copy" onClick={() => onResolve("save-copy")} />
     </div>
@@ -184,7 +187,7 @@ async function answer(url: string, init?: { method?: string; body?: string }): P
   }
   if (path === "/api/mindmaps" && init?.method === "POST") return listRoute.POST(new Request(`http://localhost${url}`, { method: "POST", body: init.body, headers: { "Content-Type": "application/json", Origin: "http://localhost" } }));
   if (path === "/api/mindmaps") return json({ files: [{ filename: "a.md" }] });
-  if (path === "/api/config") return json(mode === "database" ? { syncUrl: "ws://test/ws" } : {});
+  if (path === "/api/config") return json(mode === "database" || fileSync ? { syncUrl: "ws://test/ws" } : {});
   if (path === "/api/sync-ticket") {
     tickets += 1;
     if (refusedTickets > 0) {
@@ -268,6 +271,8 @@ async function mount() {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  // With a sync server the page leaves its session 250 ms after unmounting: not into the next test.
+  if (fileSync) await new Promise((resolve) => setTimeout(resolve, 300));
   await window.happyDOM.close();
   for (const [name, descriptor] of previous) {
     if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -334,15 +339,20 @@ describe("keep my version as a copy, on the page (#1378)", () => {
 
   /** An edit the server never took, then the refusal that every retry repeats. */
   async function stuck() {
-    await open("a.md");
-    await until(() => titles().includes("Kind"));
-    await act(async () => useMindMapStore.getState().connectSyncUrl("ws://test/ws/a.md"));
+    // With a sync server the page opens and joins the note by itself.
+    if (fileSync) await until(() => useMindMapStore.getState().syncProvider !== null);
+    else {
+      await open("a.md");
+      await until(() => titles().includes("Kind"));
+      await act(async () => useMindMapStore.getState().connectSyncUrl("ws://test/ws/a.md"));
+    }
     await ticks();
     const child = [...useMindMapStore.getState().document!.nodes.values()].find((node) => node.title === "Kind")!;
     await act(async () => useMindMapStore.getState().renameNode(child.id, "Nur auf diesem Geraet"));
     await ticks();
     await act(async () => Socket.instances.at(-1)!.onclose?.({ code: 4014, reason: "document-conflict" }));
-    await until(() => queue.records.has("local:original-1") && shown("keep-copy-banner") !== null);
+    // The button, not the banner: the banner also shows the outcome an earlier test left behind.
+    await until(() => queue.records.has("local:original-1") && shown("keep-copy-button") !== null);
   }
 
   test("out with one click: the copy is stored, the note is untouched, a reload stays clean, the copy opens", async () => {
@@ -507,6 +517,87 @@ describe("keep my version as a copy, on the page (#1378)", () => {
 
     expect(statuses).toEqual([200]);
     expect(queue.records.get("local:original-1")).toEqual(record);
+  });
+
+  describe("conflict dialog with a second tab (#1564)", () => {
+  beforeAll(() => void (fileSync = true));
+  afterAll(() => void (fileSync = false));
+
+  /** A second tab queues input this session never had. */
+  async function secondTab() {
+    const mine = queue.records.get("local:original-1")!;
+    const theirs = new Y.Doc();
+    Y.applyUpdate(theirs, mine.state);
+    theirs.getMap("meta").set("preamble", "Aus dem zweiten Tab");
+    await queue.save("local:original-1", { ...mine, state: Y.encodeStateAsUpdate(theirs), savedAt: mine.savedAt + 2 });
+    return queue.records.get("local:original-1")!;
+  }
+
+  /** The file changed outside: the next save opens the conflict dialog. */
+  async function conflict() {
+    await writeFile(join(root_, "a.md"), `---\nid: original-1\n---\n${note("Extern")}`);
+    await act(async () => void (await save()));
+    await until(() => shown("conflict-mine") !== null);
+  }
+
+  const withSecondTab = async () => (await Promise.all((await readdir(root_)).filter((name) => name.includes("-kopie-")).map(async (name) => ({ name, text: await readFile(join(root_, name), "utf8") })))).filter((copy) => copy.text.includes("Aus dem zweiten Tab"));
+
+  for (const choice of ["reload", "keep-mine", "save-copy"]) {
+    test(`queue-kept, conflict, ${choice}: what the second tab queued becomes a copy that the notice names (#1564)`, async () => {
+      await keptQueue();
+      await conflict();
+      await secondTab();
+
+      await click(`conflict-${choice}`);
+      await until(() => !queue.records.get("local:original-1") && shown("app-notice") !== null);
+      await ticks();
+
+      const copies = await withSecondTab();
+      expect(copies).toHaveLength(1);
+      expect(copies[0]!.text).not.toContain("id: original-1");
+      expect(shown("app-notice")).toContain("Sie liegen jetzt in der Kopie");
+    });
+  }
+
+  test("conflict without a queue on hold: what the second tab queued becomes a copy too (#1564)", async () => {
+    await stuck();
+    await conflict();
+    // Nothing of this session is written after the second tab.
+    await ticks();
+    await secondTab();
+
+    await click("conflict-reload");
+    await until(() => titles().includes("Extern"));
+    await ticks();
+
+    expect(await withSecondTab()).toHaveLength(1);
+  });
+
+  test("conflict, the copy is refused: the queue stays, the screen is not replaced, the dialog asks again (#1564)", async () => {
+    await keptQueue();
+    await conflict();
+    const record = await secondTab();
+    const real = globalThis.fetch as unknown as typeof answer;
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: async (url: string, init?: { method?: string; body?: string }) =>
+      init?.method === "POST" && url.startsWith("/api/mindmaps") ? new Response("{}", { status: 500 }) : real(url, init) });
+
+    await click("conflict-reload");
+    await ticks(60);
+
+    expect(queue.records.get("local:original-1")).toEqual(record);
+    expect(titles()).toContain("Nur auf diesem Geraet");
+    expect(shown("app-notice")).toContain("ließen sich nicht sichern");
+    expect(shown("conflict-mine")).not.toBeNull();
+
+    // Once copies work again, the same choice goes through.
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: real });
+    await click("conflict-reload");
+    await until(() => titles().includes("Extern"));
+    await ticks();
+    expect(await withSecondTab()).toHaveLength(1);
+    expect(queue.records.get("local:original-1")?.state).not.toEqual(record.state);
+  });
+
   });
 
   test("the copy waits for the save that is under way", async () => {

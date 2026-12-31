@@ -54,8 +54,8 @@ export const useKeepCopyStore = create<{ running: boolean; filePath: string | nu
 }));
 
 /** Whether the open note holds input that is stored nowhere: not in the note, its queue or a copy. */
-export function hasUnstoredInput(kept: KeptQueue | null, state: { yDoc: unknown; editRevision: number }): boolean {
-  return kept !== null && kept.yDoc === state.yDoc && state.editRevision > kept.copiedRevision;
+export function hasUnstoredInput(kept: KeptQueue | null, state: { yDoc: unknown; editRevision: number; savedRevision: number }): boolean {
+  return kept !== null && kept.yDoc === state.yDoc && state.editRevision > Math.max(kept.copiedRevision, state.savedRevision);
 }
 
 /** `true` if the note may be left without a save: its queue is on hold, and what is on screen is in a copy. */
@@ -238,6 +238,59 @@ async function run(deps: KeepCopyDeps, copies: string[], yDoc: unknown): Promise
   }
   useKeepCopyStore.setState({ kept: { yDoc, copiedRevision } });
   return { ok: false, failure: "queue-kept", copies };
+}
+
+/**
+ * Before the queue is dropped for a stored version (#1564): input in it that the open session never
+ * had (another tab wrote it) and that neither the screen nor that version holds becomes a note of its
+ * own. The record is removed only while unchanged, and the session stops writing it. `ok: false`: it
+ * could not be saved, the record stays and nothing may be dropped.
+ */
+export async function keepQueuedElsewhere(
+  stored: MindMapDocument,
+  writeCopy: KeepCopyDeps["writeCopy"],
+): Promise<{ ok: boolean; copies: string[] }> {
+  const copies: string[] = [];
+  const { yDoc, editRevision } = useMindMapStore.getState();
+  const provider = useMindMapStore.getState().sessionToDrop();
+  const queue = provider?.queue;
+  if (!provider || !queue) return { ok: true, copies };
+  // Held first: the next write of this session would replace what the other tab queued.
+  const first = provider.holdQueue();
+  const moved = () => useMindMapStore.getState().yDoc !== yDoc || useMindMapStore.getState().editRevision !== editRevision;
+  const copied: MindMapDocument[] = [stored];
+  try {
+    // Once more when the other tab wrote again meanwhile; then give up.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const record = await queue.storage.load(queue.key);
+      if (record && !provider.covers(record.state)) {
+        const source = attachOrphans(fromRecord(record));
+        const screen = useMindMapStore.getState().document;
+        if (![...copied, ...(screen ? [screen] : [])].some((copy) => holds(copy, source))) {
+          const written = await writeCopy(withNewDocumentId(serializeToMarkdown(source)));
+          copies.push(written.filename);
+          if (!written.stored || !holds(written.stored, source)) break;
+          copied.push(written.stored);
+        }
+      }
+      // Typed while the copy was made: the screen is not to be replaced now.
+      if (moved()) {
+        if (first) provider.releaseQueue();
+        return { ok: false, copies };
+      }
+      if (record && !(await queue.storage.clearIfUnchanged(queue.key, record))) continue;
+      provider.forgetQueue();
+      if (useKeepCopyStore.getState().kept?.yDoc === yDoc) useKeepCopyStore.setState({ kept: null });
+      return { ok: true, copies };
+    }
+  } catch (error) {
+    console.warn("[BloomMD] Keeping the queued version of another tab failed:", { error: error instanceof Error ? error.name : "unknown" });
+  }
+  // The queue stays on hold, so the page has to warn about input that is stored nowhere.
+  if (yDoc && useKeepCopyStore.getState().kept?.yDoc !== yDoc) {
+    useKeepCopyStore.setState({ kept: { yDoc, copiedRevision: useMindMapStore.getState().savedRevision } });
+  }
+  return { ok: false, copies };
 }
 
 /**

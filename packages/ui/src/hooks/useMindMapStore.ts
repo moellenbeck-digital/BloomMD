@@ -159,6 +159,8 @@ interface MindMapState {
   screenFromRoom: boolean;
   /** Leaves the room and drops the queued edits of this note: the user chose another version. */
   discardSync: () => Promise<void>;
+  /** The session `discardSync` would drop, with its queue: the open one, or the one left for this note. */
+  sessionToDrop: () => SyncProvider | null;
   /**
    * The user discards the unsaved edits of this cloud note (#1373). Takes effect when the note is left:
    * its offline queue then holds what it held before those edits.
@@ -577,6 +579,11 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   keepUnsaved: () => {
     if (pendingDiscard?.release) pendingDiscard.provider.releaseQueue();
     pendingDiscard = null;
+  },
+
+  sessionToDrop: () => {
+    const { syncProvider, yDoc } = get();
+    return syncProvider ?? (leftSession && leftSession.doc === yDoc ? leftSession.provider : null);
   },
 
   discardSync: async () => {

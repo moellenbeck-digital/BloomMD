@@ -690,6 +690,12 @@ export class SyncProvider {
       .catch(() => undefined);
   }
 
+  /** The queue was dealt with (#1564): leaving or discarding the session neither writes nor removes it. */
+  forgetQueue(): void {
+    this.offline = null;
+    this.stopPersisting();
+  }
+
   /** `false` if the queue was on hold already: then whoever held it first releases it. */
   holdQueue(): boolean {
     const first = !this.queueHeld;

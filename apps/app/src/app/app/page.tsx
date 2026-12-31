@@ -52,6 +52,7 @@ import {
   UnsentChangeBanner,
   KeepCopyBanner,
   keepAsCopy,
+  keepQueuedElsewhere,
   keptQueueLeave,
   useKeepOpenFieldOnUnload,
   UnsentNotesBanner,
@@ -210,6 +211,8 @@ const appCopy = {
     tabUnsaved: "Ungespeicherte Änderungen",
     backToMap: "Zurück zur Karte",
     backToDocument: "Zurück zu",
+    otherTabKept: "Ein anderer Tab hatte Eingaben zu dieser Notiz vorgemerkt. Sie liegen jetzt in der Kopie „%name%“.",
+    otherTabNotKept: "Die Eingaben eines anderen Tabs zu dieser Notiz ließen sich nicht sichern. Sie bleiben vorgemerkt, die Fassung auf dem Bildschirm wurde nicht ersetzt.",
     leaveBlocked:
       "Die Änderungen an diesem Dokument konnten nicht gespeichert werden. Du bleibst im Dokument, damit nichts verloren geht. Zum Verwerfen das Tab schließen und „Verwerfen“ wählen.",
     closeUnsavedTitle: "Ungespeicherte Änderungen",
@@ -291,6 +294,8 @@ const appCopy = {
     tabUnsaved: "Unsaved changes",
     backToMap: "Back to the map",
     backToDocument: "Back to",
+    otherTabKept: "Another tab had queued input for this note. It is now in the copy “%name%”.",
+    otherTabNotKept: "Another tab’s input for this note could not be saved. It stays queued, and the version on screen was not replaced.",
     leaveBlocked:
       "The changes to this document could not be saved. You stay in the document so nothing is lost. To drop them, close the tab and choose Discard.",
     closeUnsavedTitle: "Unsaved changes",
@@ -929,6 +934,36 @@ function HomeContent({
     setForwardLocalFileAvailable(false);
   }, []);
 
+  /** A copy of a note beside it, read back (#1378). */
+  const writeNoteCopy = useCallback(async (filename: string, workspaceId: string | null, markdown: string) => {
+    const copyName = filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
+    const response = await fetch(`/api/mindmaps${workspaceQuery(workspaceId)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: copyName, markdown }),
+    });
+    const created = (await response.json().catch(() => ({}))) as { filePath?: string };
+    const name = response.ok ? created.filePath?.split("/").pop() : undefined;
+    if (!name) throw new Error(`Copy refused (${response.status})`);
+    // The copy exists from here on: a failed read-back must still name it.
+    return { filename: name, stored: await loadMindmap(name, workspaceId).catch(() => null) };
+  }, []);
+
+  /** A file note starts over from `stored`, without dropping what another tab queued (#1564). */
+  const adoptStored = useCallback(
+    async (stored: MindMapDocument, filename: string) => {
+      const kept = await keepQueuedElsewhere(stored, (markdown) => writeNoteCopy(filename, null, markdown));
+      if (!kept.ok) {
+        showNotice(copy.otherTabNotKept, null);
+        return "not-kept" as const;
+      }
+      const adopted = await useMindMapStore.getState().adoptStored(stored);
+      if (kept.copies.length) showNotice(copy.otherTabKept.replace("%name%", kept.copies.join(", ")), null);
+      return adopted ? ("adopted" as const) : ("left" as const);
+    },
+    [copy.otherTabKept, copy.otherTabNotKept, showNotice, writeNoteCopy],
+  );
+
   /**
    * Writes the document to wherever it lives. `"saved"` means the content is persisted (or held by
    * a connected sync room); `"blocked"` means it is not — a conflict or sync notice was shown. Failures throw.
@@ -1043,14 +1078,14 @@ function HomeContent({
       if (result.fileRevision && startsOver()) {
         const stored = await loadMindmap(filename).catch(() => null);
         // Only the version just written: a change made since must go through the conflict check.
-        if (stored?.fileRevision === result.fileRevision && startsOver() && (await useMindMapStore.getState().adoptStored(stored))) {
+        if (stored?.fileRevision === result.fileRevision && startsOver() && (await adoptStored(stored, filename)) === "adopted") {
           await connectDocumentSyncRef.current(stored);
           return "saved";
         }
       }
       return saved();
     },
-    [browserWorkspaceFiles, copy.derived, copy.quotaReached, copy.saveRefused, copy.syncActive, copy.syncFailed, showNotice],
+    [adoptStored, browserWorkspaceFiles, copy.derived, copy.quotaReached, copy.saveRefused, copy.syncActive, copy.syncFailed, showNotice],
   );
 
   // Saves run one after the other, so that each names the version the one before it wrote (#1251).
@@ -2035,25 +2070,13 @@ function HomeContent({
       const filename = currentFileRef.current || doc.filePath;
       const workspaceId = doc.storage?.mode === "database" ? doc.storage.workspaceId : null;
       await keepAsCopy({
-        writeCopy: async (markdown) => {
-          const copyName = filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
-          const response = await fetch(`/api/mindmaps${workspaceQuery(workspaceId)}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ filename: copyName, markdown }),
-          });
-          const created = (await response.json().catch(() => ({}))) as { filePath?: string };
-          const name = response.ok ? created.filePath?.split("/").pop() : undefined;
-          if (!name) throw new Error(`Copy refused (${response.status})`);
-          // The copy exists from here on: a failed read-back must still name it.
-          return { filename: name, stored: await loadMindmap(name, workspaceId).catch(() => null) };
-        },
+        writeCopy: (markdown) => writeNoteCopy(filename, workspaceId, markdown),
         loadShared: () => loadMindmap(filename, workspaceId),
         connect: (stored) => rejoinSession(stored, () => isStillOpen(filename, stored.storage?.workspaceId), "[BloomMD] Joining the shared note again failed:"),
         inputOpen: () => isTypingFocused() || window.document.querySelector('[data-testid="node-rename-input"]') !== null,
       }, inSaveOrder);
     },
-    [inSaveOrder, isStillOpen, rejoinSession],
+    [inSaveOrder, isStillOpen, rejoinSession, writeNoteCopy],
   );
 
   const persistDocumentBeforeRename = useCallback(
@@ -3906,7 +3929,10 @@ function HomeContent({
               const stored = await loadMindmap(currentFileRef.current || current.filePath).catch(() => null);
               if (!stored) return setConflict(pending);
               if (!stillChosen()) return;
-              if (await useMindMapStore.getState().adoptStored(stored)) await connectDocumentSync(stored);
+              const adopted = await adoptStored(stored, currentFileRef.current || current.filePath);
+              // The other tab's version is still queued: the dialog asks again.
+              if (adopted === "not-kept") return setConflict(pending);
+              if (adopted === "adopted") await connectDocumentSync(stored);
             };
             if (pending.folder) {
               const workspace = browserWorkspaceRef.current;

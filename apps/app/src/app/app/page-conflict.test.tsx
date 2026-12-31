@@ -63,13 +63,17 @@ mock.module("../../lib/sync-room-status", () => {
 
 let openNote: (filename: string) => void = () => undefined;
 let save: () => Promise<unknown> = async () => undefined;
+let reload: () => Promise<void> = async () => undefined;
+/** Set for the reload tests: with a sync server the page asks the store for a session. */
+let syncUrl: string | undefined;
 const nothing = () => null;
 const t = new Proxy({}, { get: (_, key) => String(key) });
 
 mock.module("@bloommd/ui", () => ({
   MindMapCanvas: nothing,
   ResizableEditor: nothing,
-  Toolbar: forwardRef(function Toolbar({ onSaveFile }: { onSaveFile: (doc: unknown) => Promise<unknown> }, _ref) {
+  Toolbar: forwardRef(function Toolbar({ onSaveFile, onReload }: { onSaveFile: (doc: unknown) => Promise<unknown>; onReload: () => Promise<void> }, _ref) {
+    reload = onReload;
     save = () => onSaveFile(useMindMapStore.getState().document);
     return null;
   }),
@@ -153,6 +157,8 @@ async function answer(url: string, init?: { method?: string; body?: string }): P
     return response;
   }
   if (path === "/api/mindmaps" && init?.method === "POST") return listRoute.POST(new Request(`http://localhost${url}`, { method: "POST", body: init.body, headers: { "Content-Type": "application/json", Origin: "http://localhost" } }));
+  if (path === "/api/config") return json({ syncUrl });
+  if (path === "/api/sync-ticket") return json({ websocketUrl: "ws://test/ws/a.md", permission: "write" });
   if (path === "/api/mindmaps") return json({ files: [{ filename: "a.md" }] });
   return json({});
 }
@@ -386,3 +392,41 @@ describe("save copy, file mode: the copy is a note of its own", () => {
     expect(queue.records.has("local:original-1")).toBe(true);
   });
 });
+
+// "Reload" replaces the document, which ends its sync session.
+for (const storageMode of ["file", "database"] as const) {
+  describe(`reload, ${storageMode} mode (#1213)`, () => {
+    const actions = useMindMapStore.getState();
+    let joins = 0;
+    const settle = async () => {
+      for (let i = 0; i < 10; i += 1) await tick();
+    };
+
+    beforeEach(async () => {
+      mode = storageMode;
+      syncUrl = "ws://test";
+      joins = 0;
+      // The session itself is not under test: only that the page asks for one.
+      useMindMapStore.setState({ connectSync: () => void (joins += 1), connectSyncUrl: () => void (joins += 1) });
+      await writeFile(join(root_, "a.md"), `---\nid: note-a\n---\n${note("Kind")}`);
+      await mount();
+    });
+
+    afterEach(() => {
+      syncUrl = undefined;
+      useMindMapStore.setState({ connectSync: actions.connectSync, connectSyncUrl: actions.connectSyncUrl });
+    });
+
+    test("the loaded note gets a sync session again", async () => {
+      await until(() => joins > 0);
+      await settle();
+      const before = joins;
+      await foreign(`---\nid: note-a\n---\n${note("Neu")}`);
+      await act(async () => reload());
+      await until(() => [...useMindMapStore.getState().document!.nodes.values()].some((node) => node.title === "Neu"));
+      await until(() => joins > before);
+      await settle();
+      expect(joins).toBe(before + 1);
+    });
+  });
+}

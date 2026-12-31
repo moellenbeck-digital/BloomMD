@@ -1427,7 +1427,11 @@ function HomeContent({
     // Load into the requested note only.
     const open = useMindMapStore.getState().document;
     if ((currentFileRef.current || open?.filePath) !== filename || open?.storage?.documentId !== current?.storage?.documentId) return;
-    if (!keepScreen()) setDocument(doc);
+    if (keepScreen()) return;
+    setDocument(doc);
+    // The new document has no session, and the same note does not rerun the effect that joins (#1213).
+    // The conflict dialog passes no argument: it must not bring the discarded edits back.
+    if (keepInput !== undefined) setSessionAttempt((attempt) => attempt + 1);
   }, [
     browserWorkspaceFiles,
     cloudWorkspace?.id,
@@ -3555,7 +3559,7 @@ function HomeContent({
                 : null
             }
             locale={locale}
-            onApplied={reload}
+            onApplied={() => reload(false)}
           />
         </>
       )}
@@ -4274,7 +4278,7 @@ function HomeContent({
                     }
                     locale={locale}
                     onApplied={async () => {
-                      await reload();
+                      await reload(false);
                       await refreshAgentActivity();
                     }}
                     mode="node"

@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Behoben (Agent-Werkzeuge): Ein Vorschlag zu bestehenden Knoten nennt diese in `nodes`, `updated` und `ids` jetzt mit den IDs, die sie in der Karte heute haben; Folgeaufrufe finden sie (Ticket 1270). / Fixed (agent tools): a proposal for existing nodes now names them in `nodes`, `updated` and `ids` with the ids they have in the map today, so follow-up calls find them (ticket 1270).
 - Geändert (Test-Infrastruktur): Der E2E-Fall `@t1298` (eigene offene Vorschläge, Badge, Sammelfreigabe) läuft nicht mehr gegen das Testsystem mit Auth-Bypass, wo er an der fehlenden Bestätigungsmail scheiterte, sondern gegen die Auth-Instanz (`bun run test:e2e:testsystem-auth --grep @t1298`, wie @t1297, @t1310 und @t1301); lokal und in der CI bleibt `bun run test:e2e:agent-gate`. Kein Produktcode (Ticket 1541) / Changed (test infrastructure): The E2E case `@t1298` (own open proposals, badge, bulk release) no longer runs against the test system with auth bypass, where it failed on the missing confirmation mail, but against the auth instance (`bun run test:e2e:testsystem-auth --grep @t1298`, like @t1297, @t1310 and @t1301); locally and in CI it stays `bun run test:e2e:agent-gate`. No product code (ticket 1541).
 
 ## [Web-App 0.8.0-develop.88, Marketing 0.8.0-develop.88, Sync 0.8.0-develop.88, Wiki-CLI 0.8.0-develop.88] - 30.12.2026

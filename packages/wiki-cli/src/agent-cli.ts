@@ -973,8 +973,8 @@ export async function dueSummary(service: KnowledgeService, days: number, now = 
  * `owner`. `NO_REPLY` when there is nothing, so a scheduled routine stays silent.
  */
 export async function staleSummary(service: KnowledgeService, days: number, now = new Date(), options: { withoutOwner?: boolean } = {}): Promise<string> {
-  const { stale, withoutOwner = [] } = await service.stale({ days, now, withoutOwner: options.withoutOwner });
-  if (stale.length === 0 && withoutOwner.length === 0) return "NO_REPLY";
+  const { stale, withoutOwner = [], unreadable = [] } = await service.stale({ days, now, withoutOwner: options.withoutOwner });
+  if (stale.length === 0 && withoutOwner.length === 0 && unreadable.length === 0) return "NO_REPLY";
   const line = (entry: (typeof stale)[number]) => `• ${entry.title}${entry.scope ? ` (${entry.scope})` : ""} – ${entry.path}${entry.status ? `, ${entry.status}` : ""}, ${entry.daysOverdue > 0 ? `seit ${entry.review_by} (${entry.daysOverdue} ${entry.daysOverdue === 1 ? "Tag" : "Tage"} überfällig)` : entry.daysOverdue === 0 ? "heute abgelaufen" : `läuft ab ${entry.stale_after}`}`;
   const expired = stale.filter((entry) => entry.daysOverdue >= 0);
   const expiring = stale.filter((entry) => entry.daysOverdue < 0);
@@ -983,5 +983,6 @@ export async function staleSummary(service: KnowledgeService, days: number, now 
     ...(expired.length ? ["", `Abgelaufen (${expired.length}):`, ...expired.map(line)] : []),
     ...(expiring.length ? ["", `Läuft in den nächsten ${days} ${days === 1 ? "Tag" : "Tagen"} ab (${expiring.length}):`, ...expiring.map(line)] : []),
     ...(withoutOwner.length ? ["", `Ohne owner (${withoutOwner.length}):`, ...withoutOwner.map((entry) => `• ${entry.title} – ${entry.path} (${entry.area})`)] : []),
+    ...(unreadable.length ? ["", `Nicht lesbar (${unreadable.length}):`, ...unreadable.map((entry) => `• ${entry.title} – ${entry.path}, ${entry.field === "frontmatter" ? "Kopf (YAML) nicht lesbar" : `${entry.field}: ${entry.value!.replace(/\s+/g, " ")}`}`)] : []),
   ].join("\n");
 }

@@ -107,10 +107,13 @@ describe("B: ein Lesefehler im gesperrten Bereich ändert die Antwort für erlau
     }
   });
 
-  test.skipIf(process.getuid?.() === 0)("ein Lesefehler auf einer erlaubten Seite bleibt ein Fehler, ohne Betriebssystem-Pfad", async () => {
+  test.skipIf(process.getuid?.() === 0)("ein Lesefehler auf einer erlaubten Nachbarseite lässt get_page nicht scheitern; die Seite selbst ist ein Fehler ohne Betriebssystem-Pfad", async () => {
     const root = await bundle();
     await chmod(join(root, "gesperrt", "kaputt.md"), 0o000);
-    const error = await callWikiAgentTool(root, "knowledge_wiki_get_page", { path: "offen/seite.md" }, { rights: rechte("leser", "read") }).then(() => null, (e: Error) => e);
+    const rights = rechte("leser", "read");
+    const nachbar = await callWikiAgentTool(root, "knowledge_wiki_get_page", { path: "offen/seite.md" }, { rights });
+    expect((nachbar.value as { content: string }).content).toContain("Text Offen.");
+    const error = await callWikiAgentTool(root, "knowledge_wiki_get_page", { path: "gesperrt/kaputt.md" }, { rights }).then(() => null, (e: Error) => e);
     expect(error).not.toBeNull();
     expect(error!.message).toContain("gesperrt/kaputt.md");
     expect(error!.message).not.toContain(root);

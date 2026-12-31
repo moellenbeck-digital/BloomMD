@@ -334,9 +334,7 @@ describe("keep my version as a copy, on the page (#1378)", () => {
     await act(async () => useMindMapStore.getState().renameNode(child.id, "Nur auf diesem Geraet"));
     await ticks();
     await act(async () => Socket.instances.at(-1)!.onclose?.({ code: 4014, reason: "document-conflict" }));
-    await ticks();
-    expect(queue.records.has("local:original-1")).toBe(true);
-    expect(shown("keep-copy-banner")).not.toBeNull();
+    await until(() => queue.records.has("local:original-1") && shown("keep-copy-banner") !== null);
   }
 
   test("out with one click: the copy is stored, the note is untouched, a reload stays clean, the copy opens", async () => {
@@ -513,8 +511,8 @@ describe("keep my version as a copy, database mode (#1378)", () => {
     await act(async () => useMindMapStore.getState().renameNode(child.id, "Nur auf diesem Geraet"));
     await ticks();
     await act(async () => Socket.instances.at(-1)!.onclose?.({ code: 4014, reason: "document-conflict" }));
-    await ticks();
-    expect(shown("keep-copy-button")).not.toBeNull();
+    // The banner follows the close after the provider's own saves: wait for it, not for a fixed time.
+    await until(() => shown("keep-copy-button") !== null);
   }
 
   test("out with one click: the copy is created through the sync server, the shared note is not written", async () => {

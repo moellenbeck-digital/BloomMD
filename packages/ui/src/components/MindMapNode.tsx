@@ -192,7 +192,9 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
           input.value = typed.text;
           input.setSelectionRange(typed.text.length, typed.text.length);
           setEditValue(typed.text);
-        } else input.select();
+        } else if (typed) input.select(); // a new node: typing replaces the default title
+        // Renaming keeps the old title: the next key adds to it instead of replacing it (#1262).
+        else input.setSelectionRange(input.value.length, input.value.length);
         return;
       }
       if (++attempts < 60) frame = requestAnimationFrame(focusInput);

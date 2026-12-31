@@ -2,32 +2,54 @@
  * Ticket #1301 — Remote-MCP: die Wissens-Werkzeuge als MCP-Server der Cloud (`POST <app>/mcp`, Streamable HTTP, zustandslos,
  * Agent-Token). Alle Fälle tragen @t1301.
  *
- * Läuft nicht gegen das Dateimodus-System (kein Workspace, kein Agent-Token), sondern mit eigener App und Postgres in der Suite
- * `bun run test:e2e:agent-gate` (`playwright.agent-gate-t599.config.ts`, braucht eine migrierte Wegwerf-Datenbank und den Sync-Server).
- * Die Config setzt die Grenzwerte niedrig: `BLOOMMD_MCP_RATE_LIMIT=12` (Anfragen je Minute und Token) und
- * `BLOOMMD_MCP_MAX_RESPONSE_BYTES=8000`; `BLOOMMD_MCP_SELF_URL` zeigt auf die App selbst.
+ * Läuft nicht gegen das Testsystem mit Auth-Bypass (kein Workspace, kein Agent-Token, keine Mail-Outbox), sondern
+ * - mit eigener App und Postgres in der Suite `bun run test:e2e:agent-gate` (`playwright.agent-gate-t599.config.ts`, braucht eine migrierte
+ *   Wegwerf-Datenbank und den Sync-Server; CI-Job `e2e-agent-gate`). Die Config setzt die Grenzwerte niedrig: `BLOOMMD_MCP_RATE_LIMIT=12`
+ *   (Anfragen je Minute und Token) und `BLOOMMD_MCP_MAX_RESPONSE_BYTES=8000`; `BLOOMMD_MCP_SELF_URL` zeigt auf die App selbst.
+ * - gegen die Auth-Instanz (`PLAYWRIGHT_BASE_URL=… PLAYWRIGHT_MAIL_OUTBOX=… bun run test:e2e:testsystem-auth --grep @t1301`,
+ *   `playwright.testsystem-auth.config.ts`, Mail-Outbox per HTTP wie bei @t1297). Die Grenzwerte einer fremden Instanz kann der Test nicht
+ *   lesen: Er nimmt sie aus `BLOOMMD_MCP_RATE_LIMIT` und `BLOOMMD_MCP_MAX_RESPONSE_BYTES` der Umgebung des Testlaufs (dieselben Werte, mit
+ *   denen die Instanz gestartet wurde). Fehlt ein Wert, wird der Schritt, der ihn braucht (K6: 429, K7: Größenlimit), mit Begründung
+ *   übersprungen (Schritt „… — übersprungen: …“ und Annotation im Bericht); alle anderen Schritte laufen.
+ *
+ * Konto, Workspaces und Tokens räumt `afterEach` immer weg, auch nach einem Fehler oder Zeitüberschreitung (eigener Kontext mit der
+ * gespeicherten Sitzung, nicht die Fixtures des Tests).
  *
  * Ein Konto, ein Team-Workspace (und ein zweiter), vier Agent-Tokens mit Rechten je Bereich. Die Kriterien des Tickets stehen als
  * Schritte (`K1` … `K8`) in einem Fall, damit nur ein Konto angelegt und gelöscht wird (Limit: 5 Löschungen je Stunde und IP).
  * Der Agent ruft nur `POST /mcp` auf, kein Browser, keine Sitzung. Die Oberfläche prüft der tester.
  */
-import { expect, test, type APIRequestContext, type APIResponse, type Page } from "@playwright/test";
+import { expect, request as playwrightRequest, test, type APIRequestContext, type APIResponse, type BrowserContext, type Page } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { clientAddressHeaders } from "./fixtures/client-address";
 import { latestLink } from "./fixtures/mail-outbox";
 import { WIKI_CLI } from "./learnings-w0-paths";
 
 const PASSWORD = "Testpass12345";
 const API_ORIGIN = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${process.env.PLAYWRIGHT_AGENT_GATE_PORT ?? "3599"}`;
-const RATE_LIMIT = Number(process.env.BLOOMMD_MCP_RATE_LIMIT ?? 12);
+
+/** A limit of the instance under test from the environment of the run; null = unknown (unset or not a positive integer). */
+function instanceLimit(name: string): number | null {
+  const value = Number(process.env[name]?.trim());
+  return Number.isInteger(value) && value >= 1 ? value : null;
+}
+const RATE_LIMIT = instanceLimit("BLOOMMD_MCP_RATE_LIMIT");
+const MAX_RESPONSE_BYTES = instanceLimit("BLOOMMD_MCP_MAX_RESPONSE_BYTES");
+// Bounds in which the steps can be driven: K6 sends up to 2 × limit + 1 calls; K7 seeds a map larger than the limit (and the small map must fit under it).
+const RATE_LIMIT_MAX = 300;
+const RESPONSE_BYTES_RANGE = { min: 2_000, max: 100_000 };
 const DOC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../docs/REMOTE-MCP.md");
 
 // Anmeldung und Registrierung zählen je Client-Adresse (Login: 10 je 15 Minuten). Die Suite teilt sich eine Adresse; weitere
 // Konten dieser Suite stoßen sonst an die Grenze und lassen fremde Fälle scheitern. Der Testserver (`next dev`) wertet
-// `X-Forwarded-For` aus, dieser Fall bekommt damit eine eigene Adresse.
-const OWN_SOURCE = { "X-Forwarded-For": `198.51.100.${1 + Math.floor(Math.random() * 250)}` };
+// `X-Forwarded-For` aus, dieser Fall bekommt damit eine eigene Adresse (eine Produktionsinstanz ignoriert den Header).
+const OWN_SOURCE = clientAddressHeaders();
+
+// Was der Fall angelegt hat; `afterEach` räumt es weg, auch wenn der Test abbricht oder die Zeit überschreitet.
+const created: { email: string; tokenIds: string[]; storageState: Awaited<ReturnType<BrowserContext["storageState"]>> | null } = { email: "", tokenIds: [], storageState: null };
 
 const json = () => ({ headers: { Origin: API_ORIGIN, "Content-Type": "application/json" } });
 
@@ -82,7 +104,30 @@ function cliToolNames(token: string, workspaceId: string): string[] {
   return answer!.result!.tools!.map((entry) => entry.name);
 }
 
+/** Ein Schritt, der mit Begründung übersprungen wird: steht in der Schrittliste und als Annotation im Bericht. */
+function skippedStep(title: string, reason: string): Promise<void> {
+  test.info().annotations.push({ type: "übersprungen", description: `${title}: ${reason}` });
+  return test.step(`${title} — übersprungen: ${reason}`, async () => undefined);
+}
+
 const map = (title: string, ...children: string[]) => `# ${title}\n\n${children.map((child) => `## ${child}\n`).join("\n")}`;
+
+test.afterEach(async () => {
+  if (!created.email) return;
+  const { email, tokenIds, storageState } = created;
+  created.email = "";
+  const api = await playwrightRequest.newContext({ baseURL: API_ORIGIN, ...(storageState ? { storageState } : {}) });
+  try {
+    // Die Anmeldung des Tests ist nie gelungen: noch einmal versuchen, damit das Konto nicht liegen bleibt.
+    if (!storageState) await api.post("/api/auth/login", { headers: { Origin: API_ORIGIN, ...OWN_SOURCE }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+    for (const tokenId of tokenIds) await api.delete("/api/account/access-tokens", { ...json(), data: { tokenId }, timeout: 20_000 }).catch(() => undefined);
+    // Workspaces, Karten und Tokens gehen mit dem Konto.
+    const removed = await api.post("/api/account/delete", { headers: { Origin: API_ORIGIN, ...OWN_SOURCE }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+    expect.soft(decodeURIComponent(removed?.headers().location ?? ""), `Aufräumen: Konto ${email} gelöscht (Status ${removed?.status() ?? "keine Antwort"}; Limit: 5 Löschungen je Stunde und IP)`).toContain("account=deleted");
+  } finally {
+    await api.dispose().catch(() => undefined);
+  }
+});
 
 test.describe("Remote-MCP (Cloud)", () => {
   test("@t1301 K1–K8 Remote-MCP: Werkzeuge wie der CLI-MCP, Rechte wie bei REST, 401/403/429, Größenlimit, Doku", async ({ page, request }) => {
@@ -96,13 +141,18 @@ test.describe("Remote-MCP (Cloud)", () => {
     const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN, ...OWN_SOURCE }, form: { name: "T1301 Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
     expect(signup.status()).toBe(303);
     expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
+    created.email = email;
+    created.tokenIds = [];
+    created.storageState = null;
     await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
+    await page.route("**/api/auth/verify-email*", (route) => route.continue({ headers: { ...route.request().headers(), ...OWN_SOURCE } }));
     await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
     await login(page, email);
+    created.storageState = await page.context().storageState();
     // Besitzer: Sitzung des Browsers. Agent: nur `request` ohne Cookies, nur das Token.
     const owner = page.request;
-    const tokenIds: string[] = [];
-    try {
+    const tokenIds = created.tokenIds;
+    {
       const workspace = async (name: string) => {
         const created = await owner.post("/api/workspaces", { ...json(), data: { name } });
         expect(created.status(), await created.text()).toBe(201);
@@ -131,7 +181,9 @@ test.describe("Remote-MCP (Cloud)", () => {
         expect(created.ok(), await created.text()).toBe(true);
       };
       await seed(note, map("Notiz", "Zahlenwort", "Zweiter Punkt"));
-      await seed(big, map("Gross", ...Array.from({ length: 60 }, (_, index) => `Fuellwort ${index} ${"lang ".repeat(30)}`.trim())));
+      // Größenlimit bekannt: die große Karte so wählen, dass ihre Antwort sicher darüber liegt (je Knoten rund 160 Zeichen).
+      const sizeLimit = MAX_RESPONSE_BYTES !== null && MAX_RESPONSE_BYTES >= RESPONSE_BYTES_RANGE.min && MAX_RESPONSE_BYTES <= RESPONSE_BYTES_RANGE.max ? MAX_RESPONSE_BYTES : null;
+      if (sizeLimit !== null) await seed(big, map("Gross", ...Array.from({ length: Math.ceil((sizeLimit * 1.5) / 160) }, (_, index) => `Fuellwort ${index} ${"lang ".repeat(30)}`.trim())));
       const ownerMap = async (filename: string) => {
         const response = await owner.get(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: { Origin: API_ORIGIN, "X-BloomMD-Workspace-ID": workspaceId } });
         expect(response.status(), await response.text()).toBe(200);
@@ -209,11 +261,15 @@ test.describe("Remote-MCP (Cloud)", () => {
         }
       });
 
-      await test.step("K6 über der Aufrufbegrenzung kommt 429 mit Retry-After", async () => {
+      const k6 = "K6 über der Aufrufbegrenzung kommt 429 mit Retry-After";
+      const rateLimit = RATE_LIMIT !== null && RATE_LIMIT <= RATE_LIMIT_MAX ? RATE_LIMIT : null;
+      if (rateLimit === null) {
+        await skippedStep(k6, RATE_LIMIT === null ? "Aufrufgrenze der Instanz unbekannt (BLOOMMD_MCP_RATE_LIMIT nicht gesetzt); sie lässt sich gegen ein fremdes System nicht steuern" : `Aufrufgrenze ${RATE_LIMIT} über ${RATE_LIMIT_MAX}: zu viele Anfragen für einen Testlauf`);
+      } else await test.step(k6, async () => {
         // Das Zeitfenster ist eine feste Minute: mit 2 × Limit + 1 Anfragen liegt in einem Fenster sicher eine über dem Limit.
         const statuses: number[] = [];
         let retryAfter: string | undefined;
-        for (let index = 0; index < RATE_LIMIT * 2 + 1; index += 1) {
+        for (let index = 0; index < rateLimit * 2 + 1; index += 1) {
           const response = await mcp(request, limited.token, workspaceId, rpc("ping", undefined, index + 1));
           statuses.push(response.status());
           if (response.status() === 429) {
@@ -228,7 +284,10 @@ test.describe("Remote-MCP (Cloud)", () => {
         expect((await mcp(request, reader.token, workspaceId, rpc("ping"))).status()).toBe(200);
       });
 
-      await test.step("K7 eine zu große Antwort wird ein Werkzeugfehler mit Hinweis statt der Daten", async () => {
+      const k7 = "K7 eine zu große Antwort wird ein Werkzeugfehler mit Hinweis statt der Daten";
+      if (sizeLimit === null) {
+        await skippedStep(k7, MAX_RESPONSE_BYTES === null ? "Größenlimit der Instanz unbekannt (BLOOMMD_MCP_MAX_RESPONSE_BYTES nicht gesetzt); es lässt sich gegen ein fremdes System nicht steuern" : `Größenlimit ${MAX_RESPONSE_BYTES} Byte außerhalb von ${RESPONSE_BYTES_RANGE.min}–${RESPONSE_BYTES_RANGE.max}: die Karte dafür wäre zu klein oder zu groß für den Test`);
+      } else await test.step(k7, async () => {
         const large = await tool(request, proposer.token, workspaceId, "bloommd_get_map", { path: big });
         expect(large.isError, large.text.slice(0, 300)).toBe(true);
         expect(large.text).toContain("bloommd_get_node");
@@ -257,10 +316,6 @@ test.describe("Remote-MCP (Cloud)", () => {
         }
         expect(readFileSync(path.resolve(path.dirname(DOC), "OPENCLAW-WORKSPACE-AGENT.md"), "utf8")).toContain("REMOTE-MCP.md");
       });
-    } finally {
-      for (const tokenId of tokenIds) await owner.delete("/api/account/access-tokens", { ...json(), data: { tokenId }, timeout: 20_000 }).catch(() => undefined);
-      const removed = await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN, ...OWN_SOURCE }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
-      expect.soft(decodeURIComponent(removed?.headers().location ?? ""), `Aufräumen: Konto gelöscht (Status ${removed?.status() ?? "keine Antwort"}; Limit: 5 Löschungen je Stunde und IP)`).toContain("account=deleted");
     }
   });
 });

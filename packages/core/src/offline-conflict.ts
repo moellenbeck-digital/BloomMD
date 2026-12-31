@@ -112,6 +112,22 @@ function withoutEmptyRelations(metadata: MindMapNodeMetadata | undefined): MindM
   return rest;
 }
 
+/**
+ * Whether `node` shows everything the device changed since `before`; a field the device left alone is
+ * not its own, whatever the room made of it. Without `before` all of the device's node counts.
+ */
+function nodeShows(node: MindMapNode, device: MindMapNode, before: MindMapNode | undefined): boolean {
+  const shows = (wanted: unknown, held: unknown, start: unknown) =>
+    deepEqual(wanted, held) || (before !== undefined && deepEqual(wanted, start));
+  const fields = ({ metadata }: Pick<MindMapNode, "metadata">) => metadataWithoutStamp(withoutEmptyRelations(metadata));
+  const own = fields(device);
+  const held = fields(node);
+  const start = before ? fields(before) : {};
+  return shows(device.title, node.title, before?.title)
+    && shows(device.content, node.content, before?.content)
+    && Object.keys({ ...own, ...held }).every((key) => shows(own[key], held[key], start[key]));
+}
+
 /** The room's metadata with every field the client changed against the base; without `updatedAt`. */
 function mergeMetadata(
   base: MindMapNodeMetadata | undefined,
@@ -868,7 +884,12 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       const before = start.nodes.get(id);
       if (before && same(before, local)) continue;
       saved ??= { local: savedNodes(localDocument), room: savedNodes(serverDocument) };
-      if (same({ ...saved.local.get(id)!, metadata: local.metadata }, { ...saved.room.get(id)!, metadata: current.metadata })) continue;
+      // A running merge writes the metadata the device changed into a node whose text it holds unchanged.
+      const base = baseDocument.nodes.get(id);
+      const metadata = changed && base && localUnchanged.has(id)
+        ? mergeMetadata(base.metadata, local.metadata, current.metadata)
+        : current.metadata;
+      if (nodeShows({ ...saved.room.get(id)!, metadata }, { ...saved.local.get(id)!, metadata: local.metadata }, before)) continue;
       if (copies.some((copy) => copy.originalId === id && copy.title === local.title && copy.content === local.content
         && deepEqual(values(serverDocument.nodes.get(copy.id)!.metadata), values(local.metadata)))) continue;
       unseen.push({ nodeId: id, local: nodeText(current), server: { ...nodeText(local), metadata: local.metadata } });

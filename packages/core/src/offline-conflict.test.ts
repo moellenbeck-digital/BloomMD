@@ -1322,6 +1322,46 @@ describe("what a device brings into an entry the room has written anew (#1567, #
     expect(node(server, copy[0]!.id).metadata).toMatchObject({ kind: "task", status: "done" });
   });
 
+  test.each([
+    ["a status", { kind: "task", status: "done" }],
+    ["status and due date", { kind: "task", status: "done", due: "2027-01-15" }],
+  ] as const)("%s set offline goes into the node without a second copy of the task", (_name, metadata) => {
+    const { server, device, plan } = shared();
+    rewrite(server);
+    yUpdateNodeMetadata(device, "alpha", metadata);
+    merge(plan);
+    expect(node(server, "alpha").metadata).toMatchObject(metadata);
+    expect(copies(server)).toEqual([]);
+  });
+
+  test("a status set offline needs no copy of the old title after the room renamed the node", () => {
+    const { server, device, plan } = shared();
+    rewrite(server, (document) => { document.nodes.get("alpha")!.title = "Alpha neu"; });
+    yUpdateNodeMetadata(device, "alpha", { kind: "task", status: "done" });
+    merge(plan);
+    expect(node(server, "alpha").title).toBe("Alpha neu");
+    expect(node(server, "alpha").metadata).toMatchObject({ kind: "task", status: "done" });
+    expect(copies(server)).toEqual([]);
+  });
+
+  test("a status that had reached the old entry stays on a copy when the room renamed the node", () => {
+    const { server, device, plan, deliver } = shared();
+    rewrite(server, (document) => { document.nodes.get("alpha")!.title = "Alpha neu"; });
+    yUpdateNodeMetadata(device, "alpha", { kind: "task", status: "done" });
+    deliver();
+    merge(plan);
+    expect(listConflictCopies(yDocToDocument(server))).toHaveLength(1);
+  });
+
+  test("a merge running for another node adds no copy of an entry the device did not touch", () => {
+    const { server, device, plan } = shared();
+    rewrite(server, (document) => { document.nodes.get("alpha")!.content = "vom Raum"; });
+    yRenameNode(device, "beta", "Beta vom Gerät");
+    merge(plan);
+    expect(node(server, "beta").title).toBe("Beta vom Gerät");
+    expect(copies(server)).toEqual([]);
+  });
+
   test("a device with nothing of its own gets no copy after a full write changed the node", () => {
     const { server, plan } = shared();
     rewrite(server, (document) => { document.nodes.get("alpha")!.content = "vom Raum"; });

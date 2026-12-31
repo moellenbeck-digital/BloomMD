@@ -4,7 +4,7 @@ export interface ExternalOpenDeps {
   /** The webview saves and then takes no input until the new workspace arrives. */
   holdView: () => Promise<{ saved: boolean }>;
   /** Nothing is going to arrive: the webview takes input again. */
-  releaseView: () => void;
+  releaseView: (reason?: "no-answer") => void;
   onBlocked: () => void;
 }
 
@@ -21,13 +21,16 @@ export function createExternalOpenGate(deps: ExternalOpenDeps) {
       return true;
     }
     let saved = false;
+    // Without an answer the view cannot tell by itself that nothing was opened (#1379).
+    let reason: "no-answer" | undefined;
     try {
       saved = (await deps.holdView()).saved;
     } catch (error) {
+      reason = "no-answer";
       console.error("[BloomMD] The open note could not be saved before opening another file:", error instanceof Error ? error.message : "unknown error");
     }
     if (!saved) {
-      deps.releaseView();
+      deps.releaseView(reason);
       deps.onBlocked();
       return false;
     }

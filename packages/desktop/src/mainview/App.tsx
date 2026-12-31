@@ -1022,47 +1022,53 @@ export function App() {
     const pending = fileConflict;
     if (!pending) return;
     setFileConflict(null);
+    // Loading drops what is on screen, including what was typed after the refused save: keep that.
+    const currentMine = async () => {
+      const { document: open, editRevision, savedRevision } = useMindMapStore.getState();
+      return open?.filePath === pending.filePath && editRevision > savedRevision
+        ? (await serializeMindmap({ ...open, nodes: Object.fromEntries(open.nodes) })).markdown
+        : pending.mine;
+    };
+    const copyName = () => pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
+    let { mine } = pending;
     try {
-      if (resolution === "keep-mine") {
-        // Replaces only the version the dialog showed, a later change is asked about again (#1344).
-        // Nothing shown means the file was gone: then nothing may have taken its place.
-        const baseRevisions = pending.theirs === "" ? [] : [fileRevisionOf(pending.filePath, pending.theirs)];
-        const saved = await saveMindmap(pending.filePath, pending.mine, pending.storage, { baseRevisions });
-        if (!saved.success) return setFileConflict(saved.conflict ? { ...pending, theirs: saved.conflict.markdown } : pending);
-      }
-      if (resolution === "save-copy") {
-        const copy = pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
-        await createMindmap(copy, withNewDocumentId(pending.mine));
-        await refreshFileList();
-        // Deleted or renamed elsewhere: there is nothing to load, so continue in the copy.
-        if (pending.theirs === "") return await loadFile(copy, false, true);
-      }
-      if (resolution === "reload") {
-        // No input until the stored version is shown: it would be dropped without a backup (#1322).
-        return await lockInput(async () => {
-          // A save that ended just now may have asked again.
-          setFileConflict(null);
+      // No input until the chosen version is stored and shown: it would be dropped (#1322, #1557).
+      await lockInput(async () => {
+        // A save that ended just now may have asked again.
+        setFileConflict(null);
+        if (resolution === "reload") {
           // The read throws for a deleted file.
           await openMindmap(pending.filename);
-          // Loading drops "mine", including what was typed after the refused save: keep it first.
-          const { document: open, editRevision, savedRevision } = useMindMapStore.getState();
-          const mine = open?.filePath === pending.filePath && editRevision > savedRevision
-            ? (await serializeMindmap({ ...open, nodes: Object.fromEntries(open.nodes) })).markdown
-            : pending.mine;
+          mine = await currentMine();
           const backup = await backupNote(pending.filePath, mine);
           // No history to add to: keep it as a copy instead.
           if (!backup.success) {
-            await createMindmap(pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, withNewDocumentId(mine));
+            await createMindmap(copyName(), withNewDocumentId(mine));
             await refreshFileList();
           }
-          await loadFile(pending.filename, false, true);
-        });
-      }
-      // Loaded without saving first: "mine" is stored or copied by now.
-      await loadFile(pending.filename, false, true);
+        } else {
+          mine = await currentMine();
+        }
+        if (resolution === "keep-mine") {
+          // Replaces only the version the dialog showed, a later change is asked about again (#1344).
+          // Nothing shown means the file was gone: then nothing may have taken its place.
+          const baseRevisions = pending.theirs === "" ? [] : [fileRevisionOf(pending.filePath, pending.theirs)];
+          const saved = await saveMindmap(pending.filePath, mine, pending.storage, { baseRevisions });
+          if (!saved.success) return setFileConflict({ ...pending, mine, theirs: saved.conflict?.markdown ?? pending.theirs });
+        }
+        if (resolution === "save-copy") {
+          const copy = copyName();
+          await createMindmap(copy, withNewDocumentId(mine));
+          await refreshFileList();
+          // Deleted or renamed elsewhere: there is nothing to load, so continue in the copy.
+          if (pending.theirs === "") return await loadFile(copy, false, true);
+        }
+        // Loaded without saving first: "mine" is stored or copied by now.
+        await loadFile(pending.filename, false, true);
+      });
     } catch (error) {
       console.error("[BloomMD] Resolving the file conflict failed:", error);
-      setFileConflict(pending);
+      setFileConflict({ ...pending, mine });
     }
   }, [fileConflict, loadFile, lockInput, refreshFileList]);
 

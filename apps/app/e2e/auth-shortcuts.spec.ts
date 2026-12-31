@@ -474,7 +474,7 @@ test.describe("discoverable workflows", () => {
     const stamp = Date.now();
     const filename = `e2e-tab-one-node-${stamp}.md`;
     const title = `E2E Tab One Node ${stamp}`;
-    const name = `Rückruf Frau Schulz ${stamp}`;
+    const name = `Anruf Frau Schulz ${stamp}`;
     const email = uniqueEmail("tab-one-node");
     await createAccount(request, email);
     await createMindmapFixture(request, filename, title);

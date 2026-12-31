@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { parseFile, renameNode, serializeToMarkdown } from "@bloommd/core/browser";
-import { BrowserWorkspace, readFolderNotes } from "./browser-workspace";
+import { BrowserWorkspace, FolderFileChangedError, readFolderNotes, rereadAfterFolderConflict, resolveFolderConflict } from "./browser-workspace";
 
 /**
  * Minimal stand-ins for the File System Access API.
@@ -401,5 +401,88 @@ describe("saving into the folder", () => {
 
     expect([...new TextEncoder().encode(written[0]).slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     expect(written).toEqual([before.replace("## Alt", "## Neu")]);
+  });
+});
+
+/** A file that other programs can change between two reads, like a real one. */
+function diskFile(name: string, text: string) {
+  const disk = { text };
+  const handle = {
+    ...fileHandle(name, text),
+    getFile: async () => ({ text: async () => disk.text, arrayBuffer: async () => new TextEncoder().encode(disk.text).slice().buffer }),
+    createWritable: async () => ({ written: [] as string[], async write(value: string) { disk.text = value; }, async close() {}, async abort() {} }),
+  };
+  return { disk, handle };
+}
+
+describe("a folder file changed by another program (#1285)", () => {
+  const opened = async () => {
+    const file = diskFile("a.md", "# A\n");
+    const root = directoryHandle("w", [["a.md", file.handle]]);
+    const workspace = new BrowserWorkspace(root as unknown as FileSystemDirectoryHandle);
+    await workspace.refresh();
+    workspace.adopt("a.md", await workspace.read("a.md"));
+    return { ...file, root, workspace };
+  };
+  const refused = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => error);
+
+  test("saving refuses and keeps the other change; own saves stay possible", async () => {
+    const { disk, workspace } = await opened();
+    await workspace.write("a.md", "# A\n\n## eins\n");
+    await workspace.write("a.md", "# A\n\n## zwei\n");
+    disk.text = "# A\n\n## fremd\n";
+    // Reading alone (folder map, search) does not count as having seen the change.
+    await workspace.read("a.md");
+    expect(await refused(workspace.write("a.md", "# A\n\n## meins\n"))).toBeInstanceOf(FolderFileChangedError);
+    expect(disk.text).toBe("# A\n\n## fremd\n");
+  });
+
+  test("keep mine replaces only the version shown, a later change is asked about again", async () => {
+    const { disk, workspace } = await opened();
+    disk.text = "# A\n\n## fremd\n";
+    const conflict = { path: "a.md", mine: "# A\n\n## meins\n", theirs: disk.text };
+    disk.text = "# A\n\n## noch neuer\n";
+    expect(await refused(resolveFolderConflict(workspace, conflict, "keep-mine"))).toBeInstanceOf(FolderFileChangedError);
+    await resolveFolderConflict(workspace, { ...conflict, theirs: disk.text }, "keep-mine");
+    expect(disk.text).toBe(conflict.mine);
+  });
+
+  test("save a copy and reload leave the other change in the file", async () => {
+    const { disk, root, workspace } = await opened();
+    disk.text = "# A\n\n## fremd\n";
+    const conflict = { path: "a.md", mine: "# A\n", theirs: disk.text };
+    await resolveFolderConflict(workspace, conflict, "reload");
+    await resolveFolderConflict(workspace, conflict, "save-copy").catch(() => undefined);
+    expect(root.created.some((name) => /^a-kopie-\d+\.md$/.test(name))).toBe(true);
+    expect(disk.text).toBe("# A\n\n## fremd\n");
+  });
+});
+
+describe("reading the file again after the conflict dialog (#1285)", () => {
+  const run = async (resolution: "reload" | "keep-mine" | "save-copy", fails: boolean) => {
+    const steps: string[] = [];
+    await rereadAfterFolderConflict(resolution, {
+      markSaved: () => steps.push("saved"),
+      hold: () => {
+        steps.push("hold");
+        return () => steps.push("release");
+      },
+      reread: async () => {
+        steps.push("read");
+        if (fails) throw new Error("gone");
+      },
+    }).catch(() => steps.push("failed"));
+    return steps;
+  };
+
+  test("reload never counts the own version as saved, also when reading fails", async () => {
+    expect(await run("reload", true)).toEqual(["hold", "read", "release", "failed"]);
+    expect(await run("reload", false)).toEqual(["hold", "read", "release"]);
+  });
+
+  test("keep mine and save a copy have stored the own version before reading", async () => {
+    for (const resolution of ["keep-mine", "save-copy"] as const) {
+      expect(await run(resolution, true)).toEqual(["saved", "hold", "read", "release", "failed"]);
+    }
   });
 });

@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Behoben (Web-App): Lehnt der Server das Speichern mit 409 oder 503 ohne Fehlercode ab, zeigt die App seine Meldung statt an „Body already used“ zu scheitern. Die Eingabe bleibt stehen (Ticket 1424). / Fixed (web app): when the server refuses a save with 409 or 503 without an error code, the app shows its message instead of failing with “Body already used”. The input stays (ticket 1424).
 - Behoben (Desktop): Der Import ersetzt keine vorhandene Notiz mehr. Ist der Name belegt, entsteht „Name (1).md“ und so weiter (Ticket 1483). / Fixed (desktop): importing no longer replaces an existing note. If the name is taken, it becomes “Name (1).md” and so on (ticket 1483).
 - Neu (Agent-Werkzeuge, Suche): `bloommd_search` hat `onlyReleased`, `agent search` hat `--nur-freigegeben`: nur freigegebene und gültige Karten, in allen Modi vor der Trefferkappung aussortiert. / New (agent tools, search): `onlyReleased` (`--nur-freigegeben`) keeps only released, valid maps, in every mode, before the limit on hits.
 - Neu (Agent-Werkzeuge): `bloommd_stale` und `agent stale` nennen Karten, deren `review_by`, `stale_after` oder YAML-Kopf nicht lesbar ist; `bloommd_get_map` nennt `freigegeben_von` und `freigegeben_am`; `bloommd_release_list` kann seitenweise antworten (`limit`, `cursor`). / New (agent tools): the stale list names maps with an unreadable review date or head; get_map names who released a map and when; the release list can be paged.

@@ -175,6 +175,7 @@ const appCopy = {
     noSessionNotFound:
       "Noch nicht gespeichert: Die Notiz wurde nicht gefunden. Sichere deine Eingabe, bevor du die Seite verlässt.",
     reloadKept: "Nicht neu geladen, damit deine inzwischen gemachte Eingabe erhalten bleibt.",
+    saveRefused: "Nicht gespeichert: Der Server hat die Änderung abgelehnt (HTTP %status%). Deine Eingabe bleibt hier, bitte erneut speichern.",
     syncFailed:
       "Dieses Dokument konnte nicht über die aktive Sync-Sitzung gespeichert werden. Bitte Verbindung prüfen und erneut versuchen.",
     quotaReached:
@@ -255,6 +256,7 @@ const appCopy = {
     noSessionNotFound:
       "Your changes are not saved: the note was not found. Keep a copy of your input before you leave the page.",
     reloadKept: "Not reloaded, so that what you typed meanwhile is kept.",
+    saveRefused: "Not saved: the server refused the change (HTTP %status%). Your input stays here, please save again.",
     syncFailed:
       "This document could not be saved through the active sync session. Check the connection and try again.",
     quotaReached:
@@ -979,8 +981,10 @@ function HomeContent({
       if (response.status === 409 || response.status === 503) {
         // Someone else saved first. Hand the user the other version instead of an error string —
         // "reload before saving again" throws away their work without showing what they would lose.
-        const payload = (await response.json()) as {
+        // The body can be read only once, and a proxy may answer with a page instead of JSON (#1424).
+        const payload = ((await response.json().catch(() => null)) ?? {}) as {
           code?: string;
+          error?: string;
           conflict?: { markdown: string; version: number | null };
         };
         if (
@@ -1009,6 +1013,8 @@ function HomeContent({
           });
           return "blocked";
         }
+        showNotice(payload.error || copy.saveRefused.replace("%status%", String(response.status)), doc.rootId);
+        return "blocked";
       }
       if (!response.ok) throw new Error(await response.text());
       const result = (await response.json()) as {
@@ -1036,7 +1042,7 @@ function HomeContent({
       }
       return saved();
     },
-    [browserWorkspaceFiles, copy.derived, copy.quotaReached, copy.syncActive, copy.syncFailed, showNotice],
+    [browserWorkspaceFiles, copy.derived, copy.quotaReached, copy.saveRefused, copy.syncActive, copy.syncFailed, showNotice],
   );
 
   // Saves run one after the other, so that each names the version the one before it wrote (#1251).

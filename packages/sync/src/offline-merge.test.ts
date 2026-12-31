@@ -14,6 +14,7 @@ import {
   yDocToDocument,
   yRenameNode,
   yAddNode,
+  yUpdateContentDiff,
 } from "@bloommd/core";
 import { handleSyncMessage, isReadOnlyMessageAllowed, releaseAwarenessClients } from "./sync-handler";
 import { MSG_DEVICE, MSG_RECONCILE, sanitizeDeviceLabel, trackNodeAuthors } from "./offline-merge";
@@ -471,6 +472,46 @@ describe("offline merge on the server", () => {
     expect(sanitizeDeviceLabel("  Mein (Laptop)\n 2 ")).toBe("Mein Laptop 2");
     expect(sanitizeDeviceLabel("()")).toBe("unbekanntes Gerät");
     expect(sanitizeDeviceLabel("x".repeat(100))).toHaveLength(40);
+  });
+
+  // A full write of the room (API save, restore) writes every entry anew (#1567, #1568).
+  test("a deletion in a node the room has written anew arrives as a conflict copy (#1567)", () => {
+    const { server, room, wsA } = scenario();
+    const write = (content: string) => {
+      const document = yDocToDocument(server);
+      document.nodes.get("alpha")!.content = content;
+      documentToYDoc(document, server);
+    };
+    write("alt");
+    const base = Y.encodeStateAsUpdate(server);
+    const device = replica(server);
+    yUpdateContentDiff(device, "alpha", "alt", "al");
+    write("vom Raum");
+    handleSyncMessage(server, reconcileMessage("Gerät A", base, Y.encodeStateAsUpdate(device)), wsA, room);
+    expect(yDocToDocument(server).nodes.get("alpha")!.content).toBe("vom Raum");
+    expect(listConflictCopies(yDocToDocument(server))).toMatchObject([{ originalId: "alpha", content: "al", device: "Gerät A" }]);
+    device.destroy();
+  });
+
+  test("input that reaches the room after a full write and moves the base on arrives as a copy (#1568)", () => {
+    const { server, room, wsA } = scenario();
+    const base = Y.encodeStateAsUpdate(server);
+    const before = yDocToDocument(server);
+    const device = replica(server);
+    const log: Uint8Array[] = [];
+    device.on("update", (update: Uint8Array) => log.push(update));
+    yRenameNode(device, "alpha", "Alpha typed");
+    documentToYDoc(before, server);
+    for (const update of log) Y.applyUpdate(server, update);
+    room.offline!.sharedHistory = new WeakSet([wsA]);
+    const message = encoding.createEncoder();
+    encoding.writeUint8Array(message, reconcileMessage("Gerät A", base, Y.encodeStateAsUpdate(device)));
+    encoding.writeVarUint(message, log.length);
+    for (const update of log) encoding.writeVarUint8Array(message, update);
+    handleSyncMessage(server, encoding.toUint8Array(message), wsA, room);
+    expect(yDocToDocument(server).nodes.get("alpha")!.title).toBe("Alpha");
+    expect(listConflictCopies(yDocToDocument(server))).toMatchObject([{ title: "Alpha typed", device: "Gerät A" }]);
+    device.destroy();
   });
 
   test("disconnecting forgets the device", () => {

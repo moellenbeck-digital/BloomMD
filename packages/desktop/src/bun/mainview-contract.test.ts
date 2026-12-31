@@ -191,7 +191,7 @@ describe("desktop mainview contract", () => {
     expect(importSource).toContain("content = importOpml(content).markdown;");
     expect(main).toContain("const filename = sanitizeMarkdownFilename(sourceName);");
     expect(main).toContain("await saveExportFile(Utils.paths.downloads, filename, dataBase64)");
-    expect(main).toContain("const destPath = resolveMarkdownPath(bloommdDir, filename); const doc = parseFile(destPath, content); await localStore.write(doc);");
+    expect(main).toContain("const doc = await importLocalMindmap(bloommdDir, filename, content);");
     expect(main).toContain("const nextWatcher = watchWorkspace(bloommdDir,");
     expect(main).toContain("if (watcher !== nextWatcher) return;");
   });

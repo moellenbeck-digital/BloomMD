@@ -21,7 +21,7 @@ import { GATE_NOTHING_NEW_MAX } from "@bloommd/core/agent-gate-finish";
 import { GateAccessDeniedError, GATE_LIMIT_DEFAULT, GATE_LIMIT_MAX, GATE_TEXT_MAX, parseGateFinishInput, parseGateStartInput } from "./agent-gate";
 import { KnowledgeService } from "./knowledge-service";
 import { CloudKnowledgeStore, nodeStateFiles, VaultKnowledgeStore, writeAccessConfig, type AgentAccessConfig } from "./knowledge-store";
-import { accessScope, AccessAudit, AGENT_KEY_ENV, GuardedVaultStore, readAgentsFile, readLegacyRights, resolveVaultIdentity, setAgentRights, setWithoutKey, VaultAgentsError } from "./vault-agents";
+import { accessScope, AccessAudit, AGENT_KEY_ENV, GuardedVaultStore, readAgentsFile, readLegacyRights, resolveVaultIdentity, setAgentRights, setWithoutKey, VaultAgentsError, isBoundToPerson, ON_BEHALF_ENV, ownerViewRefusal, setOnlyOnBehalf } from "./vault-agents";
 import { releaseAsPerson } from "./release-as-person";
 import { runMcpServer } from "./mcp";
 import { compareStands, createStand, exportStand, importStand, listStands, resetToStand, showStand, STAND_COMMANDS, StandError, standContent, type StandContext } from "./agent-stand";
@@ -130,6 +130,14 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         sperrt sie). Cloud: ein Token ohne gesetzte Rechte hat kein; ein früher als propose geltendes Token
         ohne Eintrag bekommt propose nur mit ausdrücklichem „agent setup --cloud … --agent <name> --access propose“.
   agent rights <ziel> [--agent <name|id>]   Aktuelle Rechte anzeigen (Vault: eines Agenten oder aller)
+  agent nur-im-auftrag <vault> --agent <name> an|aus
+        Nur Owner, nur Vault: der Schlüssel dieses Agenten gilt nur noch in einem Prozess, der an eine Person
+        gebunden ist. Ohne Bindung liest und schreibt er nichts.
+        Bindung: wer den Prozess startet, setzt BLOOMMD_IM_AUFTRAG=<name aus agents.json> (gilt für agent mcp,
+        wiki mcp und die CLI-Lesebefehle, nie als Werkzeug-Argument). Gebunden wird nur gelesen, und nur was
+        Schlüssel und Person beide lesen dürfen; ein unbekannter oder leerer Name liest nichts. Befehle des
+        Owners und --cloud stehen gebunden nicht zur Verfügung. Die Bindung beschränkt nicht, wer die
+        Vault-Dateien lesen oder die Umgebung des Prozesses setzen darf.
   agent proposals <ziel>                    Offene Vorschläge des Agenten
   agent approve <ziel> <id> [--reviewer <name>] [--overwrite]
   agent reject <ziel> <id> [--reviewer <name>] [--reason <text>]
@@ -306,6 +314,7 @@ async function announceLegacy(rest: string[], service: KnowledgeService): Promis
  * positional argument. Returns the service and the remaining positional arguments.
  */
 async function ownerTarget(rest: string[], params: string[]): Promise<{ service: KnowledgeService; args: string[] }> {
+  await requireOwnerView(params[0]);
   const cloud = flag(rest, "--cloud");
   if (cloud) {
     // Rights, proposals and the log are on the server; every command needs the owner's token.
@@ -314,6 +323,28 @@ async function ownerTarget(rest: string[], params: string[]): Promise<{ service:
     return { service, args: params };
   }
   return { service: vaultService(params[0]), args: params.slice(1) };
+}
+
+/** The owner's view of a vault is not for a bound process, nor for a key marked `nurImAuftrag`. */
+async function requireOwnerView(dir: string | undefined): Promise<void> {
+  const refusal = await ownerViewRefusal(dir === undefined ? undefined : resolve(dir));
+  if (refusal) throw new AgentUsageError(refusal);
+}
+
+/** `agent nur-im-auftrag <vault> --agent <name> an|aus`: only the owner, so never with an agent key or in a bound process. */
+async function runOnlyOnBehalf(rest: string[], params: string[]): Promise<number> {
+  if (process.env[AGENT_KEY_ENV] !== undefined || isBoundToPerson()) throw new AgentUsageError(`Nur der Owner setzt nurImAuftrag: ${AGENT_KEY_ENV} und ${ON_BEHALF_ENV} dürfen nicht gesetzt sein. Nichts wurde geändert.`);
+  const name = flagValue(rest, "--agent");
+  const [vault, value, ...more] = params;
+  if (!vault || !name || (value !== "an" && value !== "aus") || more.length > 0) throw new AgentUsageError("Aufruf: agent nur-im-auftrag <vault> --agent <name> an|aus");
+  try {
+    const record = await setOnlyOnBehalf(join(resolve(vault), ".bloommd"), name, value === "an");
+    console.log(JSON.stringify({ ok: true, agent: record.name, nurImAuftrag: record.nurImAuftrag === true }, null, 2));
+    return 0;
+  } catch (error) {
+    if (error instanceof VaultAgentsError) throw new AgentUsageError(error.message);
+    throw error;
+  }
 }
 
 /** The agent token an owner command is about: `--agent <name|id>`, or the only one in the workspace. */
@@ -371,11 +402,14 @@ export const learningDeps: LearningDeps = {
 export async function runAgentCli(args: string[], version: string): Promise<number> {
   const [command, ...rest] = args;
   const params = positional(rest);
+  if (isBoundToPerson() && rest.includes("--cloud")) throw new AgentUsageError(`${ON_BEHALF_ENV} gilt nur für einen Vault. Mit --cloud läuft der Befehl in einem gebundenen Prozess nicht.`);
   // `agent stale <ordner>` stays the plain-text routine; with --vault or --json (and for --help) it is the JSON command.
   if (isLearningCommand(command) && (command !== "stale" || rest.some((arg) => arg === "--vault" || arg === "--json" || arg === "--help" || arg === "-h"))) {
     return accessScope(`agent ${command}`, () => runLearningCommand(command!, rest, learningDeps));
   }
   switch (command) {
+    case "nur-im-auftrag":
+      return runOnlyOnBehalf(rest, params);
     case "mcp": {
       const name = flag(rest, "--name") ?? "Agent";
       const targets: KnowledgeTargets = {};
@@ -502,6 +536,7 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       const limit = flagValue(rest, "--limit");
       const vault = flagValue(rest, "--vault");
       // As for `tasks`: `--vault` is the agent's form (its key limits the result), the folder is the owner's view.
+      if (vault === undefined) await requireOwnerView(positional(rest)[0]);
       const service = vault !== undefined ? await agentVaultService(vault, "Owner (CLI)") : vaultService(positional(rest)[0]);
       console.log(JSON.stringify(await accessScope("agent changed", () => service.changedMaps({ since, area: flagValue(rest, "--area"), limit: limit === undefined ? undefined : Number(limit), cursor: flagValue(rest, "--cursor") })), null, 2));
       return 0;
@@ -615,7 +650,7 @@ const PERSON_FLAGS = ["--als", "--anzeige", "--version"] as const;
 /** `agent freigabe freigeben|ablehnen <vault> <pfad> --als … --anzeige … --version …` (#1475), see `release-as-person.ts`. */
 async function runReleaseAsPerson(sub: string | undefined, args: string[]): Promise<number> {
   // First of all: any set key, also an empty or wrong one, means an agent.
-  if (process.env[AGENT_KEY_ENV] !== undefined) {
+  if (process.env[AGENT_KEY_ENV] !== undefined || isBoundToPerson()) {
     console.log(JSON.stringify({ ok: false, code: "nur_owner", message: `Für eine Person entscheidet nur der Owner: ${AGENT_KEY_ENV} darf nicht gesetzt sein.` }, null, 2));
     return 1;
   }
@@ -661,8 +696,9 @@ async function standContext(values: Map<string, string>): Promise<StandContext> 
   const vault = values.get("--vault");
   if (!vault) throw new AgentUsageError("Ziel fehlt: --vault <ordner> oder --cloud <url> [--workspace <id>].");
   const key = process.env[AGENT_KEY_ENV];
-  // As for the search (#668): only without the variable is the caller the person. Every key, even an unknown or empty one, is an agent.
-  if (key === undefined) {
+  // As for the search (#668): only without the variable is the caller the person. Every key, even an unknown or empty one, is an
+  // agent, and so is every call of a process bound to a person.
+  if (key === undefined && !isBoundToPerson()) {
     const service = vaultService(vault);
     return { service, store: service.store, owner: true };
   }
@@ -879,7 +915,7 @@ async function runVaultRights(rest: string[], stateDir: string): Promise<number>
   const file = await readAgentsFile(files).catch((error: unknown) => {
     throw new AgentUsageError(error instanceof Error ? error.message : String(error));
   });
-  const view = (agent: (typeof file.agents)[number]) => ({ agent: agent.name, access: agent.access, areas: agent.areas, schluesselAusgestellt: agent.keyIssuedAt, rechteGeaendert: agent.updatedAt });
+  const view = (agent: (typeof file.agents)[number]) => ({ agent: agent.name, access: agent.access, areas: agent.areas, nurImAuftrag: agent.nurImAuftrag === true, schluesselAusgestellt: agent.keyIssuedAt, rechteGeaendert: agent.updatedAt });
   const selector = flag(rest, "--agent");
   if (selector !== undefined) {
     const wanted = selector.normalize("NFC").trim().toLowerCase();

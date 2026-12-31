@@ -13,7 +13,7 @@ import { readKnowledgeRelease } from "@bloommd/core/knowledge-release";
 import { KnowledgeService } from "./knowledge-service";
 import { nodeStateFiles, VaultKnowledgeStore, type VaultFileAccess } from "./knowledge-store";
 import { hiddenMasker } from "./lesestand-mask";
-import { AccessAudit, accessScope, AGENT_KEY_ENV, agentRightsByName, GuardedVaultStore, readAgentsFile, resolveVaultIdentity, type VaultIdentity } from "./vault-agents";
+import { AccessAudit, accessScope, AGENT_KEY_ENV, GuardedVaultStore, readAgentsFile, resolveNamedIdentity, resolveVaultIdentity } from "./vault-agents";
 
 export const LESESTAND_LIST = "lesestand.json";
 /** Frozen copies (#1299) are never part of a Lesestand; hidden folders like `.bloommd` are not listed by the store. */
@@ -75,7 +75,7 @@ async function openCaller({ vault, fuer, key, agentService }: LesestandInput): P
   const identity = (await find())?.name ?? name;
   // The same store and log as with a key; the tool name in the log says that the owner read for this agent.
   const inner = new VaultKnowledgeStore(vault);
-  const acting = async (): Promise<VaultIdentity> => ({ agent: identity, kind: "agent", rights: await agentRightsByName(stateDir, name) });
+  const acting = () => resolveNamedIdentity(stateDir, name, identity);
   const guard = new GuardedVaultStore(inner, acting, new AccessAudit(nodeStateFiles(stateDir)));
   const service = new KnowledgeService(guard, identity, { identity: acting, audit: (area, action, decision) => guard.record(area, action, decision) });
   return { identity, service, stillKnown: async () => (await registry(), true) };

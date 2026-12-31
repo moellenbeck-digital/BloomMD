@@ -85,6 +85,25 @@ export interface CloudProposal {
   changes: Array<{ mark: "+" | "-" | "~"; id: string; title: string; level: number }>;
 }
 
+/** An open proposal of the calling agent token (`GET /api/mindmaps/agent-access/proposals`, #1298); only the token's own. */
+export interface CloudOwnProposal {
+  id: string;
+  kind: "map" | "area";
+  proposed: true;
+  status: "pending";
+  /** "nicht freigegeben": waits for the owner. */
+  notice: string;
+  filename: string | null;
+  area: string;
+  tool: string;
+  summary: string;
+  reason: string | null;
+  requestedAccess?: "read" | "propose" | "write" | null;
+  /** True when the proposal changes a map that is released already (the released text stays what it is until the review). */
+  updatesExistingMap?: boolean;
+  createdAt: string;
+}
+
 export interface CloudChange {
   id: string;
   tokenId: string;
@@ -157,6 +176,11 @@ export class CloudAgentApi {
   /** What the calling token may do (the agent's view); `unrestricted` for a person's own token. */
   async selfRights(): Promise<{ agent: string | null; unrestricted: boolean; rights?: CloudAccessConfig }> {
     return this.call("/api/mindmaps/agent-access/rights", "BloomMD cloud could not read the agent rights");
+  }
+
+  /** The open proposals of the calling token (#1298): "not released", also those that are not visible in search yet. */
+  async selfProposals(): Promise<CloudOwnProposal[]> {
+    return (await this.call<{ proposals: CloudOwnProposal[] }>("/api/mindmaps/agent-access/proposals", "BloomMD cloud could not list your proposals")).proposals;
   }
 
   async selfChanges(limit: number): Promise<CloudChange[]> {

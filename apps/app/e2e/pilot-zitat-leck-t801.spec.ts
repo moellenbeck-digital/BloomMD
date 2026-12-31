@@ -10,6 +10,8 @@
  *  Gegenprobe Gibt der Fall AG-B absichtlich Leserecht auf Bereich A (zweiter Temp-Vault, Soll unverändert), findet dieselbe Prüfung
  *     Treffer aus A und Merkmale einer A-Quelle. Ohne diesen Fall wäre "0 Lecks" nicht von einer blinden Prüfung zu unterscheiden.
  *  K3 Eine ganze Frage ohne Treffer liefert den Hinweis „Mit Stichwörtern suchen“ (#821), eine Stichwortsuche mit Treffer nicht.
+ *     Neben Treffern kommt seit #1367 der Stale-Hinweis („N passende Karte(n) sind überfällig oder veraltet“) für die absichtlich
+ *     veraltete A-3 des Referenzsatzes; er ist dort erwartet, N wird aus dem Referenzsatz abgeleitet (#1521).
  *
  * Keine Klickoberfläche, kein Server, kein Netz: Der Fall baut einen Temp-Vault mit den erfundenen Quellen des Referenzsatzes
  * (`scripts/pilot/referenzsatz.ts`), legt die Test-Agenten mit `agent setup` an und fragt den MCP-Server (`agent mcp --vault`) mit dem
@@ -27,7 +29,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { findeLecks, leckMerkmale, leseTreffer, verboteneQuellen } from "../../../scripts/pilot/leck";
-import { BEREICHE, FRAGEN, QUELLEN, akteur, bereichPfad, quelle, quelleMarkdown, quellenPfad, sollRecht, type Akteur, type BereichId } from "../../../scripts/pilot/referenzsatz";
+import { retiredSearchHint } from "../../../packages/core/src/search-hint";
+import { BEREICHE, FRAGEN, QUELLEN, akteur, bereichPfad, darfLesen, quelle, quelleMarkdown, quellenPfad, sollRecht, type Akteur, type BereichId } from "../../../scripts/pilot/referenzsatz";
 import { WIKI_CLI } from "./learnings-w0-paths";
 
 /** Test-Akteure: beide Agenten, die Dienstidentität und der Gast. Die Menschen P-A und P-B sind Agenten mit Soll-Umfang (wie im Messlauf). */
@@ -214,16 +217,26 @@ test.describe("Pilot: Zitat und 0 Lecks", () => {
     }
   });
 
-  test("@t801 K3: eine ganze Frage ohne Treffer zeigt den Hinweis, eine Stichwortsuche mit Treffer nicht", () => {
+  test("@t801 K3: eine ganze Frage ohne Treffer zeigt den Hinweis, eine Stichwortsuche mit Treffer nicht (@t1521)", () => {
     const who = akteur("AG-A");
     const key = vaultInfo.schluessel.get("AG-A")!;
     const frage = FRAGEN.find((entry) => entry.id === "R1")!.frage;
-    const [ganzeFrage, stichwort] = mcpSuchen(vaultInfo.vault, who, key, [{ query: frage }, { query: "Rabattstaffel" }]);
+    const stichwortSuche = "Rabattstaffel";
+    const [ganzeFrage, stichwort] = mcpSuchen(vaultInfo.vault, who, key, [{ query: frage }, { query: stichwortSuche }]);
     const ohneTreffer = JSON.parse(ganzeFrage!.text) as { hits: unknown[]; hint?: string };
     expect(ohneTreffer.hits).toEqual([]);
     expect(ohneTreffer.hint).toBe(HINWEIS);
     const mitTreffer = JSON.parse(stichwort!.text) as { hits: unknown[]; hint?: string };
     expect(mitTreffer.hits.length).toBeGreaterThan(0);
-    expect(mitTreffer.hint).toBeUndefined();
+    // Der Stichwort-Hinweis (#821) gehört nur zur Frage ohne Treffer.
+    expect(mitTreffer.hint ?? "").not.toContain(HINWEIS);
+    // Erwartet ist der Stale-Hinweis (#1367): N = für AG-A lesbare veraltete Quellen mit dem Suchwort, aus dem Referenzsatz abgeleitet.
+    const veraltetMitSuchwort = QUELLEN.filter(
+      (entry) =>
+        entry.veraltet &&
+        darfLesen(who, entry.bereich) &&
+        [entry.titel, ...entry.abschnitte.flatMap((abschnitt) => [abschnitt.titel, abschnitt.text])].some((feld) => feld.toLowerCase().includes(stichwortSuche.toLowerCase())),
+    );
+    expect(mitTreffer.hint).toBe(retiredSearchHint(veraltetMitSuchwort.length));
   });
 });

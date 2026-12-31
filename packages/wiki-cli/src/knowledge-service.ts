@@ -90,7 +90,7 @@ import { readAhead, readInBatches, SEARCH_READ_CONCURRENCY } from "./read-ahead"
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, READ_MANY_BATCH, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeMapEntry, type KnowledgeStore } from "./knowledge-store";
 import { agentRightsByName, NarrowedVaultStore, readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
-import { CloudAgentError, type CloudAreaRequest, type CloudChange } from "./cloud-agent";
+import { CloudAgentError, type CloudAreaRequest, type CloudChange, type CloudOwnProposal } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
 import { AgentContextError, contextCard, CONTEXT_START_TITLE, fitCards, judgeContextCard, linkCandidatePaths, maskHiddenLinks, parseContextInput, type ContextCard, type ContextReason } from "./agent-context";
 import { agentKey, findGateStart, GATE_START_EVENT, GateAccessDeniedError, parseGateFinishInput, parseGateStartInput, type GateFinishResult, type GateMap, type GateStartNote, type GateStartResult } from "./agent-gate";
@@ -293,7 +293,14 @@ export interface SearchHit {
   rank?: number;
   /** Only in `semantic` and `hybrid`: which list(s) found the node. */
   foundBy?: FoundBy;
+  /** Cloud only (#1298): the map is an open proposal of this agent token, "nicht freigegeben". Others never see it. You may link to it. */
+  proposed?: true;
+  notice?: string;
 }
+
+/** What marks a map that is still an open proposal of the calling agent token (#1298). */
+export const PROPOSED_NOTICE = "nicht freigegeben / not released: waits for the review of the workspace owner; the content may still change or be rejected";
+const proposedMark = (document: { proposed?: true }) => (document.proposed ? { proposed: true as const, notice: PROPOSED_NOTICE } : {});
 
 /** `ingest` takes the original text up to this many characters (Unicode code points). */
 export const INGEST_MAX_TEXT_CHARS = 200_000;
@@ -811,7 +818,7 @@ export class KnowledgeService {
       ...trustFields(knowledgeLifecycle(frontmatter, knowledgeValidityDay(now)), frontmatter),
       ...(isKnowledgeMap(document.markdown) ? { freigabe: effectiveKnowledgeRelease(document.markdown) } : {}),
     };
-    const map = { path: document.path, version: document.version, area: this.areaOf(document.path), ...trust, ...outline };
+    const map = { path: document.path, version: document.version, area: this.areaOf(document.path), ...trust, ...proposedMark(document), ...outline };
     if (nodeId === undefined) return map;
     // Outline order is depth first: a parent always comes before its children.
     const subtree = new Set([nodeId]);
@@ -835,7 +842,7 @@ export class KnowledgeService {
       if (!target || !boundary) return relation;
       return { ...relation, resolved: await this.resolveCrossMapTarget(target, boundary) };
     }));
-    return { path: document.path, version: document.version, area: this.areaOf(document.path), node: { ...node, relations } };
+    return { path: document.path, version: document.version, area: this.areaOf(document.path), ...proposedMark(document), node: { ...node, relations } };
   }
 
   /**
@@ -1029,7 +1036,7 @@ export class KnowledgeService {
         const trust = trustFields(lifecycle, frontmatter);
         if (!query.trim()) {
           const snippet = [frontmatter.status && `status: ${frontmatter.status}`, frontmatter.scope && `scope: ${frontmatter.scope}`, frontmatter.tags.length > 0 && `tags: ${frontmatter.tags.join(", ")}`].filter(Boolean).join("; ");
-          hits.push({ path: map.path, nodeId: "", kind: "map", title: frontmatter.title ?? map.title, snippet, ...trust });
+          hits.push({ path: map.path, nodeId: "", kind: "map", title: frontmatter.title ?? map.title, snippet, ...trust, ...proposedMark(document) });
           continue;
         }
         const found: Array<() => SearchHit> = [];
@@ -1041,14 +1048,14 @@ export class KnowledgeService {
           // #770: the frontmatter hit is quoted like the others (same build, same boundary): empty section, the matched line as excerpt.
           found.push(() => {
             const citation = frontmatterCitation(boundary, document, terms, inFrontmatter.field);
-            return { path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust, ...(citation ? { citation } : {}) };
+            return { path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust, ...proposedMark(document), ...(citation ? { citation } : {}) };
           });
         }
         let cite: ReturnType<typeof nodeCitations> | undefined;
         for (const hit of searchKnowledge(document.markdown, query, limit)) {
           found.push(() => {
             const citation = (cite ??= nodeCitations(boundary, document))(hit.nodeId, terms);
-            return { path: map.path, kind: "node", ...hit, ...trust, ...(citation ? { citation } : {}) };
+            return { path: map.path, kind: "node", ...hit, ...trust, ...proposedMark(document), ...(citation ? { citation } : {}) };
           });
         }
       }
@@ -2145,6 +2152,17 @@ export class KnowledgeService {
     const maps = (await this.store.list()).filter((map) => boundary.canRead(map.path) && (input.area === undefined || inArea(map.area, input.area)));
     const store = { fileTimes, read: (path: string) => this.store.read(path) };
     return collectChangedMaps(store, this.ledger.files, maps, { since, limit: input.limit, cursor: input.cursor, now: boundary.now });
+  }
+
+  /**
+   * The agent's own open proposals (#1298): what it proposed and the owner has not decided yet, newest first. Only the
+   * calling token's own, never another agent's. Maps among them are also readable and found by search, marked `proposed`;
+   * link to them as to any map. Cloud only: a vault has no review by an owner, there a change is written or refused.
+   */
+  async ownProposals(): Promise<{ proposals: CloudOwnProposal[]; hint?: string }> {
+    const cloud = this.cloud;
+    if (!cloud) return { proposals: [], hint: "Offene Vorschläge gibt es nur im Ziel cloud / open proposals exist only in the cloud target." };
+    return { proposals: await cloud.agent.selfProposals() };
   }
 
   /**

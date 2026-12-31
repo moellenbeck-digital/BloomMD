@@ -424,6 +424,7 @@ jobs:
           e2e/link-preview-abuse-t210.spec.ts
           e2e/cross-map-save-target-t882.spec.ts
           e2e/new-map-save-target-t882.spec.ts
+          e2e/owner-import-verified-t1311.spec.ts
           e2e/tabs-verdeckt-t1209.spec.ts
           e2e/agent-token-lesegrenze-t598.spec.ts
           e2e/agent-rechte-ohne-eintrag-kein-t705.spec.ts
@@ -431,15 +432,15 @@ jobs:
       # Mobile touch matrix (@t66, #1034; Refs #862, #1003): e2e/mobile-matrix.spec.ts in the project chromium-mobile (Pixel 5,
       # portrait and landscape, zoom, gestures, keyboard). The run above only has mobile-smoke; the matrix ran nowhere in CI, so
       # the landscape case could be red on main unnoticed (#1024, PR #1030). It reuses the production build above and costs
-      # about 40 s plus one server start (measured locally under load, 14 cases).
-      # The step is strict (scripts/ci-playwright-summary.sh): exactly 12 passed and exactly 2 skipped. The two skips are known
+      # about 40 s plus one server start (measured locally under load, 16 cases).
+      # The step is strict (scripts/ci-playwright-summary.sh): exactly 14 passed and exactly 2 skipped. The two skips are known
       # and stay, because they cannot run on this device profile; a third skip turns the step red:
       #   1. "toolbar menus in portrait": test.skip when the toolbar is hidden on narrow phones (below 640 px). The case runs in
       #      landscape.
       #   2. "pinch with both fingers on the same node zooms": test.fixme, a known deviation (React Flow marks draggable nodes
       #      `nopan`, which also blocks the zoom gesture); see docs/MOBILE-MATRIX.md.
       # A flaky case (passed only on a retry; CI: 2 retries) turns the step red, like in the offline file-mode step (#1049); look
-      # at the retry traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 12. If a skip is removed or
+      # at the retry traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 14. If a skip is removed or
       # added on purpose, change the two numbers here and the comment together.
       - name: Run mobile touch matrix end-to-end tests (@t66, #1034)
         working-directory: apps/app
@@ -455,7 +456,7 @@ jobs:
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "mobile-matrix" 12 2
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "mobile-matrix" 14 2
       # Source links to PDFs (@t5), rich preview (@t53), relations into other maps (#882) and the desktop autosave switch
       # (#556). Strict: exactly 31 cases, none skipped. They reuse the production build above. K1 of the autosave spec runs a
       # short `bun test` in packages/desktop.
@@ -491,6 +492,39 @@ jobs:
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "t439 K3" 2 0
+      # Missing note behind a tab (@t1222): only these cases of document-tabs.spec.ts. Strict: exactly 4 cases, none skipped.
+      # It reuses the production build above.
+      - name: Run missing note tab end-to-end tests (@t1222)
+        working-directory: apps/app
+        timeout-minutes: 10
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+          BLOOMMD_E2E_TEST_MODE: "1"
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/t1222.log"
+          bun run test:e2e -- --project=chromium e2e/document-tabs.spec.ts -g @t1222 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "t1222 missing note tab" 4 0
+      # Overview titles of a zoomed-out large map (@t1268). Strict: exactly 7 cases, none skipped. Same build as above.
+      - name: Run large map overview end-to-end tests (@t1268)
+        working-directory: apps/app
+        timeout-minutes: 5
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+          BLOOMMD_E2E_TEST_MODE: "1"
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/t1268.log"
+          bun run test:e2e -- --project=chromium e2e/overview-labels-t1268.spec.ts 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "t1268 overview" 7 0
       # Rate limit of the public link preview (#208, @t208): the run above has the E2E auth bypass on, and the bypass
       # switches the limit off. This run starts the production build above on its own port WITHOUT the bypass (the flag is
       # read at runtime; the config sets it empty) and without a database (counter in memory). Only refused private
@@ -958,15 +992,15 @@ jobs:
           set -euo pipefail
           psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "create database bloommd_offline_cloud"
           DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud" bun run --cwd apps/app db:migrate
-      # The step is strict (#1014, scripts/ci-playwright-summary.sh): exactly 32 passed and exactly 2 skipped. offline-collaboration has five
-      # cases, sync-unsaved-t1248 sixteen, @t1213 (sync-reopen) three, rename-open-note-t1221 nine and @t1307 (unsent notes) one; the two @t493 cases (restart of the sync server) skip themselves unless the project is chromium-offline, because
+      # The step is strict (#1014, scripts/ci-playwright-summary.sh): exactly 34 passed and exactly 2 skipped. offline-collaboration has five
+      # cases, sync-unsaved-t1248 sixteen, @t1213 (sync-reopen) three, rename-open-note-t1221 eleven (two of them @t1223) and @t1307 (unsent notes) one; the two @t493 cases (restart of the sync server) skip themselves unless the project is chromium-offline, because
       # they need a local sync server to restart. They stay skipped in cloud mode, so the expectation is 2 skipped, not 0; a
       # third skip, a missing case or a failed one turns the step red. Playwright exits 0 for skipped cases, so the exit code
       # alone proves nothing. A flaky case (passed only on a retry; CI: 2 retries) turns the step red (#1049).
-      # Playwright counts it as flaky, not as passed, so passed + flaky must be 32.
+      # Playwright counts it as flaky, not as passed, so passed + flaky must be 34.
       # If a skip is removed or added on purpose, change the two numbers and this comment together.
       - id: playwright
-        name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1221, @t1248, @t1307, #492)
+        name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1221, @t1223, @t1248, @t1307, #492)
         working-directory: apps/app
         timeout-minutes: 40
         env:
@@ -977,7 +1011,7 @@ jobs:
           set -o pipefail
           log="$RUNNER_TEMP/offline-cloud.log"
           bun run test:e2e:offline-cloud 2>&1 | tee "$log"
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 32 2
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 34 2
       - *first-failure
 
   # `agent gate` in the cloud: migrated database and its sync server.

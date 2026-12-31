@@ -1,6 +1,6 @@
 import { accessFor, type VaultAccess } from "./agent-ledger";
 import { readBoundaryFromRights, type ReadBoundary } from "./read-boundary";
-import { normalizeWikiPath, wikiPageArea, type WikiRights } from "./wiki-boundary";
+import { normalizeWikiPath, restrictWikiBundle, wikiPageArea, type WikiRights } from "./wiki-boundary";
 import { readLiveWikiSources, wikiSourceCheckOf, type WikiSourceCache } from "./wiki-sources";
 import {
   applyWikiProposal,
@@ -11,6 +11,7 @@ import {
   getWikiStatus,
   isWikiPageExpired,
   readWikiBundleFor,
+  readWikiBundleLenient,
   wikiApplyLogFields,
   type WikiChange,
   type WikiProposal,
@@ -146,8 +147,19 @@ export async function callWikiAgentTool(rootDir: string, name: string, args: Rec
     const path = typeof args.path === "string" ? args.path : "";
     // A page outside the rights answers exactly like a page that does not exist.
     const wanted = normalizeWikiPath(path);
-    const page = (await readWikiBundleFor(rootDir, boundary)).pages.find((entry) => entry.path === wanted);
-    if (!page) throw new Error(`Wiki page not found: ${path}`);
+    // Lenient (only here): a broken neighbour must not take this page away. The rights filter the list of broken files
+    // too, so nothing outside them is named.
+    const read = await readWikiBundleLenient(rootDir);
+    const bundle = boundary ? restrictWikiBundle(read, boundary).bundle : read;
+    const page = bundle.pages.find((entry) => entry.path === wanted);
+    if (!page) {
+      // The page itself, or a folder above it that cannot be listed.
+      const broken = (boundary?.canRead(wanted) ?? true)
+        ? bundle.unreadable.find((entry) => entry.path === wanted || (entry.path.endsWith("/(folder)") && wanted.startsWith(entry.path.slice(0, -"(folder)".length))))
+        : undefined;
+      if (broken) throw new Error(`Wiki page not readable: ${wanted}. ${broken.message}`);
+      throw new Error(`Wiki page not found: ${path}`);
+    }
     return {
       value: {
         path: page.path,

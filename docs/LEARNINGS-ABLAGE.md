@@ -132,6 +132,38 @@ Ein Aufruf schreibt jede gleiche Entscheidung nur einmal (mit `count`), eine Suc
 Zeilen. `changes` ist das bisherige Änderungsprotokoll (Schreibvorgänge mit Änderungs-ID für `agent undo`). Ein
 Agent sieht über `bloommd_changes` nur seine eigenen Einträge, ohne Bereiche, die er nicht mehr sehen darf.
 
+### Im Auftrag einer Person
+
+Beantwortet ein Agent Fragen verschiedener Menschen, kann ein Prozess an die fragende Person gebunden werden. Er sieht
+dann nur, was **sein Schlüssel und die Person** sehen dürfen (gilt für den lokalen Vault).
+
+- **Bindung beim Start:** Wer den Prozess startet, setzt `BLOOMMD_IM_AUFTRAG=<Name aus .bloommd/agents.json>`. Die Person
+  hat dort ihre eigenen Bereichsrechte (angelegt wie ein Agent mit `agent setup --agent <Name> --bereich …`). Es gibt kein
+  Werkzeug-Argument dafür; das Argument `forAgent` kann das Ergebnis nur weiter einengen.
+- **Recht:** je Bereich das strengere von Schlüssel und Person. Ein unbekannter oder leerer Name heißt: kein Zugriff.
+- **Nur lesend:** Ein gebundener Prozess schreibt keine Maps, schlägt nichts vor und beantwortet keine Anfragen. Owner-Befehle
+  sind in ihm nicht verfügbar. Das Startprotokoll eines Gates und die Ausgabeordner von `lesestand` und `stand` entstehen
+  weiterhin.
+- **Protokoll:** Einträge im Zugriffsprotokoll nennen die Person (`imAuftrag`).
+
+Der Owner kann zusätzlich festlegen, dass ein Schlüssel nur gebunden benutzt werden darf. Ohne Bindung liest und schreibt
+er dann nichts:
+
+```bash
+bloommd-wiki agent nur-im-auftrag $V --agent abteilung an     # aus: Markierung entfernen
+```
+
+Der Befehl läuft ohne `BLOOMMD_AGENT_KEY`; mit einem Agentenschlüssel ist er nicht möglich. Ohne Bindung und ohne
+Markierung ändert sich nichts.
+
+**Grenzen**
+
+- Wer die Vault-Dateien lesen oder die Umgebung des Prozesses setzen darf, ist nicht gebunden. Die Bindung setzt voraus,
+  dass der startende Dienst vertrauenswürdig ist und der Agent weder Dateizugriff auf den Vault noch eine eigene Shell hat.
+- Ein Prozess gilt für eine Person. Ein gemeinsamer Server für viele Personen ist damit nicht abgedeckt: je Person ein Prozess.
+- Die Markierung hängt am Schlüssel. Aufrufe ohne Schlüssel richten sich weiter nach `agent.json`.
+- Der Cloud-Modus ist nicht enthalten; `--cloud` ist in einem gebundenen Prozess nicht verfügbar.
+
 ## MCP-Einträge in OpenClaw
 
 `openclaw mcp set` schreibt in die globale `mcp.servers`-Konfiguration; es gibt keine Zuordnung je Agent. Deshalb

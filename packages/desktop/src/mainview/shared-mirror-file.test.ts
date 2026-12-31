@@ -97,4 +97,43 @@ describe("DesktopSharedMirror (#1285)", () => {
       expect(file()).toBe(outside);
     }
   });
+
+  // #1549: applyRemoteMarkdown reads the file before the room, so an autosave in between is not agreed.
+  const afterOwnWrite = (readRoomMarkdown: () => Promise<string>) => {
+    const agreed = "# Plan\n\nStand\n";
+    const own = "# Plan\n\nEins\n";
+    let file = own;
+    const mirror = new DesktopSharedMirror({
+      binding: {
+        schemaVersion: 1, workspaceId: "w1", documentId: "plan-1", cloudFilename: "plan.md",
+        lastAcknowledgedMarkdownHash: hashSharedDocumentMarkdown(agreed), lastKnownCloudVersion: 1, connectionState: "connected",
+      },
+      file: { readMarkdown: async () => file, writeMarkdown: async (markdown) => { file = markdown; } },
+      readRoomMarkdown,
+      publishLocalMarkdown: async (_, cloudVersion) => ({ kind: "acknowledged", cloudVersion }),
+    });
+    mirror.noteOwnWrite(own);
+    return { own, mirror, file: () => file, autosave: (markdown: string) => { file = markdown; mirror.noteOwnWrite(markdown); } };
+  };
+
+  test("an autosave while the room is being read stays in the file and is asked about", async () => {
+    let asked = () => {};
+    const reading = new Promise<void>((resolve) => { asked = resolve; });
+    let answer: (room: string) => void = () => {};
+    const { own, mirror, file, autosave } = afterOwnWrite(() => new Promise((resolve) => { answer = resolve; asked(); }));
+    const applied = mirror.applyRemoteMarkdown(own, 1);
+    await reading;
+    const later = "# Plan\n\nEins zwei\n";
+    autosave(later);
+    answer(own);
+    expect((await applied).kind).toBe("conflict");
+    expect(file()).toBe(later);
+  });
+
+  test("a readable room that is one input ahead of the own write is mirrored", async () => {
+    const ahead = "# Plan\n\nEins zwei\n";
+    const { mirror, file } = afterOwnWrite(async () => ahead);
+    expect((await mirror.applyRemoteMarkdown(ahead, 1)).kind).toBe("mirrored");
+    expect(file()).toBe(ahead);
+  });
 });

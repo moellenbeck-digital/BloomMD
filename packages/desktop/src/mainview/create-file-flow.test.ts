@@ -65,7 +65,7 @@ let closeHandler: ((intent: "close" | "quit") => void) | null = null;
 let closeAnswers: string[] = [];
 // The desktop side of opening a file from outside (#1376).
 let holdHandler: (() => Promise<{ saved: boolean }>) | null = null;
-let abortHandler: (() => void) | null = null;
+let abortHandler: ((reason?: "no-answer") => void) | null = null;
 let externalHandler: ((open: { kind: "file" | "folder"; filename: string | null }) => void) | null = null;
 let coldStartFile: string | null = null;
 const profile = { id: "server", name: "Testserver", url: "https://bloommd.test", tokenRef: "test", createdAt: "", updatedAt: "" };
@@ -1018,6 +1018,31 @@ describe("opening a file from outside (#1376)", () => {
     await waitFor(() => Boolean(container.querySelector('[data-testid="app-shell"][inert]')));
     abortHandler!();
     await waitFor(() => !container.querySelector('[data-testid="app-shell"][inert]'));
+  });
+
+  test("a save that outlasts the wait says that the file was not opened (#1379)", async () => {
+    const old = await typedNote();
+    const home = directory;
+    saveDelay = deferred();
+    // What the desktop process sees after 60 s: the request fails while the view is still saving.
+    const late = createExternalOpenGate({
+      viewReady: () => true,
+      holdView: async () => {
+        void holdHandler!();
+        await waitFor(() => saveStarted);
+        throw new Error("RPC request timed out.");
+      },
+      releaseView: (reason) => abortHandler!(reason),
+      onBlocked: () => { blocked += 1; },
+    });
+    expect(await late(async () => { directory = "never"; })).toBe(false);
+    const message = () => ui.useMindMapStore.getState().statusMessage ?? "";
+    await waitFor(() => /was not opened|wurde nicht geöffnet/.test(message()));
+    saveDelay.resolve();
+    await waitFor(() => !container.querySelector('[data-testid="app-shell"][inert]'));
+    expect(directory).toBe(home);
+    expect(await readFile(old, "utf8")).toContain("Must survive switching");
+    expect(message()).toMatch(/was not opened|wurde nicht geöffnet/);
   });
 
   test("a save already running is waited for", async () => {

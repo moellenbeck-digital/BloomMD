@@ -1948,7 +1948,7 @@ Updater.onStatusChange((entry) => {
 const externalOpenGate = createExternalOpenGate({
   viewReady: () => rendererReady && mainWindow !== null && !mainWindowClosed,
   holdView: () => mainRPC.request.holdForExternalOpen({}),
-  releaseView: () => mainRPC.send.externalOpenAborted({}),
+  releaseView: (reason) => mainRPC.send.externalOpenAborted({ reason }),
   onBlocked: () => {
     // The view shows why; it has to be in front for the person to see it.
     mainWindow?.show();

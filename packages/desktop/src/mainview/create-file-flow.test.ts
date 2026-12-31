@@ -732,6 +732,64 @@ test("conflict dialog: save copy after the file was deleted continues in the cop
   await expect(readFile(join(directory, original), "utf8")).rejects.toThrow();
 });
 
+const typeAfterRefusedSave = () => flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Typed after the refused save"));
+function expectInputBlocked() {
+  expect(shell().hasAttribute("inert")).toBe(true);
+  const key = new win.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  win.dispatchEvent(key);
+  expect(key.defaultPrevented).toBe(true);
+}
+
+test("conflict dialog: keep mine writes what was typed after the refused save (#1557)", async () => {
+  await conflictingSave();
+  typeAfterRefusedSave();
+  click("conflict-keep-mine");
+  await waitFor(() => !byId("conflict-dialog") && !shell().hasAttribute("inert"));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Typed after the refused save");
+  await waitFor(() => serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Typed after the refused save"));
+});
+
+test("conflict dialog: keep mine shows the current input when it has to ask again (#1557)", async () => {
+  await conflictingSave();
+  typeAfterRefusedSave();
+  await disk.write(parseFile(join(directory, createdFilename), "# Changed a second time\n"));
+  click("conflict-keep-mine");
+  await waitFor(() => Boolean(byId("conflict-diff")?.textContent?.includes("Changed a second time")));
+  expect(byId("conflict-diff")!.textContent).toContain("Typed after the refused save");
+});
+
+test("conflict dialog: keep mine takes no input until the file is written (#1557)", async () => {
+  await conflictingSave();
+  saveDelay = deferred();
+  saveStarted = false;
+  click("conflict-keep-mine");
+  await waitFor(() => saveStarted);
+  expectInputBlocked();
+  saveDelay.resolve();
+  await waitFor(() => !shell().hasAttribute("inert") && !byId("conflict-dialog"));
+});
+
+test("conflict dialog: save copy holds what was typed after the refused save (#1557)", async () => {
+  await conflictingSave();
+  typeAfterRefusedSave();
+  click("conflict-save-copy");
+  await waitFor(() => !byId("conflict-dialog") && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
+  const copies = await copyNames();
+  expect(copies).toHaveLength(1);
+  expect(await readFile(join(directory, copies[0]!), "utf8")).toContain("Typed after the refused save");
+});
+
+test("conflict dialog: save copy takes no input until the stored version is shown (#1557)", async () => {
+  await conflictingSave();
+  delayedCreation = deferred();
+  createWritten = false;
+  click("conflict-save-copy");
+  await waitFor(() => createWritten);
+  expectInputBlocked();
+  delayedCreation.resolve();
+  await waitFor(() => !shell().hasAttribute("inert") && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
+});
+
 test("renaming over a foreign change shows the conflict and keeps the file and its name", async () => {
   await editNewFile();
   await waitFor(() => saves > 0);

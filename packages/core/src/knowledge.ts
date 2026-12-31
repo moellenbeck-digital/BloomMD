@@ -132,7 +132,7 @@ export class KnowledgeInputError extends Error {
 /** An input names a node id that is not in the map (404 on the node route, 400 on the batch route). */
 export class KnowledgeNodeNotFoundError extends KnowledgeInputError {
   constructor(readonly nodeId: string) {
-    super(`Node "${nodeId}" does not exist in this map.`);
+    super(`Node "${nodeId}" does not exist in this map. Node ids can change when a map is written: read it again with bloommd_get_map.`);
     this.name = "KnowledgeNodeNotFoundError";
   }
 }

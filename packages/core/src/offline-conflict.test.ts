@@ -1075,13 +1075,47 @@ describe("a node the room replaced after it had seen the device's entry (#1324)"
     expect(copies(stored).map((copy) => copy.content)).toEqual(["alt"]);
   });
 
-  test("what the device wrote into its entry afterwards is not lost", () => {
+  test("what the device wrote into its entry afterwards stays in the node, the room's state as a copy", () => {
     const { server, device, id, merge } = seen();
     replace(server, id, { content: "neu" });
     yUpdateContentDiff(device, id, "alt", "alt und weiter");
     merge().commit();
+    expect(node(server, id).content).toBe("alt und weiter");
+    expect(copies(server).map((copy) => copy.content)).toEqual(["neu"]);
+  });
+
+  /** A save of the whole note into the room, as the API save and a restore do: every entry is new. */
+  const rewrite = (doc: Y.Doc) => documentToYDoc(yDocToDocument(doc), doc);
+
+  test("a full write that changed nothing leaves what the device typed afterwards in the node", () => {
+    const { server, device, id, merge } = seen();
+    rewrite(server);
+    yUpdateContentDiff(device, id, "alt", "alt und neue Eingabe");
+    yUpdateNodeMetadata(device, id, done);
+    merge().commit();
+    expect(node(server, id)).toMatchObject({ content: "alt und neue Eingabe", metadata: done });
+  });
+
+  test("a full write that changed nothing leaves what the device deleted afterwards out of the node", () => {
+    const { server, device, id, merge } = seen();
+    rewrite(server);
+    yUpdateContentDiff(device, id, "alt", "al");
+    // A deletion alone is nothing the CRDT sees; the device brings something else too.
+    yRenameNode(device, "beta", "Beta vom Gerät");
+    merge().commit();
+    expect(node(server, id).content).toBe("al");
+    expect(copies(server).map((copy) => copy.content)).toEqual(["alt"]);
+  });
+
+  test("a deletion the room had seen does not keep the room's new text out of the node", () => {
+    const { server, device, id, merge } = seen();
+    yUpdateContentDiff(device, id, "alt", "al");
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(device));
+    replace(server, id, { content: "neu" });
+    yRenameNode(device, "beta", "Beta vom Gerät");
+    merge().commit();
     expect(node(server, id).content).toBe("neu");
-    expect(copies(server).map((copy) => copy.content)).toEqual(["alt und weiter"]);
+    expect(copies(server).map((copy) => copy.content)).toEqual(["al"]);
   });
 
   test("both places stay, and so does a node the device added below", () => {

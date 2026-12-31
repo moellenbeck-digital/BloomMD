@@ -60,7 +60,7 @@ export interface NodeConflict {
   nodeId: string;
   /**
    * The state that stays in the node: the one the client brought (it arrived last). The room's where
-   * the room's entry has replaced the client's (#1324).
+   * the room's entry has replaced the client's and the client has nothing newer under its own (#1324).
    */
   local: NodeText;
   /** The other state, which becomes the copy: the server's before the merge, or the client's (#1324). */
@@ -587,7 +587,7 @@ function builtTwice(left: Y.Doc, right: Y.Doc, nodeId: string): boolean {
  * Whether the room wrote its entry for a node built twice after it had the device's one (#1324): each
  * differing entry of the room leads back to the device's through `origin`, the value a map entry
  * replaced. Entries built side by side never do. It says nothing about later writes into the device's
- * entry, so the device's state has to be kept as a copy either way.
+ * entry (see `deviceMayBeAhead`), so the other state has to be kept as a copy either way.
  * Reads Yjs internals (`_map`, `origin`): check this when Yjs is upgraded.
  */
 function replacedByRoom(room: Y.Doc, device: Y.Doc, nodeId: string): boolean {
@@ -603,6 +603,34 @@ function replacedByRoom(room: Y.Doc, device: Y.Doc, nodeId: string): boolean {
     }
     return false;
   });
+}
+
+/**
+ * Whether the device's entry for a node may hold a change the room has not seen (#1324). A full write
+ * of the room creates every entry anew, also an unchanged one, so the room's entry being the newer one
+ * does not say that its state is. Typed text, a title and metadata are items the room's state vector
+ * lacks. A pure text deletion creates none: it is possible when the device's text has deleted
+ * characters and could have been cut from the room's text. Children are not compared: a node the
+ * device added below stays below the node either way.
+ * Reads Yjs internals (`_map`, `_start`): check this when Yjs is upgraded.
+ */
+function deviceMayBeAhead(room: Y.Doc, device: Y.Doc, nodeId: string, deviceText: string, roomText: string): boolean {
+  const unknown = (item: Y.Item) => !item.deleted && Y.getState(room.store, item.id.client) < item.id.clock + item.length;
+  const fields = device.getMap<Y.Map<unknown>>("nodes").get(nodeId);
+  if (fields && [...fields._map].some(([key, item]) => key !== "children" && unknown(item))) return true;
+  let deleted = false;
+  for (let item = device.getMap<Y.Text>("nodeContents").get(nodeId)?._start; item; item = item.right) {
+    if (unknown(item)) return true;
+    deleted ||= item.deleted;
+  }
+  if (!deleted) return false;
+  // White space aside: a save may write it differently.
+  const rest = [...deviceText.replace(/\s/g, "")];
+  const whole = roomText.replace(/\s/g, "");
+  if (rest.join("") === whole) return false;
+  let found = 0;
+  for (const char of whole) if (char === rest[found]) found++;
+  return found === rest.length;
 }
 
 /**
@@ -701,7 +729,8 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
   }
   /**
    * Nodes built twice whose two entries differ (#1286): the node shows `kept`, the copy `other`. That
-   * is the device's and the room's, the other way round where the room's replaced the device's (#1324).
+   * is the device's and the room's, the other way round where the room's replaced the device's and the
+   * device has nothing newer (#1324).
    */
   const twice = new Map<string, { kept: MindMapNode; other: MindMapNode; replaced: boolean }>();
   let saved: { local: MindMapDocument["nodes"]; room: MindMapDocument["nodes"] } | undefined;
@@ -720,7 +749,8 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       if (theirs.title === mine.title && theirs.content === mine.content
         && current.parentId === local.parentId
         && sameMetadata(withoutEmptyRelations(current.metadata), withoutEmptyRelations(local.metadata))) continue;
-      const replaced = replacedByRoom(server, localY, id);
+      const replaced = replacedByRoom(server, localY, id)
+        && !deviceMayBeAhead(server, localY, id, mine.content, theirs.content);
       const [kept, other] = replaced ? [current, local] : [local, current];
       twice.set(id, { kept, other, replaced });
       conflicts.push({ nodeId: id, local: nodeText(kept), server: { ...nodeText(other), metadata: other.metadata } });

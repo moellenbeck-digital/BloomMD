@@ -20,6 +20,11 @@ on:
         required: false
         default: false
         type: boolean
+      run_playwright_container_trial:
+        description: "Trial (#1531): run the agent-gate E2E in the official Playwright container (not part of any gate)"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -1079,6 +1084,114 @@ jobs:
           PLAYWRIGHT_SERVER_MODE: production
         run: bun run test:e2e:agent-gate
       - *first-failure
+
+  # Trial (#1531), not a gate: the steps and test cases of e2e-agent-gate in the official Playwright container, pinned by
+  # digest (tag v1.62.1-noble = playwright-core in bun.lock). System packages and Chromium are baked into the image, so the
+  # PackageKit mask, `playwright install-deps` (apt/dpkg) and the browser download are gone. Runs only on a manual dispatch
+  # with run_playwright_container_trial, never on push or pull_request, and is in no `needs` list: full-e2e and the
+  # e2e-* parts do not know it (name without the e2e- prefix, see scripts/qa/ci-full-e2e-gate.test.ts).
+  # Differences to e2e-agent-gate, and only these:
+  #  - Postgres host: in a container job the service is not on localhost but reachable by its service name `postgres` in
+  #    the job network (the port mapping 5432:5432 only binds on the VM). Only the host in the database URLs changes
+  #    (PG_HOST); app (3599), sync server (4599) and Chromium run in the same container, so they stay on localhost and
+  #    NEXT_PUBLIC_* is unchanged.
+  #  - Bun: the image has no `unzip`, which oven-sh/setup-bun needs, so Bun 1.4.4 comes from npm (same version).
+  #  - No docker-hub-mirror: it reconfigures the Docker daemon of the VM, which a container does not reach; the images
+  #    come from mcr.microsoft.com and mirror.gcr.io anyway.
+  #  - No browser cache: the browsers are in the image (PLAYWRIGHT_BROWSERS_PATH=/ms-playwright).
+  #  - The test step also writes its output to a log (tee) and its start and end time to a file, for the case count and
+  #    the times in the summary (the step timestamps of the Actions API lag behind while the job is still running).
+  #  - Shell: a container job runs `sh -e` by default, the scripts here need bash (pipefail, arrays).
+  trial-agent-gate-container:
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'workflow_dispatch' && inputs.run_playwright_container_trial == true
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # the summary step reads the step timestamps of this job
+    defaults:
+      run:
+        shell: bash
+    container:
+      image: mcr.microsoft.com/playwright:v1.62.1-noble@sha256:dcc5531e97840b9b5e794f2814476b21571c5124a3fca2267d73041f56e7580e
+      options: --init --ipc=host
+    env:
+      BLOOMMD_AUTH_SECRET: ci-only-auth-secret-that-is-long-and-random
+      BLOOMMD_REQUIRE_AUTH: "1"
+      NEXT_PUBLIC_SITE_URL: http://localhost:3211
+      BLOOMMD_PLAUSIBLE_DISABLED: "true"
+      PG_HOST: postgres
+    services: *e2e-services
+    steps:
+      - *e2e-checkout
+      - *e2e-setup-node
+      - name: Install Bun
+        run: npm install --global bun@1.4.4 && bun --version
+      - *e2e-bun-cache
+      - *e2e-install
+      - name: Check that the image matches bun.lock
+        working-directory: apps/app
+        run: |
+          set -euo pipefail
+          lock=$(node -p "require('playwright-core/package.json').version")
+          cli=$(./node_modules/.bin/playwright --version)
+          echo "bun.lock: playwright-core $lock; cli: $cli"
+          [ "$cli" = "Version $lock" ] || { echo "::error title=Playwright version::CLI differs from bun.lock"; exit 1; }
+          node -e "const p = require('playwright-core').chromium.executablePath(); if (!require('fs').existsSync(p)) { console.error('::error title=Chromium::not in the image: ' + p); process.exit(1); } console.log('chromium in the image: ' + p)"
+      - name: Build app production server for agent-gate end-to-end tests
+        working-directory: apps/app
+        env:
+          BLOOMMD_E2E_TEST_MODE: "1"
+          BLOOMMD_LOCAL_DEPLOYMENT: "1"
+          NEXT_PUBLIC_SITE_URL: http://localhost:3599
+          NEXT_PUBLIC_APP_URL: http://localhost:3599
+          NEXT_PUBLIC_MARKETING_URL: http://127.0.0.1:3212
+          NEXT_PUBLIC_SYNC_URL: ws://localhost:4599
+        run: bun run build
+      - name: Migrate agent-gate database
+        env:
+          DATABASE_URL: postgres://bloommd:bloommd-ci-only@${{ env.PG_HOST }}:5432/bloommd_agent_gate
+        run: bun run --cwd apps/app db:migrate
+      - name: Start sync server for agent-gate end-to-end tests
+        env:
+          DATABASE_URL: postgres://bloommd:bloommd-ci-only@${{ env.PG_HOST }}:5432/bloommd_agent_gate
+          SYNC_PORT: "4599"
+          SYNC_ALLOWED_ORIGINS: http://localhost:3599
+          BLOOMMD_SYNC_SECRET: ci-only-sync-secret-that-is-long-and-random-32
+          BLOOMMD_DIR: ${{ runner.temp }}/agent-gate-sync
+        run: |
+          set -euo pipefail
+          mkdir -p "$BLOOMMD_DIR"
+          nohup bun run --cwd packages/sync start > "$RUNNER_TEMP/agent-gate-sync.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -fsS http://localhost:4599/health > /dev/null; then echo "sync server is up"; exit 0; fi
+            sleep 1
+          done
+          echo "::error title=agent-gate sync server::did not become healthy"; cat "$RUNNER_TEMP/agent-gate-sync.log"
+          exit 1
+      - id: playwright
+        name: Run agent gate cloud end-to-end tests
+        working-directory: apps/app
+        env:
+          PLAYWRIGHT_AGENT_GATE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@${{ env.PG_HOST }}:5432/bloommd_agent_gate
+          PLAYWRIGHT_AGENT_GATE_SYNC_SECRET: ci-only-sync-secret-that-is-long-and-random-32
+          PLAYWRIGHT_SERVER_MODE: production
+        run: |
+          set -o pipefail
+          echo "start=$(date +%s)" > "$RUNNER_TEMP/agent-gate.times"
+          code=0
+          bun run test:e2e:agent-gate 2>&1 | tee "$RUNNER_TEMP/agent-gate.log" || code=$?
+          echo "end=$(date +%s)" >> "$RUNNER_TEMP/agent-gate.times"
+          exit "$code"
+      - *first-failure
+      - name: Job summary with pull, start and test times
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRIAL_JOB_NAME: trial-agent-gate-container
+          TRIAL_TEST_LOG: ${{ runner.temp }}/agent-gate.log
+          TRIAL_TEST_TIMES: ${{ runner.temp }}/agent-gate.times
+        run: node scripts/ci-trial-timings.mjs
 
   # The gate. Green only if `changes` and every part report success; failure, cancelled and skipped are red
   # (scripts/ci-require-success.sh). It is skipped only where the parts are skipped on purpose (the condition above, for

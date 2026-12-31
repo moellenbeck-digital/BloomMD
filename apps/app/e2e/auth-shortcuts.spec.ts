@@ -1357,17 +1357,14 @@ async function renameAndSettle(page: Page, request: APIRequestContext, label: st
   return { filename, title, newTitle };
 }
 
-/** Räumt Karte, umbenannte Karte und alle Konfliktkopien dieser Karte weg (nur Dateien, die dieser Fall angelegt hat). */
-async function removeRenameConflictMaps(request: APIRequestContext, page: Page, filename: string, newTitle: string, renamed: string) {
-  const names = new Set([filename, renamed]);
-  await openFileBrowser(page).catch(() => undefined);
-  await page.getByTestId("file-browser-search").fill("Sync-Konflikt").catch(() => undefined);
-  const copies = page.locator('[data-testid="file-drawer-item"]');
-  for (const row of await copies.all().catch(() => [])) {
-    const name = (await row.getAttribute("data-filename").catch(() => null)) ?? "";
-    if (name.includes(filename.replace(/\.md$/, "")) || name.includes(newTitle)) names.add(name);
+/** Räumt Karte, umbenannte Karte und deren mögliche Konfliktkopien weg (nur Namen, die dieser Fall selbst angelegt hat). */
+async function removeRenameConflictMaps(request: APIRequestContext, filename: string, renamed: string) {
+  const names: string[] = [];
+  for (const name of [filename, renamed].filter(Boolean)) {
+    const stem = name.replace(/\.md$/, "");
+    names.push(name, `${stem} (Sync-Konflikt).md`, `${stem} (Sync-Konflikt 2).md`, `${stem} (Sync-Konflikt 3).md`);
   }
-  await removeRenameFocusMaps(request, ...[...names].filter(Boolean));
+  await removeRenameFocusMaps(request, ...names);
 }
 
 test.describe("rename from the file list leaves no duplicate (#1542)", () => {
@@ -1384,7 +1381,7 @@ test.describe("rename from the file list leaves no duplicate (#1542)", () => {
       expect(renamed).not.toBe(filename);
       expect(renamed).not.toMatch(SYNC_CONFLICT);
     } finally {
-      await removeRenameConflictMaps(request, page, filename, newTitle, renamed);
+      await removeRenameConflictMaps(request, filename, renamed);
     }
   });
 
@@ -1409,7 +1406,7 @@ test.describe("rename from the file list leaves no duplicate (#1542)", () => {
       await expect(page.locator(`[data-testid="file-drawer-item"][data-filename="${renamed}"]`)).toBeVisible();
       await expect(page.locator(`[data-testid="file-drawer-item"][data-filename="${filename}"]`)).toHaveCount(0);
     } finally {
-      await removeRenameConflictMaps(request, page, filename, newTitle, renamed);
+      await removeRenameConflictMaps(request, filename, renamed);
     }
   });
 
@@ -1428,7 +1425,7 @@ test.describe("rename from the file list leaves no duplicate (#1542)", () => {
       await page.getByTestId("file-browser-search").fill(newTitle);
       renamed = (await page.locator('[data-testid="file-drawer-item"]').first().getAttribute("data-filename")) ?? "";
     } finally {
-      await removeRenameConflictMaps(request, page, filename, newTitle, renamed);
+      await removeRenameConflictMaps(request, filename, renamed);
     }
   });
 });

@@ -66,8 +66,8 @@ export interface KnowledgeWriteResult extends KnowledgeDocument {
 
 export interface KnowledgeStore {
   readonly kind: "vault" | "cloud";
-  /** `all`: a vault listing is otherwise cut off at MAX_FILES; a search must not miss maps (#1264). */
-  list(options?: { all?: boolean }): Promise<KnowledgeMapEntry[]>;
+  /** Every map, without a limit: an agent must not take a partial listing for the whole (#1264, #1524). */
+  list(): Promise<KnowledgeMapEntry[]>;
   read(path: string): Promise<KnowledgeDocument>;
   /**
    * Many maps at once (cloud only, #1364): one entry per path in the order asked, `null` for a map that cannot be read
@@ -224,8 +224,8 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     return Promise.race([this.files.readText(full), timeout]).finally(() => clearTimeout(timer));
   }
 
-  async list(options: { all?: boolean } = {}): Promise<KnowledgeMapEntry[]> {
-    return (await this.walkMaps((error) => console.warn("[BloomMD]", error.message), options.all ? Infinity : MAX_FILES)).entries;
+  async list(): Promise<KnowledgeMapEntry[]> {
+    return (await this.walkMaps((error) => console.warn("[BloomMD]", error.message), Infinity)).entries;
   }
 
   /** `list`, and whether maps are missing from it: cut off at the limit, or a folder that did not load. */

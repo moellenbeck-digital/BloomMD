@@ -213,6 +213,10 @@ const appCopy = {
     backToDocument: "Zurück zu",
     otherTabKept: "Ein anderer Tab hatte Eingaben zu dieser Notiz vorgemerkt. Sie liegen jetzt in der Kopie „%name%“.",
     otherTabNotKept: "Die Eingaben eines anderen Tabs zu dieser Notiz ließen sich nicht sichern. Sie bleiben vorgemerkt, die Fassung auf dem Bildschirm wurde nicht ersetzt.",
+    otherTabPartCopy: "Angelegt wurde die Kopie „%name%“. Sie ist vielleicht unvollständig.",
+    typedDuringCopy: "Während des Sicherns wurde weitergetippt. Die Fassung auf dem Bildschirm wurde nicht ersetzt.",
+    otherTabStillQueued: "Die Eingaben des anderen Tabs bleiben vorgemerkt.",
+    copyMade: "Angelegt wurde die Kopie „%name%“.",
     leaveBlocked:
       "Die Änderungen an diesem Dokument konnten nicht gespeichert werden. Du bleibst im Dokument, damit nichts verloren geht. Zum Verwerfen das Tab schließen und „Verwerfen“ wählen.",
     closeUnsavedTitle: "Ungespeicherte Änderungen",
@@ -296,6 +300,10 @@ const appCopy = {
     backToDocument: "Back to",
     otherTabKept: "Another tab had queued input for this note. It is now in the copy “%name%”.",
     otherTabNotKept: "Another tab’s input for this note could not be saved. It stays queued, and the version on screen was not replaced.",
+    otherTabPartCopy: "The copy “%name%” was created. It may be incomplete.",
+    typedDuringCopy: "You kept typing while this was being saved. The version on screen was not replaced.",
+    otherTabStillQueued: "The other tab’s input stays queued.",
+    copyMade: "The copy “%name%” was created.",
     leaveBlocked:
       "The changes to this document could not be saved. You stay in the document so nothing is lost. To drop them, close the tab and choose Discard.",
     closeUnsavedTitle: "Unsaved changes",
@@ -585,6 +593,12 @@ function HomeContent({
     /** A note of a folder opened in the browser: the file itself, not the server. */
     folder?: true;
   } | null>(null);
+  /** The edit state the open conflict dialog was asked with. */
+  const askedAtRef = useRef<{ yDoc: unknown; editRevision: number } | null>(null);
+  useEffect(() => {
+    const { yDoc, editRevision } = useMindMapStore.getState();
+    askedAtRef.current = conflict ? { yDoc, editRevision } : null;
+  }, [conflict]);
   const [renameTarget, setRenameTarget] = useState<{
     filename: string;
     title: string;
@@ -954,14 +968,16 @@ function HomeContent({
     async (stored: MindMapDocument, filename: string) => {
       const kept = await keepQueuedElsewhere(stored, (markdown) => writeNoteCopy(filename, null, markdown));
       if (!kept.ok) {
-        showNotice(copy.otherTabNotKept, null);
+        const made = kept.copies.length ? (kept.typed ? copy.copyMade : copy.otherTabPartCopy).replace("%name%", kept.copies.join(", ")) : "";
+        const said = kept.typed ? [copy.typedDuringCopy, kept.foreign ? copy.otherTabStillQueued : "", made] : [copy.otherTabNotKept, made];
+        showNotice(said.filter(Boolean).join(" "), null);
         return "not-kept" as const;
       }
       const adopted = await useMindMapStore.getState().adoptStored(stored);
       if (kept.copies.length) showNotice(copy.otherTabKept.replace("%name%", kept.copies.join(", ")), null);
       return adopted ? ("adopted" as const) : ("left" as const);
     },
-    [copy.otherTabKept, copy.otherTabNotKept, showNotice, writeNoteCopy],
+    [copy, showNotice, writeNoteCopy],
   );
 
   /**
@@ -3911,7 +3927,7 @@ function HomeContent({
           theirs={conflict.theirs}
           onDismiss={() => setConflict(null)}
           onResolve={async (resolution) => {
-            const pending = conflict;
+            let pending = conflict;
             setConflict(null);
             // A file note: its queued edits and its room still hold "mine", which would return over the
             // chosen version with the next keystroke (#1251). Drop the session, load, join again.
@@ -3920,6 +3936,17 @@ function HomeContent({
               const open = useMindMapStore.getState().document;
               return (currentFileRef.current || open?.filePath) === pending.filename && open?.storage?.documentId === pending.documentId;
             };
+            // Typed while the dialog was open: "mine" is what is on screen now (#1564).
+            const { document: onScreen, yDoc, editRevision } = useMindMapStore.getState();
+            const asked = askedAtRef.current;
+            if (!pending.folder && onScreen && asked && asked.yDoc === yDoc && editRevision > asked.editRevision && stillChosen()) {
+              pending = { ...pending, mine: serializeToMarkdown(onScreen) };
+            }
+            // Asked again with what is on screen now: input made meanwhile must be part of "mine".
+            const askAgain = (patch: Partial<typeof pending> = {}) => {
+              const open = useMindMapStore.getState().document;
+              setConflict({ ...pending, ...patch, mine: stillChosen() && open ? serializeToMarkdown(open) : pending.mine });
+            };
             const showStored = async () => {
               if (!stillChosen()) return;
               const current = useMindMapStore.getState().document;
@@ -3927,11 +3954,12 @@ function HomeContent({
               if (!rejoinFile || !current) return reload();
               // Loaded first: the queued edits are only dropped once the chosen version is here.
               const stored = await loadMindmap(currentFileRef.current || current.filePath).catch(() => null);
-              if (!stored) return setConflict(pending);
+              if (!stored) return askAgain();
               if (!stillChosen()) return;
               const adopted = await adoptStored(stored, currentFileRef.current || current.filePath);
               // The other tab's version is still queued: the dialog asks again.
-              if (adopted === "not-kept") return setConflict(pending);
+              // "theirs" is what was just read: after "keep mine" the file no longer holds the old one.
+              if (adopted === "not-kept") return askAgain({ theirs: serializeToMarkdown(stored), theirVersion: stored.storage?.version ?? pending.theirVersion });
               if (adopted === "adopted") await connectDocumentSync(stored);
             };
             if (pending.folder) {
@@ -3980,7 +4008,7 @@ function HomeContent({
               // Nothing is dropped before "mine" is stored.
               if (!kept.ok) {
                 const newer = kept.status === 409 ? ((await kept.json()) as { conflict?: { markdown: string; version: number | null } }).conflict : undefined;
-                return setConflict(newer ? { ...pending, theirs: newer.markdown, theirVersion: newer.version } : pending);
+                return askAgain(newer ? { theirs: newer.markdown, theirVersion: newer.version } : {});
               }
               await showStored();
               return;
@@ -3997,7 +4025,7 @@ function HomeContent({
                 markdown: withNewDocumentId(pending.mine),
               }),
             });
-            if (!copied.ok) return setConflict(pending);
+            if (!copied.ok) return askAgain();
             await showStored();
           }}
         />
@@ -4227,7 +4255,8 @@ function HomeContent({
           role="status"
           data-testid="app-notice"
           // While a queue is on hold (#1378) the way out is a button under the header: stay clear of it.
-          className={`fixed right-4 ${keptQueueLeave() === null ? "top-16" : "bottom-20"} z-50 flex w-[min(32rem,calc(100vw-2rem))] items-start gap-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm leading-5 text-amber-900 shadow-lg`}
+          // An open conflict dialog has its buttons at the bottom, and hides the one under the header.
+          className={`fixed right-4 ${conflict ? "top-2" : keptQueueLeave() === null ? "top-16" : "bottom-20"} z-50 flex w-[min(32rem,calc(100vw-2rem))] items-start gap-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm leading-5 text-amber-900 shadow-lg`}
         >
           <span className="min-w-0 flex-1">
             <span className="block">{notice.message}</span>

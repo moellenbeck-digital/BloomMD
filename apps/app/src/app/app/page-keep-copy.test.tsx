@@ -519,6 +519,31 @@ describe("keep my version as a copy, on the page (#1378)", () => {
     expect(queue.records.get("local:original-1")).toEqual(record);
   });
 
+  test("another tab queued after the refusal, this tab types on: its record is not written over (#1564)", async () => {
+    await stuck();
+    await ticks();
+    const mine = queue.records.get("local:original-1")!;
+    const theirs = new Y.Doc();
+    Y.applyUpdate(theirs, mine.state);
+    theirs.getMap("meta").set("preamble", "Aus dem zweiten Tab");
+    await queue.save("local:original-1", { ...mine, state: Y.encodeStateAsUpdate(theirs), savedAt: mine.savedAt + 2 });
+    const record = queue.records.get("local:original-1")!;
+
+    await rename("Nur auf diesem Geraet", "Weiter getippt");
+    // The queue is written a moment after the edit.
+    await until(() => shown("keep-copy-unstored") !== null);
+    expect(queue.records.get("local:original-1")).toEqual(record);
+    expect(unloadRefused()).toBe(true);
+
+    await click("keep-copy-button");
+    await until(() => shown("keep-copy-open") !== null && titles().includes("Kind"));
+    await ticks();
+    const texts = await Promise.all((await readdir(root_)).filter((name) => name.includes("-kopie-")).map((name) => readFile(join(root_, name), "utf8")));
+    expect(texts.some((text) => text.includes("Weiter getippt"))).toBe(true);
+    expect(texts.some((text) => text.includes("Aus dem zweiten Tab"))).toBe(true);
+    expect(unloadRefused()).toBe(false);
+  });
+
   describe("conflict dialog with a second tab (#1564)", () => {
   beforeAll(() => void (fileSync = true));
   afterAll(() => void (fileSync = false));
@@ -556,6 +581,8 @@ describe("keep my version as a copy, on the page (#1378)", () => {
       expect(copies).toHaveLength(1);
       expect(copies[0]!.text).not.toContain("id: original-1");
       expect(shown("app-notice")).toContain("Sie liegen jetzt in der Kopie");
+      // The other tab is dealt with: the banner no longer asks to close it.
+      expect(shown("keep-copy-banner") ?? "").not.toContain("keepCopyQueueKept");
     });
   }
 
@@ -588,6 +615,8 @@ describe("keep my version as a copy, on the page (#1378)", () => {
     expect(titles()).toContain("Nur auf diesem Geraet");
     expect(shown("app-notice")).toContain("ließen sich nicht sichern");
     expect(shown("conflict-mine")).not.toBeNull();
+    // Away from the dialog's buttons.
+    expect(document.querySelector('[data-testid="app-notice"]')!.getAttribute("class")).toContain("top-2");
 
     // Once copies work again, the same choice goes through.
     Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: real });
@@ -598,6 +627,78 @@ describe("keep my version as a copy, on the page (#1378)", () => {
     expect(queue.records.get("local:original-1")?.state).not.toEqual(record.state);
   });
 
+
+  const allCopies = async () => Promise.all((await readdir(root_)).filter((name) => name.includes("-kopie-")).map((name) => readFile(join(root_, name), "utf8")));
+  const copyPost = (url: string, init?: { method?: string }) => init?.method === "POST" && url.startsWith("/api/mindmaps");
+
+  test("conflict, typing while the second tab is copied: its record stays, the notice names the copy (#1564)", async () => {
+    await stuck();
+    await conflict();
+    await ticks();
+    const record = await secondTab();
+    const real = globalThis.fetch as unknown as typeof answer;
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: async (url: string, init?: { method?: string; body?: string }) => {
+      if (copyPost(url, init)) {
+        const node = [...useMindMapStore.getState().document!.nodes.values()].find((entry) => entry.title === "Nur auf diesem Geraet")!;
+        useMindMapStore.getState().renameNode(node.id, "Waehrend der Kopie");
+      }
+      return real(url, init);
+    } });
+
+    await click("conflict-reload");
+    await until(() => shown("app-notice") !== null);
+    await ticks(60);
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: real });
+
+    expect(queue.records.get("local:original-1")).toEqual(record);
+    expect(titles()).toContain("Waehrend der Kopie");
+    const [copy] = await withSecondTab();
+    expect(shown("app-notice")).toContain("weitergetippt");
+    expect(shown("app-notice")).toContain("bleiben vorgemerkt");
+    expect(shown("app-notice")).toContain(`Angelegt wurde die Kopie „${copy!.name}“`);
+    expect(shown("conflict-mine")).toContain("Waehrend der Kopie");
+  });
+
+  test("conflict asked again, then typing: the dialog is renewed with what is on screen (#1564)", async () => {
+    await keptQueue();
+    await conflict();
+    await secondTab();
+    const real = globalThis.fetch as unknown as typeof answer;
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: async (url: string, init?: { method?: string; body?: string }) => copyPost(url, init) ? new Response("{}", { status: 500 }) : real(url, init) });
+    await click("conflict-reload");
+    await ticks(60);
+    await rename("Nur auf diesem Geraet", "Nach dem Dialog");
+    // Refused once more: the next dialog carries the new text.
+    await click("conflict-reload");
+    await ticks(60);
+    expect(shown("conflict-mine")).toContain("Nach dem Dialog");
+
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: real });
+    await rename("Nach dem Dialog", "Zuletzt getippt");
+    await click("conflict-save-copy");
+    await until(() => !queue.records.get("local:original-1"));
+    await ticks(60);
+    expect((await allCopies()).some((text) => text.includes("Zuletzt getippt"))).toBe(true);
+  });
+
+  test("conflict, the copy cannot be read back: the notice names it all the same (#1564)", async () => {
+    await keptQueue();
+    await conflict();
+    await secondTab();
+    const real = globalThis.fetch as unknown as typeof answer;
+    let posted = false;
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: async (url: string, init?: { method?: string; body?: string }) => {
+      if (copyPost(url, init)) posted = true;
+      return posted && !init?.method && url.includes("-kopie-") ? new Response("{}", { status: 500 }) : real(url, init);
+    } });
+    await click("conflict-reload");
+    await ticks(60);
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: real });
+
+    const [copy] = await withSecondTab();
+    expect(shown("app-notice")).toContain(`die Kopie „${copy!.name}“. Sie ist vielleicht unvollständig.`);
+    expect(queue.records.has("local:original-1")).toBe(true);
+  });
   });
 
   test("the copy waits for the save that is under way", async () => {

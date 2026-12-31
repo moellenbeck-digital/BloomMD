@@ -1,6 +1,6 @@
 import { serializeToMarkdown, withNewDocumentId, yDocToDocument, type MindMapDocument, type MindMapNode } from "@bloommd/core/browser";
-import { create } from "zustand";
 import { useMindMapStore } from "../hooks/useMindMapStore";
+import { useKeepCopyStore, type KeptQueue } from "./keep-copy-state";
 import { docFromRecord, queueLockName, type OfflineRecord } from "./offline-queue";
 
 /**
@@ -39,19 +39,7 @@ export interface KeepCopyDeps {
   inputOpen: () => boolean;
 }
 
-/** A queue left on hold after `queue-kept`: nothing typed in this note reaches the device until it is released. */
-interface KeptQueue {
-  yDoc: unknown;
-  /** The last edit revision that is in a confirmed copy. */
-  copiedRevision: number;
-}
-
-export const useKeepCopyStore = create<{ running: boolean; filePath: string | null; outcome: KeepCopyOutcome | null; kept: KeptQueue | null }>(() => ({
-  running: false,
-  filePath: null,
-  outcome: null,
-  kept: null,
-}));
+export { useKeepCopyStore };
 
 /** Whether the open note holds input that is stored nowhere: not in the note, its queue or a copy. */
 export function hasUnstoredInput(kept: KeptQueue | null, state: { yDoc: unknown; editRevision: number; savedRevision: number }): boolean {
@@ -243,14 +231,17 @@ async function run(deps: KeepCopyDeps, copies: string[], yDoc: unknown): Promise
 /**
  * Before the queue is dropped for a stored version (#1564): input in it that the open session never
  * had (another tab wrote it) and that neither the screen nor that version holds becomes a note of its
- * own. The record is removed only while unchanged, and the session stops writing it. `ok: false`: it
- * could not be saved, the record stays and nothing may be dropped.
+ * own. The record is removed only while unchanged, and the session stops writing it. `ok: false`:
+ * nothing may be dropped. Either the copy failed or `typed`: input arrived meanwhile. With `foreign`
+ * the record of the other tab stays queued and this session stays off it. `copies` names every file made.
  */
 export async function keepQueuedElsewhere(
   stored: MindMapDocument,
   writeCopy: KeepCopyDeps["writeCopy"],
-): Promise<{ ok: boolean; copies: string[] }> {
+): Promise<{ ok: boolean; copies: string[]; typed?: boolean; foreign?: boolean }> {
   const copies: string[] = [];
+  let typed = false;
+  let foreign = false;
   const { yDoc, editRevision } = useMindMapStore.getState();
   const provider = useMindMapStore.getState().sessionToDrop();
   const queue = provider?.queue;
@@ -264,6 +255,7 @@ export async function keepQueuedElsewhere(
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const record = await queue.storage.load(queue.key);
       if (record && !provider.covers(record.state)) {
+        foreign = true;
         const source = attachOrphans(fromRecord(record));
         const screen = useMindMapStore.getState().document;
         if (![...copied, ...(screen ? [screen] : [])].some((copy) => holds(copy, source))) {
@@ -275,12 +267,19 @@ export async function keepQueuedElsewhere(
       }
       // Typed while the copy was made: the screen is not to be replaced now.
       if (moved()) {
-        if (first) provider.releaseQueue();
-        return { ok: false, copies };
+        typed = true;
+        // Writing the queue again would replace what the other tab queued: then it stays on hold.
+        if (first && !foreign) {
+          provider.releaseQueue();
+          return { ok: false, copies, typed };
+        }
+        break;
       }
       if (record && !(await queue.storage.clearIfUnchanged(queue.key, record))) continue;
       provider.forgetQueue();
       if (useKeepCopyStore.getState().kept?.yDoc === yDoc) useKeepCopyStore.setState({ kept: null });
+      // The banner still asks to close the other tab: that is settled now.
+      if (useKeepCopyStore.getState().outcome?.failure === "queue-kept") useKeepCopyStore.setState({ outcome: null });
       return { ok: true, copies };
     }
   } catch (error) {
@@ -290,7 +289,7 @@ export async function keepQueuedElsewhere(
   if (yDoc && useKeepCopyStore.getState().kept?.yDoc !== yDoc) {
     useKeepCopyStore.setState({ kept: { yDoc, copiedRevision: useMindMapStore.getState().savedRevision } });
   }
-  return { ok: false, copies };
+  return { ok: false, copies, typed, foreign };
 }
 
 /**

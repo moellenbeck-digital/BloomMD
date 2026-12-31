@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import { create } from "zustand";
+import { useKeepCopyStore } from "../sync/keep-copy-state";
 import type { MindMapDocument, MindMapNodeMetadata } from "@bloommd/core/browser";
 import {
   HeadingDepthError,
@@ -398,6 +399,10 @@ let heldApart: { doc: Y.Doc; base: Uint8Array } | null = null;
 /** The open cloud note as it was before its first unsaved edit without a connection (#1373). */
 let cleanState: { doc: Y.Doc; state: Uint8Array; revision: number } | null = null;
 let pendingDiscard: { doc: Y.Doc; provider: SyncProvider; kept: Uint8Array; release: boolean } | null = null;
+/** A session put its queue on hold by itself (#1564): the page warns about input that is stored nowhere. */
+function warnUnstored(yDoc: unknown, savedRevision: number): void {
+  if (useKeepCopyStore.getState().kept?.yDoc !== yDoc) useKeepCopyStore.setState({ kept: { yDoc, copiedRevision: savedRevision } });
+}
 function revisionOfState(state: Uint8Array): string {
   const doc = new Y.Doc();
   try {
@@ -854,6 +859,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         });
       },
       onFailure: (failure) => set({ syncFailure: failure, remoteUsers: [] }),
+      onForeignQueued: () => warnUnstored(yDoc, get().savedRevision),
       onAwarenessChange: (states) => {
         const localClientID = yDoc.clientID;
         const users: RemoteUser[] = [];
@@ -944,6 +950,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         emitSyncE2EEvent("failure", { ...failure });
         set({ syncFailure: failure, remoteUsers: [] });
       },
+      onForeignQueued: () => warnUnstored(yDoc, get().savedRevision),
       onAwarenessChange: (states) => {
         const localClientID = yDoc.clientID;
         const users: RemoteUser[] = [];

@@ -23,7 +23,7 @@ import {
 } from "./types";
 import { QUOTA_EXCEEDED_CLOSE_CODE, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE, yDocToDocument } from "@bloommd/core/browser";
 import { getAwarenessColor } from "./presence";
-import { hasPendingChanges, isContainedIn, queueLockName, type OfflineStorage } from "./offline-queue";
+import { hasPendingChanges, hasQueuedEdits, isContainedIn, queueLockName, type OfflineStorage } from "./offline-queue";
 
 /** Local queue for offline edits (#261). Without it the provider behaves as before. */
 export interface OfflineQueueOptions {
@@ -61,6 +61,8 @@ export interface SyncProviderOptions {
    */
   onUnsentLargeChange?: (unsent: boolean) => void;
   onFailure?: (failure: SyncFailure) => void;
+  /** The queue was put on hold: it holds input of another tab that this session would replace (#1564). */
+  onForeignQueued?: () => void;
   /** Called when the server revokes the current workspace/document access. */
   onAccessRevoked?: () => void;
   onAwarenessChange?: (states: Map<number, AwarenessUserState>) => void;
@@ -135,6 +137,9 @@ export class SyncProvider {
   /** The SyncStep2 with this number proves it arrived; 0 until a SyncStep1 has gone out behind it. */
   private unsentStep = 0;
   private onFailure: ((failure: SyncFailure) => void) | null;
+  private onForeignQueued: (() => void) | null;
+  /** The server refused this session's queue as `document-conflict` at least once. */
+  private conflicted = false;
   private onAccessRevoked: (() => void) | null;
   private onAwarenessChange: ((states: Map<number, AwarenessUserState>) => void) | null;
   private awareness: Awareness;
@@ -253,6 +258,7 @@ export class SyncProvider {
     this.onStatusChange = opts.onStatusChange ?? null;
     this.onUnsentLargeChange = opts.onUnsentLargeChange ?? null;
     this.onFailure = opts.onFailure ?? null;
+    this.onForeignQueued = opts.onForeignQueued ?? null;
     this.onAccessRevoked = opts.onAccessRevoked ?? null;
     this.onAwarenessChange = opts.onAwarenessChange ?? null;
     this.resyncIntervalMs = opts.resyncIntervalMs ?? DEFAULT_RESYNC_INTERVAL_MS;
@@ -588,6 +594,7 @@ export class SyncProvider {
         return;
       }
       if (terminalFailure) {
+        if (terminalFailure.kind === "document-conflict") this.conflicted = true;
         this.fail(terminalFailure);
         return;
       }
@@ -1273,14 +1280,26 @@ export class SyncProvider {
     this.refreshBase();
     const state = Y.encodeStateAsUpdate(this.doc);
     const base = this.base;
+    const record = {
+      state,
+      base,
+      savedAt: Date.now(),
+      ...(this.savedRevision ? { savedRevision: this.savedRevision } : {}),
+      ...(this.lineageId ? { lineageId: this.lineageId, ...(this.logGone ? { logGone: true as const } : { log: [...this.log] }) } : {}),
+    };
     try {
-      await offline.storage.save(offline.key, {
-        state,
-        base,
-        savedAt: Date.now(),
-        ...(this.savedRevision ? { savedRevision: this.savedRevision } : {}),
-        ...(this.lineageId ? { lineageId: this.lineageId, ...(this.logGone ? { logGone: true as const } : { log: [...this.log] }) } : {}),
-      });
+      // While the server refuses the queue, another tab's input has no other place (#1564): it is
+      // not written over. Everything above is taken before this wait; the session may end during it.
+      if (this.conflicted) {
+        const queued = await offline.storage.load(offline.key);
+        if (this.offline !== offline || this.queueHeld) return;
+        if (hasQueuedEdits(queued) && !isContainedIn(queued.state, state)) {
+          this.holdQueue();
+          this.onForeignQueued?.();
+          return;
+        }
+      }
+      await offline.storage.save(offline.key, record);
     } catch (error) {
       console.warn("[bloommd] Offline queue could not be saved:", { error: error instanceof Error ? error.name : "unknown" });
       return;

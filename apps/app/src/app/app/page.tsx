@@ -1387,6 +1387,8 @@ function HomeContent({
     if (mapView === "workspace" || healthOpen) void loadWorkspaceGraph();
   }, [mapView, healthOpen, loadWorkspaceGraph]);
 
+  /** Cloud notes whose rename is under way. */
+  const pendingRenamesRef = useRef<PendingRenames>(new Map());
   const reload = useCallback(async (keepInput?: boolean) => {
     // Input made while the answer is on its way would be lost with the replaced document (#1247).
     const before = useMindMapStore.getState();
@@ -1426,7 +1428,13 @@ function HomeContent({
     const doc = await loadMindmap(filename, cloudWorkspace?.id);
     // Load into the requested note only.
     const open = useMindMapStore.getState().document;
-    if ((currentFileRef.current || open?.filePath) !== filename || open?.storage?.documentId !== current?.storage?.documentId) return;
+    if ((currentFileRef.current || open?.filePath) !== filename || open?.storage?.documentId !== current?.storage?.documentId) {
+      // The same note under a new name: renamed while the answer was on its way. That is said, not dropped.
+      if (open?.storage && open.storage.documentId === current?.storage?.documentId) showNotice(copy.reloadKept);
+      return;
+    }
+    // A rename of this note is under way: its answer settles the name, so nothing is joined under the old one.
+    if (pendingRenamesRef.current.has(filename)) return showNotice(copy.reloadKept);
     if (keepScreen()) return;
     setDocument(doc);
     // The new document has no session, and the same note does not rerun the effect that joins (#1213).
@@ -1451,7 +1459,6 @@ function HomeContent({
    * Resolves to false, without opening anything, when pending edits could not be saved first
    * or a later call asked for another map.
    */
-  const pendingRenamesRef = useRef<PendingRenames>(new Map());
   const loadAndOpenMindmap = useCallback(
     async (requested: string, origin?: TabOrigin): Promise<boolean> => {
       const request = ++openRequestRef.current;

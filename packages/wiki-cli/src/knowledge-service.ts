@@ -91,7 +91,7 @@ import { keywordSearchHint, retiredSearchHint } from "@bloommd/core/search-hint"
 import { readAhead, readInBatches, SEARCH_READ_CONCURRENCY } from "./read-ahead";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, READ_MANY_BATCH, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeMapEntry, type KnowledgeStore } from "./knowledge-store";
-import { agentRightsByName, NarrowedVaultStore, readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
+import { agentRightsByName, isBoundToPerson, NarrowedVaultStore, onBehalfEntry, readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
 import { CloudAgentError, type CloudAreaRequest, type CloudChange, type CloudOwnProposal } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
 import { AgentContextError, contextCard, CONTEXT_START_TITLE, fitCards, judgeContextCard, linkCandidatePaths, maskHiddenLinks, parseContextInput, type ContextCard, type ContextReason } from "./agent-context";
@@ -751,7 +751,7 @@ export class KnowledgeService {
   }
 
   private log(event: Record<string, unknown>): Promise<void> {
-    return this.ledger.log(event);
+    return this.ledger.log({ ...event, ...(this.cloud ? {} : onBehalfEntry()) });
   }
 
   async overview() {
@@ -2346,6 +2346,7 @@ export class KnowledgeService {
   async answerRequest(input: { id: string; answer: string; failed?: boolean; nodes?: KnowledgeNodeInput[]; version?: string } & ChangeMeta) {
     const request = await this.ledger.request(input.id);
     if (!(await this.visible(this.areaOf(request.path)))) throw new Error(`Request ${input.id} not found.`);
+    if (!this.cloud && isBoundToPerson()) throw new Error("A process bound to a person only reads; the request stays open.");
     const commit = input.nodes?.length ? await this.updateMap({ path: request.path, version: input.version, nodes: input.nodes, reason: input.reason ?? `Request ${request.id}: ${request.question.slice(0, 120)}`, source: input.source }) : null;
     const answered = await this.ledger.answerRequest(request.id, { answer: input.answer, status: input.failed ? "failed" : "answered", proposalId: commit?.proposalId, changeId: commit?.changeId });
     return { request: answered, ...(commit ? { change: commit } : {}) };

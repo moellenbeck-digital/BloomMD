@@ -37,7 +37,7 @@ import { createWikiSourceCache, readLiveWikiSources, refreshWikiSources, seriali
 import { exportWikiBundle } from "@bloommd/core/wiki-export";
 import { readWorkspace } from "./workspace";
 import { staleMarkText } from "./stale-mark";
-import { AGENT_KEY_ENV, vaultReadBoundary } from "./vault-agents";
+import { AGENT_KEY_ENV, isBoundToPerson, ON_BEHALF_ENV, ownerViewRefusal, vaultReadBoundary } from "./vault-agents";
 import { wikiAgentRights } from "./wiki-rights";
 import { formatFindings, formatGithub, formatIndex, formatJson, indexReport, plural } from "./report";
 import { forwardToRunningDesktop } from "./desktop-handoff";
@@ -555,6 +555,8 @@ export async function runWikiCommand(args: string[]): Promise<number> {
   if (options.wiki && command !== "approve") throw new WikiUsageError(`--wiki gilt nur für approve, nicht für ${command}.`);
   if ((options.state || options.once) && command !== "watch") throw new WikiUsageError(`--state und --once gelten nur für watch, nicht für ${command}.`);
 
+  if (command !== "mcp") await requireOwnerView(command === "approve" ? options.wiki : positional[command === "sources" ? 2 : 1]);
+
   if (command === "init") {
     const root = requiredArgument(positional, 1, "Bundle-Ordner");
     await initWikiBundle(root, positional.slice(2).join(" ") || "BloomMD Wiki");
@@ -689,7 +691,8 @@ export async function runWikiCommand(args: string[]): Promise<number> {
     const sourcesDir = options.sources ? await requireDirectory(options.sources, "Quellordner") : undefined;
     const sourceCache = createWikiSourceCache();
     const agentKey = process.env[AGENT_KEY_ENV];
-    if (agentKey === undefined) console.error(`bloommd-wiki mcp: ${AGENT_KEY_ENV} ist nicht gesetzt. Der Server läuft uneingeschränkt (alle Bereiche des Bundles).`);
+    if (isBoundToPerson()) console.error(`bloommd-wiki mcp: ${ON_BEHALF_ENV} ist gesetzt. Der Server liest nur, was auch diese Person lesen darf.`);
+    else if (agentKey === undefined) console.error(`bloommd-wiki mcp: ${AGENT_KEY_ENV} ist nicht gesetzt. Der Server läuft uneingeschränkt (alle Bereiche des Bundles).`);
     else if (!agentKey.trim()) console.error(`bloommd-wiki mcp: ${AGENT_KEY_ENV} ist leer. Der Server liefert keine Seiten (Recht kein).`);
     const tools = WIKI_AGENT_TOOLS.filter((tool) => allowApproval || (tool.name !== "knowledge_wiki_approve" && tool.name !== "knowledge_wiki_apply"));
     await runMcpServer({
@@ -708,6 +711,12 @@ export async function runWikiCommand(args: string[]): Promise<number> {
   }
 
   throw new WikiUsageError(`Unbekannter Wiki-Befehl: bloommd-wiki ${command}`);
+}
+
+/** Commands that see a whole folder are not for a process bound to a person, nor for a key marked `nurImAuftrag`. */
+async function requireOwnerView(root: string | undefined): Promise<void> {
+  const refusal = await ownerViewRefusal(root === undefined ? undefined : resolve(root));
+  if (refusal) throw new WikiUsageError(refusal);
 }
 
 export async function runWikiCli(argv: string[]): Promise<number> {
@@ -749,6 +758,8 @@ export async function runWikiCli(argv: string[]): Promise<number> {
 
   const { command, path, options } = parseArguments(commandArgs.slice(1));
   const target = path ?? ".";
+  // Everything but `search` shows the whole folder: the owner's view.
+  if (command[0] !== "search") await requireOwnerView(target);
 
   if (command[0] === "search") {
     const text = command[1];

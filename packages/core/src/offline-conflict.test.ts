@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { deleteHeadingBranch, flattenHeadings, parseHeadingTree } from "./obsidian-markdown";
 import { documentToYDoc, yDocToDocument, yReplaceNodeEntry } from "./yjs-bridge";
-import type { MindMapNodeMetadata } from "./types";
+import type { MindMapNode, MindMapNodeMetadata } from "./types";
 import { yAddNode, yDeleteNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
 import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
 import { yUpdateContentDiff } from "./yjs-content-sync";
@@ -1024,6 +1024,86 @@ describe("a node built twice under the same id (#1286)", () => {
     expect(plan.conflicts).toEqual([]);
     plan.commit();
     expect(yDocToDocument(server).nodes.get(id)!.title).toBe("Neu von B");
+  });
+});
+
+describe("a node the room replaced after it had seen the device's entry (#1324)", () => {
+  const open = { kind: "task", status: "open" } as const;
+  const done = { kind: "task", status: "done" } as const;
+  const node = (doc: Y.Doc, id: string) => yDocToDocument(doc).nodes.get(id)!;
+  /** Writes `patch` over the node as a new entry, as a full write of the room does. */
+  const replace = (doc: Y.Doc, id: string, patch: Partial<MindMapNode>) =>
+    yReplaceNodeEntry(doc, id, { ...node(doc, id), ...patch });
+
+  /** The device adds a task after the base and the room receives it. */
+  function seen() {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const base = Y.encodeStateAsUpdate(server);
+    const device = replica(server);
+    const id = yAddNode(device, "root", "Neu");
+    yUpdateContentDiff(device, id, "", "alt");
+    yUpdateNodeMetadata(device, id, open);
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(device));
+    const merge = (authors?: Map<string, ConflictAuthor>, room = server) =>
+      planOfflineMerge(room, { base, local: Y.encodeStateAsUpdate(device), device: "Gerät A", at: AT_A, authors });
+    return { server, device, id, merge };
+  }
+  const copies = (doc: Y.Doc) => listConflictCopies(yDocToDocument(doc)).map(({ title, content, device }) => ({ title, content, device }));
+
+  test("the node keeps the room's state, the device's state stays as a copy", () => {
+    const { server, device, id, merge } = seen();
+    replace(server, id, { title: "Neu fertig", content: "neu", metadata: done });
+    yRenameNode(device, "beta", "Beta vom Gerät");
+    const authors = new Map<string, ConflictAuthor>();
+    merge(authors).commit();
+    expect(node(server, id)).toMatchObject({ title: "Neu fertig", content: "neu", metadata: done });
+    expect(copies(server)).toEqual([{ title: "Neu", content: "alt", device: "Gerät A" }]);
+    expect(node(server, "beta").title).toBe("Beta vom Gerät");
+    expect(authors.has(id)).toBe(false);
+    merge(authors).commit();
+    expect(node(server, id).title).toBe("Neu fertig");
+    expect(copies(server)).toHaveLength(1);
+  });
+
+  test("replaced several times, and read back from an encoded state", () => {
+    const { server, device, id, merge } = seen();
+    for (const content of ["zwei", "drei", "neu"]) replace(server, id, { content });
+    const stored = replica(server);
+    yRenameNode(device, "beta", "Beta vom Gerät");
+    merge(undefined, stored).commit();
+    expect(node(stored, id).content).toBe("neu");
+    expect(copies(stored).map((copy) => copy.content)).toEqual(["alt"]);
+  });
+
+  test("what the device wrote into its entry afterwards is not lost", () => {
+    const { server, device, id, merge } = seen();
+    replace(server, id, { content: "neu" });
+    yUpdateContentDiff(device, id, "alt", "alt und weiter");
+    merge().commit();
+    expect(node(server, id).content).toBe("neu");
+    expect(copies(server).map((copy) => copy.content)).toEqual(["alt und weiter"]);
+  });
+
+  test("both places stay, and so does a node the device added below", () => {
+    const { server, device, id, merge } = seen();
+    replace(server, id, { content: "neu", parentId: "alpha" });
+    (server.getMap<Y.Map<unknown>>("nodes").get("alpha")!.get("children") as Y.Array<string>).push([id]);
+    const child = yAddNode(device, id, "Kind");
+    merge().commit();
+    const copy = listConflictCopies(yDocToDocument(server))[0]!;
+    expect(node(server, id).parentId).toBe("alpha");
+    expect(node(server, copy.id).parentId).toBe("root");
+    expect(node(server, child).parentId).toBe(id);
+    expect(node(server, id).children).toContain(child);
+  });
+
+  test("a device that replaced the shared entry too is not behind the room", () => {
+    const { server, device, id, merge } = seen();
+    replace(server, id, { content: "vom Raum" });
+    replace(device, id, { content: "vom Gerät" });
+    merge().commit();
+    expect(node(server, id).content).toBe("vom Gerät");
+    expect(copies(server).map((copy) => copy.content)).toEqual(["vom Raum"]);
   });
 });
 

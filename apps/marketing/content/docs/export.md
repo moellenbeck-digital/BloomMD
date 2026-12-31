@@ -49,6 +49,12 @@ Die Dateien landen wie die Exporte oben: Web-App als Browser-Download, Desktop i
 
 `![](bilder/strand.png)` und `![[strand.png]]` (Obsidian) werden relativ zur Notiz aufgelöst, in Web (lokaler Ordner), Desktop und Obsidian-Plugin nach derselben Regel: `./` und `../` sind erlaubt, Leerzeichen und Umlaute auch (`<bilder/Strand am Meer.png>` oder `%20`). Pfade, die den Workspace verlassen würden, werden nicht gelesen; statt eines kaputten Bildsymbols steht dann ein Hinweis mit dem Pfad.
 
+## Markdown importieren und umziehen
+
+In der Web-App nimmt **Importieren** mehrere Dateien auf einmal; jede wird eine eigene Karte. Prüfvermerke
+(`verified`) bleiben dabei erhalten: Ist der Text unverändert, gilt die Karte weiter als geprüft. Wurde er geändert,
+gilt die Prüfung als überholt. Wissens-Karten, die ein Agent mit seinem Token anlegt, warten trotz Vermerk auf eine Freigabe.
+
 ## OPML importieren
 
 Wer von MindNode, Xmind oder einem anderen Outliner wechselt, importiert die OPML-Datei: In der

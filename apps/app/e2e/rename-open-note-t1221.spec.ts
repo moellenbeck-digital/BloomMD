@@ -287,3 +287,42 @@ test("@t1221 a rename refused while the note is still being saved says so", asyn
     await finish(run, testInfo);
   }
 });
+
+// @t1223 — the name is taken: the unique index of the database refuses the rename, not a mock.
+for (const [locale, message] of [
+  ["de", "Eine Notiz mit diesem Namen gibt es schon."],
+  ["en", "A note with this name already exists."],
+] as const) {
+  test(`@t1223 renaming to the name of another note says so and keeps the old title (${locale})`, async ({ browser }, testInfo) => {
+    let run: Run | undefined;
+    try {
+      const started = await startRun(browser, testInfo);
+      run = started.run;
+      const { a, b } = started;
+      await b.close();
+      // /app takes its language from `?lang=`.
+      await a.page.goto(`/app?lang=${locale}`);
+      await openDocument(a.page, run);
+      const answered = a.page.waitForResponse((response) => response.request().method() === "PATCH" && response.url().includes(run!.alphaFile));
+
+      await startRename(a.page, run.alphaFile, `Offline Vergleich ${run.tag}`);
+
+      const answer = await answered;
+      expect(answer.status()).toBe(409);
+      expect(await answer.json()).toMatchObject({ code: "DOCUMENT_FILENAME_CONFLICT" });
+      await expect(a.page.getByTestId("rename-mindmap-dialog")).toContainText(message);
+      await a.page.screenshot({ path: testInfo.outputPath(`rename-taken-${locale}.png`) });
+      await expect(node(a.page, run.rootTitle), "the canvas shows the old title").toBeVisible();
+      await expect
+        .poll(async () => {
+          const stored = await run!.api.request.get(apiUrl(run!.alphaFile));
+          return ((await stored.json()) as { frontmatter?: { title?: string } }).frontmatter?.title;
+        }, { message: "the server keeps the old title" })
+        .toBe(run.rootTitle);
+      expect(await serverTitles(run)).toContain(run.rootTitle);
+      expect(await cloudFiles(run)).toEqual(expect.arrayContaining([run.alphaFile, run.compareFile]));
+    } finally {
+      await finish(run, testInfo);
+    }
+  });
+}

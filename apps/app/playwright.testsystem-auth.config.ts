@@ -9,6 +9,8 @@ import { defineConfig, devices } from "@playwright/test";
  * - `agent-gate-finish-cloud-t600.spec.ts` (#600 K8),
  * - `agent-bereich-unbekannt-t1297.spec.ts` (#1297 K1-K5: unknown area, request for an area, owner decision in the UI),
  * - `agent-karte-doppelt-409-t1310.spec.ts` (#1310: second create of a map with the same name by an agent token → 409 `MAP_EXISTS`, no copy),
+ * - `agent-vorschlaege-sichtbar-t1298.spec.ts` (#1298 K1-K8: own open proposals visible to the agent, owner badge, bulk release and rejection; agent calls via the CLI MCP against the instance),
+ * - `remote-mcp-t1301.spec.ts` (#1301 K1-K8: Remote-MCP `POST /mcp` with an agent token; rights, 401/403, 429, size limit; the limits of the instance are read from `BLOOMMD_MCP_*`, see below),
  * - `account-abuse-protection.spec.ts` (#277 K1-K5; K6 only with `PLAYWRIGHT_MARKETING_URL`, see below).
  * `team-init-cloud-t743.spec.ts` is not part of it. This config starts nothing: no `webServer`, no `globalSetup`.
  *
@@ -16,10 +18,13 @@ import { defineConfig, devices } from "@playwright/test";
  * - `PLAYWRIGHT_BASE_URL`: the app of the auth instance, e.g. `http://<auth-instance-host>:3000`.
  * - `PLAYWRIGHT_MAIL_OUTBOX`: its mail outbox, an `http(s)` URL (e.g. `<PLAYWRIGHT_BASE_URL>/_outbox/mail-outbox.jsonl`,
  *   404 = no mail yet) or a file path (see `e2e/fixtures/mail-outbox.ts`).
+ * - `BLOOMMD_MCP_RATE_LIMIT` and `BLOOMMD_MCP_MAX_RESPONSE_BYTES` (optional, only for @t1301): the limits the instance runs with (calls per minute
+ *   and token; bytes of one tool answer). The test cannot read them from a foreign system. Unset, the step that needs the value (K6: 429, K7: answer too large)
+ *   is skipped with a reason shown in the list; all other steps run. Set them, and the instance must have been started with the same values, to run K6/K7.
  * - `PLAYWRIGHT_MARKETING_URL` (optional): marketing site; only then K6 of #277 (privacy policy on app and marketing) runs.
  * - `PLAYWRIGHT_ARTIFACTS_DIR` (optional, default `./test-results-testsystem-auth`; `results/` and `report/`).
  *
- * Run the cases one ticket at a time, not as one combined run: `--grep @t599`, `--grep @t600`, `--grep @t1297`, `--grep @t1310`, `--grep @t277`. @t277 uses up the
+ * Run the cases one ticket at a time, not as one combined run: `--grep @t599`, `--grep @t600`, `--grep @t1297`, `--grep @t1310`, `--grep @t1298`, `--grep @t1301`, `--grep @t277`. @t277 uses up the
  * login limit of the instance (`login`, 10 attempts per 15 minutes); in a combined run t599 K6 and t600 K8 then fail with
  * "Zu viele Versuche". After @t277 wait at least 15 minutes or restart the instance (throwaway DB). A failed login leaves the
  * account of the case behind.
@@ -64,7 +69,7 @@ const artifactsDir = path.resolve(process.env.PLAYWRIGHT_ARTIFACTS_DIR?.trim() |
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: [/agent-gate-start-cloud-t599\.spec\.ts/, /agent-gate-finish-cloud-t600\.spec\.ts/, /agent-bereich-unbekannt-t1297\.spec\.ts/, /agent-karte-doppelt-409-t1310\.spec\.ts/, /account-abuse-protection\.spec\.ts/],
+  testMatch: [/agent-gate-start-cloud-t599\.spec\.ts/, /agent-gate-finish-cloud-t600\.spec\.ts/, /agent-bereich-unbekannt-t1297\.spec\.ts/, /agent-karte-doppelt-409-t1310\.spec\.ts/, /agent-vorschlaege-sichtbar-t1298\.spec\.ts/, /remote-mcp-t1301\.spec\.ts/, /account-abuse-protection\.spec\.ts/],
   // K6 of #277 reads the privacy policy on the marketing site, which the auth instance does not serve; it runs only when `PLAYWRIGHT_MARKETING_URL` is set.
   grepInvert: process.env.PLAYWRIGHT_MARKETING_URL?.trim() ? undefined : /K6: Datenschutzerklärung/,
   // Real sign-in, CLI calls and mail polling over the network: generous like the local agent-gate and account-abuse stages.

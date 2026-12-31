@@ -1,7 +1,8 @@
 /**
- * Which knowledge map belongs into a "Lesestand" (#1474), the folder of all released and valid cards of one identity.
+ * Which knowledge map is released and valid: what belongs into a "Lesestand" (#1474), the folder of all such cards of one
+ * identity, and what the search keeps with `onlyReleased`.
  * A pure rule on the Markdown string; whether the caller may read the map is decided by the store before this is asked.
- * Only `agent lesestand` uses it: gate start, context, stand and search keep their own rules (#1476).
+ * Gate start, context, stand and the search without `onlyReleased` keep their own rules (#1476).
  */
 import { parseFrontmatter } from "./frontmatter";
 import { isRealDate, KNOWLEDGE_STATUSES } from "./knowledge";
@@ -37,6 +38,14 @@ function expiresAt(value: unknown): number | null {
   if (hour === undefined) return Date.parse(`${day}T00:00:00Z`) + 86_400_000;
   const millis = fraction.slice(1, 4).padEnd(3, "0");
   return Date.parse(`${day}T${hour}:${minute}:${second}.${millis}${zone.toUpperCase()}`);
+}
+
+/** The review dates of a frontmatter that are set but cannot be read; such a map is not valid and no date makes it due. */
+export function unreadableReviewDates(data: Record<string, unknown>): Array<{ field: "review_by" | "stale_after"; value: unknown }> {
+  return (["review_by", "stale_after"] as const).flatMap((field) => {
+    const value = data[field];
+    return isMissing(value) || expiresAt(value) !== null ? [] : [{ field, value }];
+  });
 }
 
 /** The first reason why this map is not part of a Lesestand at `now`, or null when it is. */

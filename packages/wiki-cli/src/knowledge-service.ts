@@ -3,6 +3,8 @@
  * undo, and proposals that only a person can apply (never the agent itself).
  */
 import { resolveCrossMapNode } from "@bloommd/core/obsidian-markdown";
+import { hasReadableFrontmatter, parseFrontmatter } from "@bloommd/core/frontmatter";
+import { lesestandExclusion, unreadableReviewDates } from "@bloommd/core/knowledge-lesestand";
 import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, isUnfinishedArea, MAX_TITLE_LENGTH, newAgentId, normalizeAreaPath, shortenTitle, stricter, stripAreaPrefix, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   applyKnowledgeFrontmatter,
@@ -193,6 +195,8 @@ export interface SearchOptions extends KnowledgeFilter {
   area?: string;
   /** Also return expired maps and maps marked veraltet/ersetzt. */
   includeStale?: boolean;
+  /** Only released and valid maps (`lesestandExclusion`), sorted out before any `limit`; a pending proposal is not one. */
+  onlyReleased?: boolean;
   /** More tags, all of which a map must carry (in addition to `tag`); like a role plus a topic. */
   tags?: string[];
   limit?: number;
@@ -237,6 +241,21 @@ export interface StaleOptions {
   /** Also list nodes whose `updatedAt` lies more than this many days before today. */
   nodesOlderThanDays?: number;
   now?: Date;
+}
+
+/** A map whose review date (or whole frontmatter) cannot be read, so it never shows up as due. */
+export interface StaleUnreadable {
+  path: string;
+  title: string;
+  area: string;
+  field: "review_by" | "stale_after" | "frontmatter";
+  /** The stored value, shortened; not for a broken frontmatter. */
+  value?: string;
+}
+
+function shortValue(value: unknown): string {
+  const text = Array.from(typeof value === "string" ? value : (JSON.stringify(value) ?? String(value)));
+  return text.length > 40 ? `${text.slice(0, 40).join("")}…` : text.join("");
 }
 
 /** The most nodes `stale` lists; `nodeCount` still counts all of them. */
@@ -301,6 +320,19 @@ export interface SearchHit {
 /** What marks a map that is still an open proposal of the calling agent token (#1298). */
 export const PROPOSED_NOTICE = "nicht freigegeben / not released: waits for the review of the workspace owner; the content may still change or be rejected";
 const proposedMark = (document: { proposed?: true }) => (document.proposed ? { proposed: true as const, notice: PROPOSED_NOTICE } : {});
+
+/** The most maps one page of the release list may ask for. */
+export const RELEASE_PAGE_MAX = 500;
+/** Order of the release list; the code units break the tie of two spellings that `localeCompare` calls equal. */
+/** `freigabe` as the gate sees it; who released it and when only while that release holds. */
+function releaseFields(markdown: string) {
+  const freigabe = effectiveKnowledgeRelease(markdown);
+  if (freigabe !== "freigegeben") return { freigabe };
+  const { freigegeben_von, freigegeben_am } = readKnowledgeRelease(markdown);
+  return { freigabe, ...(freigegeben_von ? { freigegeben_von } : {}), ...(freigegeben_am ? { freigegeben_am } : {}) };
+}
+const comparePaths = (a: string, b: string): number => a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0);
+const isReleasedAndValid = (document: KnowledgeDocument, now: Date): boolean => !document.proposed && lesestandExclusion(document.markdown, now) === null;
 
 /** `ingest` takes the original text up to this many characters (Unicode code points). */
 export const INGEST_MAX_TEXT_CHARS = 200_000;
@@ -816,7 +848,7 @@ export class KnowledgeService {
     const frontmatter = readKnowledgeFrontmatter(document.markdown);
     const trust = {
       ...trustFields(knowledgeLifecycle(frontmatter, knowledgeValidityDay(now)), frontmatter),
-      ...(isKnowledgeMap(document.markdown) ? { freigabe: effectiveKnowledgeRelease(document.markdown) } : {}),
+      ...(isKnowledgeMap(document.markdown) ? releaseFields(document.markdown) : {}),
     };
     const map = { path: document.path, version: document.version, area: this.areaOf(document.path), ...trust, ...proposedMark(document), ...outline };
     if (nodeId === undefined) return map;
@@ -1027,6 +1059,7 @@ export class KnowledgeService {
         if (!document) continue;
         const frontmatter = readKnowledgeFrontmatter(document.markdown);
         if (!matchesKnowledgeFilter(frontmatter, filter) || moreTags.some((tag) => !matchesKnowledgeFilter(frontmatter, { tag }))) continue;
+        if (options.onlyReleased && !isReleasedAndValid(document, boundary.now)) continue;
         const lifecycle = knowledgeLifecycle(frontmatter, day);
         if (!options.includeStale && filter.status === undefined && isKnowledgeRetired(lifecycle)) {
           // Counted by the rule of a hit: the map must have one (frontmatter or node) for this query. A search without a word lists by filter only and stops at `limit`, so it has no count.
@@ -1087,7 +1120,8 @@ export class KnowledgeService {
   private async rankedSearch(query: string, options: SearchOptions, mode: Exclude<SearchMode, "keyword">): Promise<{ query: string; hits: SearchHit[]; mode: SearchMode; similar?: SimilarSuggestion[]; hint?: string }> {
     if (!query.trim()) throw new KnowledgeInputError(`query must not be empty for mode ${mode}.`);
     const includeStale = options.includeStale === true;
-    const answer = await this.semanticAnswer(query, includeStale);
+    // With `onlyReleased` an expired or retired map can never be a hit, so the backend need not spend its list on one.
+    const answer = await this.semanticAnswer(query, includeStale && !options.onlyReleased);
     const unavailable = !answer;
     if (unavailable && mode === "semantic") return { query, mode, hits: [], hint: SEMANTIC_NOT_AVAILABLE_HINT };
     if (unavailable) {
@@ -1098,7 +1132,24 @@ export class KnowledgeService {
 
     const limit = Math.min(Math.max(1, Math.trunc(options.limit ?? HYBRID_DEFAULT_LIMIT)), HYBRID_LIST_LIMIT);
     const lexical = mode === "hybrid" ? (await this.keywordSearch(query, { ...options, limit: HYBRID_LIST_LIMIT, rankByFit: true })).hits : [];
-    const semantic = answer.hits.filter((hit) => options.area === undefined || inArea(this.areaOf(hit.path), options.area)).slice(0, HYBRID_LIST_LIMIT);
+    const boundary = await this.readBoundary(options.now);
+    const documents = new Map<string, KnowledgeDocument | null>();
+    const read = async (path: string) => {
+      if (!documents.has(path)) documents.set(path, boundary.canRead(path) ? await this.store.read(path).catch(() => null) : null);
+      return documents.get(path) ?? null;
+    };
+    let semantic = answer.hits.filter((hit) => options.area === undefined || inArea(this.areaOf(hit.path), options.area));
+    if (options.onlyReleased) {
+      // Before the cap and the fusion, so a map that is not released takes no place from a released one.
+      const released: SemanticBackendHit[] = [];
+      for (const hit of semantic) {
+        if (released.length >= HYBRID_LIST_LIMIT) break;
+        const document = await read(hit.path);
+        if (document && isReleasedAndValid(document, boundary.now)) released.push(hit);
+      }
+      semantic = released;
+    }
+    semantic = semantic.slice(0, HYBRID_LIST_LIMIT);
 
     const key = (node: RankedNode) => `${node.path}\u0000${node.nodeId}`;
     const lexicalByNode = new Map<string, SearchHit>();
@@ -1115,15 +1166,9 @@ export class KnowledgeService {
       semantic.map(({ path, nodeId }) => ({ path, nodeId })),
     ).slice(0, limit);
 
-    const boundary = await this.readBoundary(options.now);
     const day = knowledgeValidityDay(boundary.now);
     const filter: KnowledgeFilter = { status: options.status, tag: options.tag, scope: options.scope };
     const moreTags = options.tags ?? [];
-    const documents = new Map<string, KnowledgeDocument | null>();
-    const read = async (path: string) => {
-      if (!documents.has(path)) documents.set(path, boundary.canRead(path) ? await this.store.read(path).catch(() => null) : null);
-      return documents.get(path) ?? null;
-    };
 
     const hits: SearchHit[] = [];
     for (const node of fused) {
@@ -1206,6 +1251,7 @@ export class KnowledgeService {
     const stale = [];
     const withoutOwner: Array<{ path: string; title: string; area: string }> = [];
     const nodes: StaleNode[] = [];
+    const unreadable: StaleUnreadable[] = [];
     let nodesWithoutUpdatedAt = 0;
     const listed = (await this.store.list()).filter((entry) => options.area === undefined || inArea(entry.area, options.area));
     const available = listed.filter((entry) => entry.available !== false);
@@ -1216,8 +1262,15 @@ export class KnowledgeService {
         continue;
       }
       const frontmatter = readKnowledgeFrontmatter(document.markdown);
+      // Before the filters for a broken head: its tags and scope are unknown, and no other list would ever name it.
+      if (!hasReadableFrontmatter(document.markdown)) unreadable.push({ path: map.path, title: map.title, area: map.area, field: "frontmatter" });
       if (!matchesKnowledgeFilter(frontmatter, filter)) continue;
       const title = frontmatter.title ?? map.title;
+      if (hasReadableFrontmatter(document.markdown)) {
+        for (const { field, value } of unreadableReviewDates(parseFrontmatter(document.markdown).data)) {
+          unreadable.push({ path: map.path, title, area: map.area, field, value: shortValue(value) });
+        }
+      }
       if (cutoff) {
         for (const node of outlineMarkdown(document.markdown, nodeDay).nodes) {
           if (!node.updatedAt) nodesWithoutUpdatedAt += 1;
@@ -1244,6 +1297,7 @@ export class KnowledgeService {
     return {
       stale: stale.sort((a, b) => a.review_by.localeCompare(b.review_by) || a.path.localeCompare(b.path)),
       ...(options.withoutOwner ? { withoutOwner: withoutOwner.sort((a, b) => a.path.localeCompare(b.path)) } : {}),
+      ...(unreadable.length ? { unreadable: unreadable.sort((a, b) => a.path.localeCompare(b.path)) } : {}),
       ...(cutoff
         ? {
             nodesUpdatedBefore: cutoff,
@@ -1623,7 +1677,9 @@ export class KnowledgeService {
    * Maps in `area` and below that wait for their release (`freigabe: zur-freigabe`, #636), by path. Each entry says whether the
    * caller may release it. Only maps in areas the caller may see are listed.
    */
-  async releaseQueue(area = ""): Promise<{ area: string; total: number; maps: ReleaseQueueEntry[] }> {
+  async releaseQueue(area = "", page: { limit?: number; cursor?: string } = {}): Promise<{ area: string; total: number; maps: ReleaseQueueEntry[]; nextCursor?: string }> {
+    const { limit, cursor } = page;
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > RELEASE_PAGE_MAX)) throw new KnowledgeInputError(`limit must be an integer from 1 to ${RELEASE_PAGE_MAX}.`);
     const wanted = normalizeAreaPath(area);
     const maps: ReleaseQueueEntry[] = [];
     const visible: KnowledgeMapEntry[] = [];
@@ -1643,8 +1699,11 @@ export class KnowledgeService {
         ...(decision.ok ? {} : { grund: decision.code }),
       });
     }
-    maps.sort((a, b) => a.path.localeCompare(b.path));
-    return { area: wanted, total: maps.length, maps };
+    maps.sort((a, b) => comparePaths(a.path, b.path));
+    // The cursor is the last path of the page before: a release or a new request between two calls shifts nothing.
+    const rest = cursor === undefined ? maps : maps.filter((map) => comparePaths(map.path, cursor) > 0);
+    const shown = limit === undefined ? rest : rest.slice(0, limit);
+    return { area: wanted, total: maps.length, maps: shown, ...(shown.length < rest.length ? { nextCursor: shown[shown.length - 1]!.path } : {}) };
   }
 
   /** The release state of one map as the gate sees it, and who released it when. */

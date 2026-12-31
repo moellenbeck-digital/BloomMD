@@ -7,6 +7,7 @@ import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, isUnfinish
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
+  knowledgeProposalIds,
   crossMapTarget,
   crossMapTargets,
   type CrossMapTarget,
@@ -165,6 +166,26 @@ function commitResult(result: Omit<CommitResult, "status" | "nodes">, markdown: 
     updated,
     ids,
     ...(frontmatter ? { frontmatter } : {}),
+  };
+}
+
+/** A proposal is not in the map yet: name the nodes the map already has by the ids it has now (#1270). */
+function inCurrentIds(result: CommitResult, current: string, proposed: string, inputs: KnowledgeNodeInput[]): CommitResult {
+  if (result.mode !== "proposed" || inputs.length === 0) return result;
+  const known = knowledgeProposalIds(current, proposed, inputs);
+  const now = (id: string) => known.get(id) ?? id;
+  const metadataNow = (metadata: NonNullable<CommitResult["nodes"][number]["metadata"]>) => ({
+    ...metadata,
+    ...(metadata.relations ? { relations: metadata.relations.map((relation) => ({ ...relation, target: now(relation.target) })) } : {}),
+    // Free text stays as it is: only the id of a node of the map is in `known`.
+    ...(metadata.blockedBy ? { blockedBy: now(metadata.blockedBy) } : {}),
+  });
+  return {
+    ...result,
+    nodes: result.nodes.map((node) => ({ ...node, id: now(node.id), ...(node.parentId ? { parentId: now(node.parentId) } : {}), ...(node.metadata ? { metadata: metadataNow(node.metadata) } : {}) })),
+    created: result.created.map(now),
+    updated: result.updated.map(now),
+    ids: Object.fromEntries(Object.entries(result.ids).map(([key, id]) => [key, now(id)])),
   };
 }
 
@@ -1556,19 +1577,25 @@ export class KnowledgeService {
    * After a write that did not go through `commit` (cloud node operations are merged by the server): marks the author and
    * takes back a release of the old text. A map that is open on a device cannot be saved as a whole; the effective state
    * (`freigegeben_hash`) holds anyway, so a refused save is no failure of the change itself.
+   * `version` is the one to report: the second save's, but only when nothing came in between the change (`applied`)
+   * and that save; otherwise `applied` stays, so that a follow-up write still hits the conflict (#1275).
    */
-  private async reconcileRelease(path: string, before: string): Promise<string | null> {
+  private async reconcileRelease(path: string, before: string, applied: string): Promise<{ after: string | null; version: string }> {
     let after: string | null = null;
+    let version = applied;
     try {
       const current = await this.store.read(path);
       after = current.markdown;
       const next = stampKnowledgeWrite(before, current.markdown, this.agent);
-      if (next !== current.markdown) await this.store.write(path, next, current.version);
+      if (next !== current.markdown) {
+        const saved = await this.store.write(path, next, current.version);
+        if (current.version === applied && !saved.proposalId) version = saved.writtenVersion ?? applied;
+      }
     } catch (error) {
-      if (error instanceof KnowledgeMapOpenError || error instanceof KnowledgeConflictError) return after;
+      if (error instanceof KnowledgeMapOpenError || error instanceof KnowledgeConflictError) return { after, version };
       process.stderr.write(`Freigabe von ${path} konnte nicht nachgezogen werden: ${error instanceof Error ? error.message : String(error)}\n`);
     }
-    return after;
+    return { after, version };
   }
 
   /**
@@ -2016,16 +2043,16 @@ export class KnowledgeService {
       // decides by the token's rights: it writes, or keeps the change as a proposal.
       const applied = await this.store.applyNodes(document.path, nodes, { tool, reason: input.reason, source: input.source });
       if (this.cloud) {
-        if (applied.proposalId) return commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: nodeChange.ids, created: nodeChange.created, updated: nodeChange.updated }, nodeChange.markdown);
-        const after = await this.reconcileRelease(document.path, document.markdown);
-        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
+        if (applied.proposalId) return inCurrentIds(commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: nodeChange.ids, created: nodeChange.created, updated: nodeChange.updated }, nodeChange.markdown), document.markdown, nodeChange.markdown, nodes);
+        const { after, version } = await this.reconcileRelease(document.path, document.markdown, applied.version);
+        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
       }
       const changeId = await this.remember({ origin: "agent", tool, path: document.path, before: document.markdown, afterVersion: applied.version, reason: input.reason, source: input.source });
       await this.log({ event: "written", version: applied.version, beforeVersion: document.version, tool, path: document.path, changeId, summary: `${applied.created.length} node(s) created, ${applied.updated.length} updated`, created: applied.created, updated: applied.updated, reason: input.reason, source: input.source });
       const after = (await this.store.read(document.path)).markdown;
       return commitResult({ path: document.path, mode: "written", changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
     }
-    return this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input);
+    return inCurrentIds(await this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input), document.markdown, change.markdown, nodes);
   }
 
   /**
@@ -2049,11 +2076,11 @@ export class KnowledgeService {
       if (this.cloud && this.store.patchNode) {
         // The server merges the change into the live document and decides by the token's rights.
         const applied = await this.store.patchNode(document.path, input.nodeId, input.patch as Record<string, unknown>, { tool, reason: input.reason, source: input.source });
-        if (applied.proposalId) return commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: change.ids, created: change.created, updated: change.updated }, change.markdown);
-        const after = await this.reconcileRelease(document.path, document.markdown);
-        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
+        if (applied.proposalId) return inCurrentIds(commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: change.ids, created: change.created, updated: change.updated }, change.markdown), document.markdown, change.markdown, nodes);
+        const { after, version } = await this.reconcileRelease(document.path, document.markdown, applied.version);
+        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
       }
-      return this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input);
+      return inCurrentIds(await this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input), document.markdown, change.markdown, nodes);
     });
   }
 

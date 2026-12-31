@@ -547,7 +547,10 @@ export function App() {
   const releaseExternalOpen = useRef<(() => void) | null>(null);
   const externalOpens = useRef(0);
   useEffect(() => {
-    onExternalOpenAborted(() => releaseExternalOpen.current?.());
+    onExternalOpenAborted((reason) => {
+      releaseExternalOpen.current?.();
+      if (reason === "no-answer") useMindMapStore.getState().setStatusMessage(t.externalOpenTimedOut);
+    });
     onHoldForExternalOpen(async () => {
       const released = new Promise<void>((resolve) => { releaseExternalOpen.current = resolve; });
       try {
@@ -559,7 +562,7 @@ export function App() {
         return { saved: false };
       }
     });
-  }, [saveAndHold]);
+  }, [saveAndHold, t.externalOpenTimedOut]);
 
   // Cmd+W / Cmd+Q (#552): the desktop process waits for this save before it closes or quits.
   const [closeFailure, setCloseFailure] = useState<{ intent: CloseIntent; message: string } | null>(null);

@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import type { MindMapDocument, MindMapFrontmatter, MindMapNode } from "./types";
+import { secondListings } from "./yjs-tree-repair";
 
 /**
  * Client id under which a document is seeded: a hash of everything the seed writes (FNV-1a).
@@ -127,7 +128,7 @@ export function yReplaceNodeEntry(yDoc: Y.Doc, id: string, node: MindMapNode | n
 /**
  * Reconstruct a MindMapDocument from a Y.Doc.
  */
-export function yDocToDocument(yDoc: Y.Doc): MindMapDocument {
+export function yDocToDocument(yDoc: Y.Doc, { rawChildren = false }: { rawChildren?: boolean } = {}): MindMapDocument {
   const yMeta = yDoc.getMap("meta");
   const yNodes = yDoc.getMap<Y.Map<unknown>>("nodes");
   const yNodeContents = yDoc.getMap<Y.Text>("nodeContents");
@@ -163,6 +164,13 @@ export function yDocToDocument(yDoc: Y.Doc): MindMapDocument {
         : {}),
     });
   });
+
+  // A node two sides moved at once is listed twice until a repair; a reader gets it once (#1470).
+  if (!rawChildren) {
+    const { drop, parents } = secondListings(rootId, nodes.keys(), (id) => nodes.get(id)?.children);
+    for (const [id, indexes] of drop) nodes.get(id)!.children = nodes.get(id)!.children.filter((_child, index) => !indexes.has(index));
+    for (const [id, parent] of parents) nodes.get(id)!.parentId = parent;
+  }
 
   return {
     filePath,

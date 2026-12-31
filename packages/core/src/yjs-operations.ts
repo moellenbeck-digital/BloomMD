@@ -1,6 +1,7 @@
 import { shortId } from "./ids";
 import * as Y from "yjs";
 import { HeadingDepthError, MAX_HEADING_LEVEL, type MindMapNodeMetadata } from "./types";
+import { yDropSecondListings } from "./yjs-tree-repair";
 
 function generateId(): string {
   return shortId();
@@ -85,6 +86,8 @@ export function yDeleteNode(yDoc: Y.Doc, nodeId: string): void {
   }
 
   yDoc.transact(() => {
+    // A second listing below the deleted node would take a node with it that is shown elsewhere (#1470).
+    yDropSecondListings(yDoc);
     const yNodes = yDoc.getMap<Y.Map<unknown>>("nodes");
     const yNodeContents = yDoc.getMap<Y.Text>("nodeContents");
     const node = getNode(yDoc, nodeId);
@@ -141,6 +144,8 @@ export function yMoveNode(
     throw new Error("Cannot move a node into itself");
   }
 
+  // After two moves at once the node is listed twice; `index` counts the lists as the map shows them (#1470).
+  yDropSecondListings(yDoc);
   const yNodes = yDoc.getMap<Y.Map<unknown>>("nodes");
 
   // Check circular move

@@ -211,7 +211,8 @@ describe("offline merge keeps a tree (#492)", () => {
       const base = Y.encodeStateAsUpdate(device);
       yMoveNode(device, "beta", here);
       yMoveNode(server, "beta", there);
-      const named = yDocToDocument(replica(server, device)).nodes.get("beta")!.parentId!;
+      // The entry itself: a reader gets a node listed twice once, under the first parent (#1470).
+      const named = replica(server, device).getMap<Y.Map<unknown>>("nodes").get("beta")!.get("parentId") as string;
       expect(named).toBe(here); // the higher client id wins the field
 
       merge(server, base, device);

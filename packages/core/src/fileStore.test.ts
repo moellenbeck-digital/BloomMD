@@ -125,6 +125,17 @@ describe("FileStore", () => {
     await expect(store.write(doc)).rejects.toThrow("escapes base directory");
   });
 
+  test("reports a history entry that could not be added (#1322)", async () => {
+    const store = new FileStore({ baseDir: tempDir });
+    // What a history folder removed during the write comes back as.
+    const gone = spyOn(store as unknown as { createBackupFile: () => Promise<number | null> }, "createBackupFile").mockResolvedValue(null);
+    try {
+      await expect(store.addBackups("test.md", ["# Kept"])).rejects.toThrow("could not be kept");
+    } finally {
+      gone.mockRestore();
+    }
+  });
+
   test("creates a timestamped backup before overwriting an existing file", async () => {
     const store = new FileStore({ baseDir: tempDir });
     const doc = await store.read("test.md");

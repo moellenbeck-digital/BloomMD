@@ -541,7 +541,7 @@ export function App() {
     }
   }, [activeRemoteWorkspace, connectionMode, locale, syncUrl, t.documentConflict, t.fileSaveFailed, t.workspaceReadOnly]);
   const autosave = useDesktopAutosave(persistDocument, { switchable: connectionMode === "local" });
-  const { flush: flushAutosave, saveBeforeClose, hold: saveAndHold, transition: saveBeforeTransition } = autosave;
+  const { flush: flushAutosave, saveBeforeClose, hold: saveAndHold, lock: lockInput, transition: saveBeforeTransition } = autosave;
 
   // A file opened from outside (#1376): the desktop process switches folders only after this save.
   const releaseExternalOpen = useRef<(() => void) | null>(null);
@@ -1035,22 +1035,33 @@ export function App() {
         if (pending.theirs === "") return await loadFile(copy, false, true);
       }
       if (resolution === "reload") {
-        // Loading drops "mine": keep it in the history first (#1322). The read throws for a deleted file.
-        await openMindmap(pending.filename);
-        const backup = await backupNote(pending.filePath, pending.mine);
-        // No history to add to: keep it as a copy instead.
-        if (!backup.success) {
-          await createMindmap(pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, withNewDocumentId(pending.mine));
-          await refreshFileList();
-        }
+        // No input until the stored version is shown: it would be dropped without a backup (#1322).
+        return await lockInput(async () => {
+          // A save that ended just now may have asked again.
+          setFileConflict(null);
+          // The read throws for a deleted file.
+          await openMindmap(pending.filename);
+          // Loading drops "mine", including what was typed after the refused save: keep it first.
+          const { document: open, editRevision, savedRevision } = useMindMapStore.getState();
+          const mine = open?.filePath === pending.filePath && editRevision > savedRevision
+            ? (await serializeMindmap({ ...open, nodes: Object.fromEntries(open.nodes) })).markdown
+            : pending.mine;
+          const backup = await backupNote(pending.filePath, mine);
+          // No history to add to: keep it as a copy instead.
+          if (!backup.success) {
+            await createMindmap(pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, withNewDocumentId(mine));
+            await refreshFileList();
+          }
+          await loadFile(pending.filename, false, true);
+        });
       }
-      // Loaded without saving first: "mine" is stored, copied or backed up by now.
+      // Loaded without saving first: "mine" is stored or copied by now.
       await loadFile(pending.filename, false, true);
     } catch (error) {
       console.error("[BloomMD] Resolving the file conflict failed:", error);
       setFileConflict(pending);
     }
-  }, [fileConflict, loadFile, refreshFileList]);
+  }, [fileConflict, loadFile, lockInput, refreshFileList]);
 
   const refreshRemoteWorkspaces = useCallback(async () => {
     const context = await listRemoteWorkspaces();

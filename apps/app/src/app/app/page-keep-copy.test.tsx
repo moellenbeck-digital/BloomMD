@@ -12,6 +12,13 @@ import { readdir } from "node:fs/promises";
 // The page, the store, the action, its banner and the file routes run for real; the rest of the shared
 // UI, the sign-in, the storage selection and the sync server are replaced.
 
+// The app has no Yjs of its own; this is the one the shared package runs on.
+const Y = (await import(Bun.resolveSync("yjs", join(import.meta.dir, "../../../../../packages/ui")))) as {
+  Doc: new () => { getMap: (name: string) => { set: (key: string, value: unknown) => void } };
+  applyUpdate: (doc: unknown, update: Uint8Array) => void;
+  encodeStateAsUpdate: (doc: unknown) => Uint8Array;
+};
+
 const hadWindow = "window" in globalThis;
 if (!hadWindow) Object.assign(globalThis, { window: new Window(), document: new Window().document });
 const { createRoot } = await import("react-dom/client");
@@ -25,9 +32,19 @@ let mode: "file" | "database" = "file";
 let root_: string;
 /** The stored note in database mode. */
 let cloud: { markdown: string; version: number };
+/** Notes created in database mode, by file name. */
+let cloudCopies: Map<string, string>;
+/** Sync tickets asked for, and how many of the next ones are refused. */
+let tickets = 0;
+let refusedTickets = 0;
 
 const storage = () => ({ mode: "database" as const, documentId: "22222222-2222-4222-8222-222222222222", workspaceId: "33333333-3333-4333-8333-333333333333", version: cloud.version });
-const cloudDocument = (): MindMapDocument => ({ ...parseFile("a.md", cloud.markdown), storage: storage() });
+const cloudDocument = (name = "a.md"): MindMapDocument => {
+  const copy = cloudCopies.get(name);
+  return copy === undefined
+    ? { ...parseFile("a.md", cloud.markdown), storage: storage() }
+    : { ...parseFile(name, copy), storage: { ...storage(), documentId: "44444444-4444-4444-8444-444444444444", version: 1 } };
+};
 
 // File mode is the real storage on a temp folder; database mode reads the note from memory.
 const { getMindmapStorage: fileStorage } = await import("../../lib/mindmap-storage");
@@ -37,7 +54,7 @@ mock.module("../../lib/auth", () => ({
     : { authKind: "session", userId: "11111111-1111-4111-8111-111111111111", email: "tester@example.test" },
 }));
 mock.module("../../lib/mindmap-storage", () => ({
-  getMindmapStorage: async (...args: Parameters<typeof fileStorage>) => mode === "file" ? fileStorage(...args) : { mode: "database", workspace: { role: "owner" }, read: async () => cloudDocument() },
+  getMindmapStorage: async (...args: Parameters<typeof fileStorage>) => mode === "file" ? fileStorage(...args) : { mode: "database", workspace: { id: "33333333-3333-4333-8333-333333333333", role: "owner" }, read: async (name: string) => cloudDocument(name), list: async () => [] },
 }));
 mock.module("../../lib/agent-audit", () => ({ auditAgentWrite: async () => undefined }));
 mock.module("../../lib/sync-room-status", () => {
@@ -57,7 +74,10 @@ mock.module("../../lib/sync-room-status", () => {
     },
     renameThroughSyncServer: unused,
     deleteThroughSyncServer: unused,
-    createThroughSyncServer: unused,
+    createThroughSyncServer: async (input: { filename: string; markdown: string }) => {
+      cloudCopies.set(input.filename, input.markdown);
+      return { filePath: input.filename, frontmatter: {}, storage: cloudDocument(input.filename).storage, version: 1 };
+    },
   };
 });
 
@@ -156,6 +176,15 @@ async function answer(url: string, init?: { method?: string; body?: string }): P
   }
   if (path === "/api/mindmaps" && init?.method === "POST") return listRoute.POST(new Request(`http://localhost${url}`, { method: "POST", body: init.body, headers: { "Content-Type": "application/json", Origin: "http://localhost" } }));
   if (path === "/api/mindmaps") return json({ files: [{ filename: "a.md" }] });
+  if (path === "/api/config") return json(mode === "database" ? { syncUrl: "ws://test/ws" } : {});
+  if (path === "/api/sync-ticket") {
+    tickets += 1;
+    if (refusedTickets > 0) {
+      refusedTickets -= 1;
+      return new Response("unavailable", { status: 503 });
+    }
+    return json({ websocketUrl: `ws://test/ws/a.md?ticket=${tickets}`, permission: "write" });
+  }
   return json({});
 }
 
@@ -197,6 +226,9 @@ beforeEach(async () => {
   reads = 0;
   await writeFile(join(root_, "a.md"), note("Kind"));
   cloud = { markdown: note("Kind"), version: 1 };
+  cloudCopies = new Map();
+  tickets = 0;
+  refusedTickets = 0;
   useMindMapStore.setState({ document: null });
   class Events {
     addEventListener() {}
@@ -353,5 +385,161 @@ describe("keep my version as a copy, on the page (#1378)", () => {
     expect(titles()).toContain("Nur auf diesem Geraet");
     expect(await readFile(join(root_, "a.md"), "utf8")).toBe(original);
     expect(shown("keep-copy-button")).not.toBeNull();
+  });
+
+  test("the copy is stored but cannot be read back: the message names it", async () => {
+    await stuck();
+    const real = globalThis.fetch as unknown as typeof answer;
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: async (url: string, init?: { method?: string; body?: string }) => !init?.method && url.includes("-kopie-") ? new Response("{}", { status: 500 }) : real(url, init) });
+    await click("keep-copy-button");
+    await until(() => shown("keep-copy-open") !== null);
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: real });
+
+    expect((await readdir(root_)).filter((name) => name.includes("-kopie-"))).toHaveLength(1);
+    expect(shown("keep-copy-banner")).toContain("keepCopyUnread keepCopyKept");
+    expect(titles()).toContain("Nur auf diesem Geraet");
+  });
+
+  /** A second writer changes the queue while the shared note is read, and its copy is refused. */
+  async function keptQueue() {
+    await stuck();
+    const real = globalThis.fetch as unknown as typeof answer;
+    const mine = queue.records.get("local:original-1")!;
+    let posts = 0;
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: async (url: string, init?: { method?: string; body?: string }) => {
+      if (init?.method === "POST" && url.startsWith("/api/mindmaps") && (posts += 1) > 1) return new Response("{}", { status: 500 });
+      if (posts === 1 && !init?.method && url.startsWith("/api/mindmaps/a.md")) {
+        const theirs = new Y.Doc();
+        Y.applyUpdate(theirs, mine.state);
+        theirs.getMap("meta").set("preamble", "Fremd");
+        await queue.save("local:original-1", { ...mine, state: Y.encodeStateAsUpdate(theirs), savedAt: mine.savedAt + 1 });
+      }
+      return real(url, init);
+    } });
+    await click("keep-copy-button");
+    await until(() => shown("keep-copy-open") !== null);
+    await ticks();
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: real });
+  }
+
+  const rename = async (from: string, to: string) => {
+    const node = [...useMindMapStore.getState().document!.nodes.values()].find((entry) => entry.title === from)!;
+    await act(async () => useMindMapStore.getState().renameNode(node.id, to));
+    await ticks();
+  };
+  const unloadRefused = () => {
+    const event = new window.Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const disabled = (testId: string) => (document.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).disabled;
+
+  test("queue-kept, then typing: the page warns, locks the copy and does not leave the note", async () => {
+    await keptQueue();
+    // What is on screen is in the copy: nothing to warn about yet.
+    expect(shown("keep-copy-unstored")).toBeNull();
+    expect(disabled("keep-copy-open")).toBe(false);
+
+    await rename("Nur auf diesem Geraet", "Spaet getippt");
+    expect(shown("keep-copy-unstored")).toBe("keepCopyUnstored");
+    expect(disabled("keep-copy-open")).toBe(true);
+    expect(unloadRefused()).toBe(true);
+
+    const [copy] = (await readdir(root_)).filter((name) => name.includes("-kopie-"));
+    await act(async () => openNote(copy!));
+    await ticks(40);
+    expect(titles()).toContain("Spaet getippt");
+    expect(await readFile(join(root_, "a.md"), "utf8")).toBe(original);
+
+    // The button is the way out: it copies what was typed and releases the queue.
+    await click("keep-copy-button");
+    await until(() => shown("keep-copy-unstored") === null && titles().includes("Kind"));
+    await ticks();
+    const texts = await Promise.all((await readdir(root_)).filter((name) => name.includes("-kopie-")).map((name) => readFile(join(root_, name), "utf8")));
+    expect(texts.some((text) => text.includes("Spaet getippt"))).toBe(true);
+    expect(unloadRefused()).toBe(false);
+  });
+
+  test("queue-kept with everything copied: the note can be left without writing it", async () => {
+    await keptQueue();
+    const [copy] = (await readdir(root_)).filter((name) => name.includes("-kopie-"));
+    await click("keep-copy-open");
+    await until(() => useMindMapStore.getState().document!.filePath.endsWith(copy!));
+    expect(await readFile(join(root_, "a.md"), "utf8")).toBe(original);
+    expect(statuses).toEqual([]);
+    expect(queue.records.has("local:original-1")).toBe(true);
+  });
+
+  test("the copy has the same title: its tab says that it is the copy", async () => {
+    await stuck();
+    await click("keep-copy-button");
+    await until(() => shown("keep-copy-open") !== null);
+    expect(shown("mindmap-tab-copy")).toBeNull();
+    await click("keep-copy-open");
+    await until(() => shown("mindmap-tab-copy") !== null);
+    expect(shown("mindmap-tab-copy")).toBe("(Kopie)");
+    expect(document.querySelectorAll('[data-testid="mindmap-tab-copy"]')).toHaveLength(1);
+  });
+});
+
+describe("keep my version as a copy, database mode (#1378)", () => {
+  let previousSocket: typeof WebSocket;
+  let queue: ReturnType<typeof createMemoryOfflineStorage>;
+  const KEY_PART = "22222222-2222-4222-8222-222222222222";
+  const sharedNote = `---\nid: original-1\n---\n${note("Kind")}`;
+
+  beforeEach(async () => {
+    mode = "database";
+    previousSocket = globalThis.WebSocket;
+    globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+    Socket.instances = [];
+    queue = createMemoryOfflineStorage();
+    setOfflineStorageForTests(queue);
+    cloud = { markdown: sharedNote, version: 1 };
+    await mount();
+    await until(() => Socket.instances.length > 0);
+    await ticks();
+  });
+
+  afterEach(async () => {
+    await act(async () => useMindMapStore.getState().disconnectSync());
+    setOfflineStorageForTests(undefined);
+    globalThis.WebSocket = previousSocket;
+    mode = "file";
+  });
+
+  async function stuck() {
+    const child = [...useMindMapStore.getState().document!.nodes.values()].find((node) => node.title === "Kind")!;
+    await act(async () => useMindMapStore.getState().renameNode(child.id, "Nur auf diesem Geraet"));
+    await ticks();
+    await act(async () => Socket.instances.at(-1)!.onclose?.({ code: 4014, reason: "document-conflict" }));
+    await ticks();
+    expect(shown("keep-copy-button")).not.toBeNull();
+  }
+
+  test("out with one click: the copy is created through the sync server, the shared note is not written", async () => {
+    await stuck();
+    const sockets = Socket.instances.length;
+    await click("keep-copy-button");
+    await until(() => shown("keep-copy-open") !== null && Socket.instances.length > sockets);
+    await ticks();
+
+    expect([...cloudCopies.values()].join()).toContain("Nur auf diesem Geraet");
+    expect(cloud).toEqual({ markdown: sharedNote, version: 1 });
+    expect(statuses).toEqual([]);
+    expect(titles()).toContain("Kind");
+    expect([...queue.records.keys()].filter((key) => key.includes(KEY_PART))).toEqual([]);
+  });
+
+  test("the ticket for joining again is refused: it is asked for again", async () => {
+    await stuck();
+    const sockets = Socket.instances.length;
+    const before = tickets;
+    refusedTickets = 1;
+    await click("keep-copy-button");
+    for (let i = 0; i < 1500 && Socket.instances.length === sockets; i += 1) await tick();
+
+    expect(tickets).toBeGreaterThanOrEqual(before + 2);
+    expect(Socket.instances.length).toBeGreaterThan(sockets);
   });
 });

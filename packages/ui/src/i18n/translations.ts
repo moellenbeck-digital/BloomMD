@@ -462,10 +462,12 @@ export interface Translations {
   keepCopyKept: string;
   keepCopyOtherTab: string;
   keepCopyFailed: string;
+  keepCopyUnread: string;
   keepCopyDiffers: string;
   keepCopyLoadFailed: string;
   keepCopyChanged: string;
   keepCopyQueueKept: string;
+  keepCopyUnstored: string;
   feedbackTitle: string;
   feedbackDescription: string;
   feedbackType: string;
@@ -1118,10 +1120,12 @@ export const translations: Record<Locale, Translations> = {
     keepCopyKept: "Angelegt: %name%.",
     keepCopyOtherTab: "Diese Notiz ist in einem anderen Tab offen. Schließe ihn und versuche es erneut. Nichts wurde geändert.",
     keepCopyFailed: "Die Kopie konnte nicht gespeichert werden. Nichts wurde geändert.",
+    keepCopyUnread: "Die Kopie wurde angelegt, ließ sich aber nicht prüfen. Deine Notiz wurde nicht ersetzt.",
     keepCopyDiffers: "Die Kopie weicht von deiner Fassung ab. Deine Notiz wurde nicht ersetzt.",
     keepCopyLoadFailed: "Die gemeinsame Notiz konnte nicht geladen werden. Nichts wurde geändert.",
     keepCopyChanged: "Während der Sicherung wurde weiter geschrieben. Beende die Eingabe und versuche es erneut.",
     keepCopyQueueKept: "Ein anderer Tab hat diese Notiz geändert. Schließe ihn. Lade diese Seite nicht neu und versuche es erneut.",
+    keepCopyUnstored: "Neue Eingaben werden nicht gespeichert.",
     feedbackTitle: "Beta-Feedback",
     feedbackDescription: "Version, macOS und ausgewählter Node-Typ werden mitgesendet. Markdown-Inhalte, Tokens und lokale absolute Pfade werden nicht automatisch übertragen.",
     feedbackType: "Typ",
@@ -1768,10 +1772,12 @@ export const translations: Record<Locale, Translations> = {
     keepCopyKept: "Created: %name%.",
     keepCopyOtherTab: "This note is open in another tab. Close it and try again. Nothing was changed.",
     keepCopyFailed: "The copy could not be saved. Nothing was changed.",
+    keepCopyUnread: "The copy was created but could not be checked. Your note was not replaced.",
     keepCopyDiffers: "The copy differs from your version. Your note was not replaced.",
     keepCopyLoadFailed: "The shared note could not be loaded. Nothing was changed.",
     keepCopyChanged: "Something was typed while saving. Finish typing and try again.",
     keepCopyQueueKept: "Another tab changed this note. Close it. Do not reload this page, and try again.",
+    keepCopyUnstored: "New input is not saved.",
     feedbackTitle: "Beta feedback",
     feedbackDescription: "The version, macOS, and selected node type are sent. Markdown content, tokens, and local absolute paths are not transmitted automatically.",
     feedbackType: "Type",

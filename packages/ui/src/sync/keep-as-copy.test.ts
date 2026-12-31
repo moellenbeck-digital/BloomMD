@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { documentToYDoc, parseFile, serializeToMarkdown, yAddNode, yRenameNode, type MindMapDocument } from "@bloommd/core";
 import { createIndexedDbOfflineStorage, createMemoryOfflineStorage, type OfflineRecord, type OfflineStorage } from "./offline-queue";
-import { keepAsCopy, useKeepCopyStore, type KeepCopyDeps } from "./keep-as-copy";
+import { hasUnstoredInput, keepAsCopy, keptQueueLeave, useKeepCopyStore, type KeepCopyDeps } from "./keep-as-copy";
 import { setOfflineStorageForTests, useMindMapStore } from "../hooks/useMindMapStore";
 
 const MARKDOWN = `---
@@ -75,7 +75,7 @@ beforeEach(() => {
   FakeWebSocket.instances = [];
   locks = fakeLocks();
   Object.defineProperty(globalThis.navigator, "locks", { configurable: true, value: locks });
-  useKeepCopyStore.setState({ running: false, filePath: null, outcome: null });
+  useKeepCopyStore.setState({ running: false, filePath: null, outcome: null, kept: null });
 });
 afterEach(async () => {
   await store().disconnectSync();
@@ -239,6 +239,133 @@ describe("keep my version as a copy (#1378)", () => {
     expect(copiesMade).toBe(1);
     await settle();
     expect(bytes(await storage.load(KEY))).toEqual(bytes(foreign));
+  });
+
+  test("a queue record that differs in the preamble only gets its own copy", async () => {
+    const storage = await stuck();
+    const queued = record((doc) => {
+      yRenameNode(doc, "alpha", "Alpha-mine");
+      yAddNode(doc, "root", "Delta");
+      doc.getMap("meta").set("preamble", "Nur im Vorspann");
+    });
+    const { deps, copies } = server({
+      async writeCopy(markdown) {
+        const filename = `offline-kopie-${copies.length + 1}.md`;
+        const document = parseFile(filename, markdown);
+        copies.push({ filename, markdown, document });
+        // The screen's copy is made; only now does the queue hold the other text.
+        await storage.save(KEY, queued);
+        return { filename, stored: document };
+      },
+    });
+
+    expect((await keepAsCopy(deps))?.ok).toBe(true);
+    expect(copies.map((copy) => copy.markdown.includes("Nur im Vorspann"))).toEqual([false, true]);
+  });
+
+  test("a copy without the preamble is not complete", async () => {
+    const source = parseFile("offline.md", MARKDOWN);
+    source.preamble = "Vorspann";
+    const storage = await stuck({ state: Y.encodeStateAsUpdate(documentToYDoc(source)), base: Y.encodeStateAsUpdate(documentToYDoc(parseFile("offline.md", MARKDOWN))), savedAt: 1000 });
+    const { deps } = server({ writeCopy: async (markdown) => ({ filename: "short.md", stored: parseFile("short.md", markdown.replace("Vorspann", "")) }) });
+
+    expect((await keepAsCopy(deps))?.failure).toBe("copy-differs");
+    expect(storage.records.has(KEY)).toBe(true);
+  });
+
+  test("a copy that cannot be read back is named", async () => {
+    const storage = await stuck();
+    const { deps } = server({ writeCopy: async () => ({ filename: "made.md", stored: null }) });
+
+    expect(await keepAsCopy(deps)).toEqual({ ok: false, failure: "copy-unread", copies: ["made.md"] });
+    expect(storage.records.has(KEY)).toBe(true);
+  });
+
+  /** A second writer whose version cannot be copied: the queue stays on hold. */
+  async function keptQueue(onForeignCopy: () => void = () => undefined) {
+    const storage = await stuck();
+    const foreign = { ...record((doc) => yAddNode(doc, "root", "Fremd")), savedAt: 2000 };
+    const { deps, copies } = server({
+      async writeCopy(markdown) {
+        if (markdown.includes("Fremd")) {
+          onForeignCopy();
+          throw new Error("503");
+        }
+        const filename = `mine-${copies.length + 1}.md`;
+        const document = parseFile(filename, markdown);
+        copies.push({ filename, markdown, document });
+        return { filename, stored: document };
+      },
+      async loadShared() {
+        await storage.save(KEY, foreign);
+        return parseFile("offline.md", MARKDOWN);
+      },
+    });
+    expect((await keepAsCopy(deps))?.failure).toBe("queue-kept");
+    return { storage, copies, foreign };
+  }
+  const unstored = () => hasUnstoredInput(useKeepCopyStore.getState().kept, store());
+
+  test("queue-kept: what is on screen is copied, later input is known to be stored nowhere", async () => {
+    const { storage, foreign } = await keptQueue();
+    expect(unstored()).toBe(false);
+    expect(keptQueueLeave()).toBe("safe");
+
+    store().renameNode("beta", "Spaet");
+    await settle();
+    expect(unstored()).toBe(true);
+    expect(keptQueueLeave()).toBe("unstored");
+    expect(bytes(await storage.load(KEY))).toEqual(bytes(foreign));
+  });
+
+  test("queue-kept: input made during the action gets a copy of its own", async () => {
+    // Typed after the screen was copied, while the copy of the foreign record fails.
+    const { copies } = await keptQueue(() => {
+      store().renameNode("beta", "Waehrenddessen");
+    });
+    expect(titles(copies.at(-1)!.document)).toContain("Waehrenddessen");
+    expect(unstored()).toBe(false);
+  });
+
+  test("queue-kept: a further run that copies everything releases the queue", async () => {
+    const { storage } = await keptQueue();
+    store().renameNode("beta", "Spaet");
+    const { deps, copies } = server();
+
+    expect((await keepAsCopy(deps))?.ok).toBe(true);
+    expect(copies.map((copy) => titles(copy.document).includes("Spaet"))).toContain(true);
+    expect(copies.map((copy) => titles(copy.document).includes("Fremd"))).toContain(true);
+    expect(useKeepCopyStore.getState().kept).toBeNull();
+    expect(keptQueueLeave()).toBeNull();
+    await settle();
+    expect(storage.records.has(KEY)).toBe(false);
+  });
+
+  test("queue-kept: a further run that fails early keeps the hold", async () => {
+    const { storage, foreign } = await keptQueue();
+    store().renameNode("beta", "Spaet");
+    const { deps } = server({ writeCopy: async () => Promise.reject(new Error("503")) });
+
+    expect((await keepAsCopy(deps))?.failure).toBe("queue-kept");
+    expect(unstored()).toBe(true);
+    expect(bytes(await storage.load(KEY))).toEqual(bytes(foreign));
+  });
+
+  test("the action is locked with the click, before the page's saves let it run", async () => {
+    await stuck();
+    const { deps, copies } = server();
+    let start = () => {};
+    const gate = new Promise<void>((resolve) => (start = resolve));
+    const first = keepAsCopy(deps, async (task) => {
+      await gate;
+      return task();
+    });
+
+    expect(useKeepCopyStore.getState().running).toBe(true);
+    expect(await keepAsCopy(deps)).toBeNull();
+    start();
+    expect((await first)?.ok).toBe(true);
+    expect(copies).toHaveLength(1);
   });
 
   test("A2: typing while the queue is dropped is not replaced", async () => {

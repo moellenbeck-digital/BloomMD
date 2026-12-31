@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMindMapStore } from "../hooks/useMindMapStore";
-import { useKeepCopyStore, type KeepCopyFailure } from "../sync/keep-as-copy";
+import { hasUnstoredInput, useKeepCopyStore, type KeepCopyFailure } from "../sync/keep-as-copy";
 import { useLocale } from "../i18n/LocaleContext";
 
 /**
@@ -17,7 +17,19 @@ export function KeepCopyBanner({ onKeep, onOpen }: { onKeep: () => void; onOpen:
   const actionPath = useKeepCopyStore((s) => s.filePath);
   const outcome = useKeepCopyStore((s) => s.outcome);
   const [dismissed, setDismissed] = useState<unknown>(null);
+  const kept = useKeepCopyStore((s) => s.kept);
+  const unstored = useMindMapStore((s) => hasUnstoredInput(kept, s));
   const { t } = useLocale();
+
+  useEffect(() => {
+    if (!unstored) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unstored]);
 
   const here = actionPath === filePath;
   const result = here && outcome !== dismissed ? outcome : null;
@@ -27,6 +39,7 @@ export function KeepCopyBanner({ onKeep, onOpen }: { onKeep: () => void; onOpen:
   const failures: Record<KeepCopyFailure, string> = {
     "other-tab": t.keepCopyOtherTab,
     "copy-failed": t.keepCopyFailed,
+    "copy-unread": t.keepCopyUnread,
     "copy-differs": t.keepCopyDiffers,
     "load-failed": t.keepCopyLoadFailed,
     changed: t.keepCopyChanged,
@@ -47,13 +60,16 @@ export function KeepCopyBanner({ onKeep, onOpen }: { onKeep: () => void; onOpen:
   return (
     <div data-testid="keep-copy-banner" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--color-warning)] px-4 py-1.5 text-xs text-[var(--color-ink)]">
       <span role="status">{message}</span>
+      {unstored && !running && (
+        <span role="alert" data-testid="keep-copy-unstored" className="font-semibold text-[var(--color-warning)]">{t.keepCopyUnstored}</span>
+      )}
       {stuck && (
         <button type="button" data-testid="keep-copy-button" disabled={running} className="min-h-6 font-semibold underline underline-offset-2 disabled:opacity-50" onClick={onKeep}>
           {t.keepCopyButton}
         </button>
       )}
       {!running && result?.copies.map((copy) => (
-        <button key={copy} type="button" data-testid="keep-copy-open" className="min-h-6 font-semibold underline underline-offset-2" onClick={() => onOpen(copy)}>
+        <button key={copy} type="button" data-testid="keep-copy-open" disabled={unstored} className="min-h-6 font-semibold underline underline-offset-2 disabled:opacity-50" onClick={() => onOpen(copy)}>
           {result.copies.length > 1 ? t.keepCopyOpenNamed.replace("%name%", copy) : t.keepCopyOpen}
         </button>
       ))}

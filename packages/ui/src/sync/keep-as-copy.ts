@@ -13,6 +13,8 @@ export type KeepCopyFailure =
   /** The note is open in another tab. */
   | "other-tab"
   | "copy-failed"
+  /** A copy was created but could not be read back. */
+  | "copy-unread"
   /** A copy reads back differently from what it was made of. */
   | "copy-differs"
   | "load-failed"
@@ -29,19 +31,40 @@ export interface KeepCopyOutcome {
 }
 
 export interface KeepCopyDeps {
-  /** Creates a note and reads it back. */
-  writeCopy: (markdown: string) => Promise<{ filename: string; stored: MindMapDocument }>;
+  /** Creates a note and reads it back; `stored` is null if only the reading failed. */
+  writeCopy: (markdown: string) => Promise<{ filename: string; stored: MindMapDocument | null }>;
   loadShared: () => Promise<MindMapDocument>;
   connect: (document: MindMapDocument) => Promise<void>;
   /** An input that is not in the note yet. */
   inputOpen: () => boolean;
 }
 
-export const useKeepCopyStore = create<{ running: boolean; filePath: string | null; outcome: KeepCopyOutcome | null }>(() => ({
+/** A queue left on hold after `queue-kept`: nothing typed in this note reaches the device until it is released. */
+interface KeptQueue {
+  yDoc: unknown;
+  /** The last edit revision that is in a confirmed copy. */
+  copiedRevision: number;
+}
+
+export const useKeepCopyStore = create<{ running: boolean; filePath: string | null; outcome: KeepCopyOutcome | null; kept: KeptQueue | null }>(() => ({
   running: false,
   filePath: null,
   outcome: null,
+  kept: null,
 }));
+
+/** Whether the open note holds input that is stored nowhere: not in the note, its queue or a copy. */
+export function hasUnstoredInput(kept: KeptQueue | null, state: { yDoc: unknown; editRevision: number }): boolean {
+  return kept !== null && kept.yDoc === state.yDoc && state.editRevision > kept.copiedRevision;
+}
+
+/** `true` if the note may be left without a save: its queue is on hold, and what is on screen is in a copy. */
+export function keptQueueLeave(): "safe" | "unstored" | null {
+  const { kept } = useKeepCopyStore.getState();
+  const state = useMindMapStore.getState();
+  if (!kept || kept.yDoc !== state.yDoc) return null;
+  return hasUnstoredInput(kept, state) ? "unstored" : "safe";
+}
 
 /** The writer only walks the tree: a node that is in no list of children would be left out. */
 function attachOrphans(document: MindMapDocument): MindMapDocument {
@@ -77,7 +100,7 @@ const stable = (value: unknown): string =>
   );
 
 /** What a note says, without its node ids: nodes by their place in the tree, relation targets the same way. */
-export function noteShape(document: MindMapDocument): { nodes: string; frontmatter: Record<string, string> } {
+export function noteShape(document: MindMapDocument): { preamble: string; nodes: string; frontmatter: Record<string, string> } {
   const order: { node: MindMapNode; depth: number }[] = [];
   const places = new Map<string, number>();
   const walk = (id: string, depth: number) => {
@@ -107,14 +130,14 @@ export function noteShape(document: MindMapDocument): { nodes: string; frontmatt
       .filter(([, value]) => value !== undefined)
       .map(([key, value]) => [key, stable(value)]),
   );
-  return { nodes: stable(nodes), frontmatter };
+  return { preamble: document.preamble?.trim() ?? "", nodes: stable(nodes), frontmatter };
 }
 
 /** The copy may say more (the server adds fields), never less. */
 function holds(copy: MindMapDocument, source: MindMapDocument): boolean {
   const have = noteShape(copy);
   const want = noteShape(source);
-  return have.nodes === want.nodes && Object.entries(want.frontmatter).every(([key, value]) => have.frontmatter[key] === value);
+  return have.preamble === want.preamble && have.nodes === want.nodes && Object.entries(want.frontmatter).every(([key, value]) => have.frontmatter[key] === value);
 }
 
 function fromRecord(record: OfflineRecord): MindMapDocument {
@@ -130,9 +153,9 @@ class Abort {
   constructor(readonly failure: KeepCopyFailure) {}
 }
 
-async function run(deps: KeepCopyDeps, copies: string[]): Promise<KeepCopyOutcome> {
+async function run(deps: KeepCopyDeps, copies: string[], yDoc: unknown): Promise<KeepCopyOutcome> {
   const store = useMindMapStore;
-  const { yDoc, syncProvider: provider } = store.getState();
+  const provider = store.getState().yDoc === yDoc ? store.getState().syncProvider : null;
   const queue = provider?.queue;
   if (!provider || !queue) return { ok: false, failure: "changed", copies };
   const sameNote = () => store.getState().yDoc === yDoc && store.getState().syncProvider === provider;
@@ -146,17 +169,22 @@ async function run(deps: KeepCopyDeps, copies: string[]): Promise<KeepCopyOutcom
       throw new Abort("copy-failed");
     });
     copies.push(written.filename);
+    if (!written.stored) throw new Abort("copy-unread");
     if (!holds(written.stored, source)) throw new Abort("copy-differs");
     copied.push(written.stored);
   };
 
-  let held = false;
+  // An earlier run may have left the queue on hold; then this one releases it too.
+  const before = useKeepCopyStore.getState().kept;
+  let held = before?.yDoc === yDoc;
+  let copiedRevision = held ? before!.copiedRevision : -1;
   /** Writes the queue again, but never over something that is neither on screen nor in a copy. */
   const settle = async (): Promise<boolean> => {
     if (!held) return true;
     const record = await queue.storage.load(queue.key);
     if (record && !provider.covers(record.state) && !isCopied(attachOrphans(fromRecord(record)))) return false;
     held = false;
+    useKeepCopyStore.setState({ kept: null });
     provider.releaseQueue();
     return true;
   };
@@ -171,6 +199,7 @@ async function run(deps: KeepCopyDeps, copies: string[]): Promise<KeepCopyOutcom
       const changed = () => !sameNote() || store.getState().editRevision !== revision || deps.inputOpen();
       const record = await queue.storage.load(queue.key);
       await copy(screen);
+      copiedRevision = revision;
       // What the queue holds can differ from the screen; then it gets a copy of its own.
       if (record) await copy(fromRecord(record));
       const shared = await deps.loadShared().catch(() => {
@@ -183,6 +212,7 @@ async function run(deps: KeepCopyDeps, copies: string[]): Promise<KeepCopyOutcom
       // Nothing may be awaited between this check and the replacement: input made there would be lost.
       if (current && !changed()) {
         held = false;
+        useKeepCopyStore.setState({ kept: null });
         store.getState().replaceStuckSession(shared);
         // The note is replaced and safe in its copy; a failed join is retried like a first one.
         await deps.connect(shared).catch((error: unknown) => console.warn("[BloomMD] Joining the shared note again failed:", error));
@@ -194,33 +224,51 @@ async function run(deps: KeepCopyDeps, copies: string[]): Promise<KeepCopyOutcom
     failure = error instanceof Abort ? error.failure : "copy-failed";
     if (!(error instanceof Abort)) console.warn("[BloomMD] Keeping a copy failed:", { error: error instanceof Error ? error.name : "unknown" });
   }
-  const released = await settle().catch(() => false);
-  return { ok: false, failure: released ? failure : "queue-kept", copies };
+  if (await settle().catch(() => false)) return { ok: false, failure, copies };
+  // The queue stays on hold, so what was typed since the last copy gets one now. Without it the page warns.
+  const screen = store.getState().document;
+  const revision = store.getState().editRevision;
+  if (sameNote() && screen && revision > copiedRevision) {
+    try {
+      await copy(screen);
+      copiedRevision = revision;
+    } catch (error) {
+      console.warn("[BloomMD] Keeping a copy failed:", { error: error instanceof Abort ? error.failure : "unknown" });
+    }
+  }
+  useKeepCopyStore.setState({ kept: { yDoc, copiedRevision } });
+  return { ok: false, failure: "queue-kept", copies };
 }
 
-/** Runs the way out once per queue, and not while the note is open in another tab. */
-export async function keepAsCopy(deps: KeepCopyDeps): Promise<KeepCopyOutcome | null> {
+/**
+ * Runs the way out once per queue, and not while the note is open in another tab. `inOrder` puts it
+ * behind the page's saves; the button is locked before that, with the click.
+ */
+export async function keepAsCopy(
+  deps: KeepCopyDeps,
+  inOrder: <T>(task: () => Promise<T>) => Promise<T> = (task) => task(),
+): Promise<KeepCopyOutcome | null> {
   if (useKeepCopyStore.getState().running) return null;
-  const { syncProvider, document } = useMindMapStore.getState();
+  const { syncProvider, document, yDoc } = useMindMapStore.getState();
   const key = syncProvider?.queue?.key;
   if (!key || !document) return null;
   useKeepCopyStore.setState({ running: true, filePath: document.filePath, outcome: null });
   const copies: string[] = [];
   let outcome: KeepCopyOutcome = { ok: false, failure: "copy-failed", copies };
   try {
-    const locks = globalThis.navigator?.locks;
-    if (!locks) outcome = await run(deps, copies);
-    else {
+    outcome = await inOrder(async () => {
+      const locks = globalThis.navigator?.locks;
+      if (!locks) return run(deps, copies, yDoc);
       const action = `bloommd-keep-copy:${key}`;
-      outcome = await locks.request(action, { ifAvailable: true }, async (lock): Promise<KeepCopyOutcome> => {
+      return locks.request(action, { ifAvailable: true }, async (lock): Promise<KeepCopyOutcome> => {
         if (!lock) return { ok: false, failure: "other-tab", copies };
         // A tab cannot take its own shared lock exclusively, so the other holders are looked up.
         const held = (await locks.query()).held ?? [];
         const own = held.find((entry) => entry.name === action)?.clientId;
         if (held.some((entry) => entry.name === queueLockName(key) && entry.clientId !== own)) return { ok: false, failure: "other-tab", copies };
-        return run(deps, copies);
+        return run(deps, copies, yDoc);
       });
-    }
+    });
   } finally {
     useKeepCopyStore.setState({ running: false, outcome });
   }

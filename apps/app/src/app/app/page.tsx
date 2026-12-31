@@ -52,6 +52,7 @@ import {
   UnsentChangeBanner,
   KeepCopyBanner,
   keepAsCopy,
+  keptQueueLeave,
   useKeepOpenFieldOnUnload,
   UnsentNotesBanner,
   useMindMapStore,
@@ -136,6 +137,8 @@ import { isHistoryAvailable } from "./history-access";
 
 const ONBOARDING_STORAGE_KEY = "bloommd_onboarding_seen";
 const OPEN_TABS_STORAGE_KEY = "bloommd_open_tabs";
+/** The file name of a copy of one's own version; a taken name gets a suffix from the server. */
+const isKeptCopy = (filename: string) => /-kopie-\d{13}(-[0-9a-f]{8})?\.md$/i.test(filename);
 const ACTIVE_WORKSPACE_STORAGE_KEY = "bloommd_active_workspace";
 const docsUrl = `${publicMarketingUrl()}/docs`;
 const appBuildInfo = getBuildInfo("app", { publicOnly: true });
@@ -206,6 +209,7 @@ const appCopy = {
     leaveBlocked:
       "Die Änderungen an diesem Dokument konnten nicht gespeichert werden. Du bleibst im Dokument, damit nichts verloren geht. Zum Verwerfen das Tab schließen und „Verwerfen“ wählen.",
     closeUnsavedTitle: "Ungespeicherte Änderungen",
+    tabCopy: "Kopie",
     closeUnsavedBody: "hat Änderungen, die noch nicht gespeichert sind.",
     saveAndClose: "Speichern und schließen",
     discardAndClose: "Verwerfen und schließen",
@@ -285,6 +289,7 @@ const appCopy = {
     leaveBlocked:
       "The changes to this document could not be saved. You stay in the document so nothing is lost. To drop them, close the tab and choose Discard.",
     closeUnsavedTitle: "Unsaved changes",
+    tabCopy: "copy",
     closeUnsavedBody: "has changes that are not saved yet.",
     saveAndClose: "Save and close",
     discardAndClose: "Discard and close",
@@ -1069,6 +1074,13 @@ function HomeContent({
     const current = state.document;
     if (!current || isWorkspaceMindMap(current) || state.readOnly) return true;
     if (state.yDoc === discardedRef.current) return true;
+    // A queue on hold after a failed way out (#1378): leaving writes nothing, so only copied input may be left.
+    const kept = keptQueueLeave();
+    if (kept === "safe") return true;
+    if (kept === "unstored") {
+      showNotice(copy.leaveBlocked, null);
+      return false;
+    }
     if (state.editRevision <= state.savedRevision) return true;
     try {
       // Input made while a save is under way is saved too. Someone who keeps typing stays in the note.
@@ -1956,35 +1968,6 @@ function HomeContent({
   const connectDocumentSyncRef = useRef(connectDocumentSync);
   connectDocumentSyncRef.current = connectDocumentSync;
 
-  /** The way out of a `document-conflict` (#1378): in save order, so that no save runs beside it. */
-  const keepMyVersion = useCallback(
-    () =>
-      inSaveOrder(async () => {
-        const doc = useMindMapStore.getState().document;
-        if (!doc) return;
-        const filename = currentFileRef.current || doc.filePath;
-        const workspaceId = doc.storage?.mode === "database" ? doc.storage.workspaceId : null;
-        await keepAsCopy({
-          writeCopy: async (markdown) => {
-            const copyName = filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
-            const response = await fetch(`/api/mindmaps${workspaceQuery(workspaceId)}`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ filename: copyName, markdown }),
-            });
-            const created = (await response.json().catch(() => ({}))) as { filePath?: string };
-            const name = response.ok ? created.filePath?.split("/").pop() : undefined;
-            if (!name) throw new Error(`Copy refused (${response.status})`);
-            return { filename: name, stored: await loadMindmap(name, workspaceId) };
-          },
-          loadShared: () => loadMindmap(filename, workspaceId),
-          connect: (stored) => connectDocumentSync(stored),
-          inputOpen: () => isTypingFocused() || window.document.querySelector('[data-testid="node-rename-input"]') !== null,
-        });
-      }),
-    [connectDocumentSync, inSaveOrder],
-  );
-
   // A file name alone does not say which document is open: a folder file and a cloud map can share it.
   const openDocumentIsLocal = useCallback(() => {
     const doc = useMindMapStore.getState().document;
@@ -2002,6 +1985,35 @@ function HomeContent({
     (filename: string, workspaceId: string | undefined) =>
       isOpenCloudFile(filename) && useMindMapStore.getState().document?.storage?.workspaceId === workspaceId,
     [isOpenCloudFile],
+  );
+
+  /** The way out of a `document-conflict` (#1378): in save order, so that no save runs beside it. */
+  const keepMyVersion = useCallback(
+    async () => {
+      const doc = useMindMapStore.getState().document;
+      if (!doc) return;
+      const filename = currentFileRef.current || doc.filePath;
+      const workspaceId = doc.storage?.mode === "database" ? doc.storage.workspaceId : null;
+      await keepAsCopy({
+        writeCopy: async (markdown) => {
+          const copyName = filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
+          const response = await fetch(`/api/mindmaps${workspaceQuery(workspaceId)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ filename: copyName, markdown }),
+          });
+          const created = (await response.json().catch(() => ({}))) as { filePath?: string };
+          const name = response.ok ? created.filePath?.split("/").pop() : undefined;
+          if (!name) throw new Error(`Copy refused (${response.status})`);
+          // The copy exists from here on: a failed read-back must still name it.
+          return { filename: name, stored: await loadMindmap(name, workspaceId).catch(() => null) };
+        },
+        loadShared: () => loadMindmap(filename, workspaceId),
+        connect: (stored) => rejoinSession(stored, () => isStillOpen(filename, stored.storage?.workspaceId), "[BloomMD] Joining the shared note again failed:"),
+        inputOpen: () => isTypingFocused() || window.document.querySelector('[data-testid="node-rename-input"]') !== null,
+      });
+    },
+    [inSaveOrder, isStillOpen, rejoinSession],
   );
 
   const persistDocumentBeforeRename = useCallback(
@@ -3324,6 +3336,8 @@ function HomeContent({
                         />
                       )}
                       <span className="truncate">{tab.title}</span>
+                      {/* A kept copy has the title of its original (#1378): the tab says which one is open. */}
+                      {isKeptCopy(tab.filename) && <span className="shrink-0 text-[var(--color-ink-faint)]" data-testid="mindmap-tab-copy">({copy.tabCopy})</span>}
                       {unsaved && <span className="sr-only">{copy.tabUnsaved}</span>}
                     </button>
                   );

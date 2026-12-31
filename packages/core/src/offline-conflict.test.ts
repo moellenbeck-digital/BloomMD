@@ -1207,3 +1207,132 @@ describe("a node built twice that only differs in what saving drops (#1286)", ()
     });
   }
 });
+
+describe("what a device brings into an entry the room has written anew (#1567, #1568)", () => {
+  const node = (doc: Y.Doc, id: string) => yDocToDocument(doc).nodes.get(id)!;
+  const copies = (doc: Y.Doc) => listConflictCopies(yDocToDocument(doc)).map(({ originalId, content }) => ({ originalId, content }));
+  /** A save of the whole note into the room, as the API save and a restore do: every entry is new. */
+  const rewrite = (doc: Y.Doc, change?: (document: ReturnType<typeof yDocToDocument>) => void) => {
+    const document = yDocToDocument(doc);
+    change?.(document);
+    documentToYDoc(document, doc);
+  };
+  /** Room and device share a node `alpha` with the text "alt". */
+  function shared() {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    yUpdateContentDiff(server, "alpha", "", "alt");
+    const base = Y.encodeStateAsUpdate(server);
+    const device = replica(server);
+    const plan = (extra: { base?: Uint8Array; deviceBase?: Uint8Array } = {}) =>
+      planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(device), device: "Gerät A", at: AT_A, sharedHistory: true, ...extra });
+    const deliver = () => Y.applyUpdate(server, Y.encodeStateAsUpdate(device));
+    return { server, device, base, plan, deliver };
+  }
+  /** The device adds a node after the base, the room receives it and then writes itself anew. */
+  function added() {
+    const all = shared();
+    const id = yAddNode(all.device, "root", "Neu");
+    yUpdateContentDiff(all.device, id, "", "alt");
+    all.deliver();
+    rewrite(all.server);
+    return { ...all, id };
+  }
+  /** Merges twice: the second delivery must not add anything. */
+  function merge(plan: () => ReturnType<typeof planOfflineMerge>) {
+    const first = plan();
+    if (first.changed) first.commit();
+    const second = plan();
+    if (second.changed) second.commit();
+  }
+
+  test("#1567: a pure deletion after an unchanged full write is taken into the node", () => {
+    const { server, device, plan } = shared();
+    rewrite(server);
+    yUpdateContentDiff(device, "alpha", "alt", "al");
+    merge(plan);
+    expect(node(server, "alpha").content).toBe("al");
+    expect(copies(server)).toEqual([]);
+  });
+
+  test("#1567: a pure deletion against a node the full write changed stays visible as a copy", () => {
+    const { server, device, plan } = shared();
+    rewrite(server, (document) => { document.nodes.get("alpha")!.content = "vom Raum"; });
+    yUpdateContentDiff(device, "alpha", "alt", "al");
+    merge(plan);
+    expect(node(server, "alpha").content).toBe("vom Raum");
+    expect(copies(server)).toEqual([{ originalId: "alpha", content: "al" }]);
+  });
+
+  test("#1567: a pure deletion in a node added since the base stays visible as a copy", () => {
+    const { server, device, id, plan } = added();
+    yUpdateContentDiff(device, id, "alt", "al");
+    merge(plan);
+    expect(node(server, id).content).toBe("alt");
+    expect(copies(server)).toEqual([{ originalId: id, content: "al" }]);
+  });
+
+  test("#1568: input that reached the room before the merge stays visible as a copy", () => {
+    const { server, device, plan, deliver } = shared();
+    rewrite(server);
+    yUpdateContentDiff(device, "alpha", "alt", "alt und Eingabe");
+    deliver();
+    merge(plan);
+    expect(node(server, "alpha").content).toBe("alt");
+    expect(copies(server)).toEqual([{ originalId: "alpha", content: "alt und Eingabe" }]);
+  });
+
+  test("#1568: also when the change log has moved the common state past the input", () => {
+    const { server, device, base, plan, deliver } = shared();
+    rewrite(server);
+    yUpdateContentDiff(device, "alpha", "alt", "alt und Eingabe");
+    deliver();
+    merge(() => plan({ base: Y.encodeStateAsUpdate(device), deviceBase: base }));
+    expect(copies(server)).toEqual([{ originalId: "alpha", content: "alt und Eingabe" }]);
+  });
+
+  test("#1568: also when the device brings something else as well", () => {
+    const { server, device, base, plan, deliver } = shared();
+    rewrite(server);
+    yUpdateContentDiff(device, "alpha", "alt", "alt und Eingabe");
+    deliver();
+    const logged = Y.encodeStateAsUpdate(device);
+    yRenameNode(device, "beta", "Beta vom Gerät");
+    merge(() => plan({ base: logged, deviceBase: base }));
+    expect(node(server, "beta").title).toBe("Beta vom Gerät");
+    expect(copies(server)).toEqual([{ originalId: "alpha", content: "alt und Eingabe" }]);
+  });
+
+  test("#1568: input in a node added since the base stays visible as a copy", () => {
+    const { server, device, id, plan, deliver } = added();
+    yUpdateContentDiff(device, id, "alt", "alt und Eingabe");
+    deliver();
+    merge(plan);
+    expect(node(server, id).content).toBe("alt");
+    expect(copies(server)).toEqual([{ originalId: id, content: "alt und Eingabe" }]);
+  });
+
+  test("#1568: a status set on the old entry stays visible on a copy", () => {
+    const { server, device, plan, deliver } = shared();
+    rewrite(server);
+    yUpdateNodeMetadata(device, "alpha", { kind: "task", status: "done" });
+    deliver();
+    merge(plan);
+    const copy = listConflictCopies(yDocToDocument(server));
+    expect(copy).toHaveLength(1);
+    expect(node(server, copy[0]!.id).metadata).toMatchObject({ kind: "task", status: "done" });
+  });
+
+  test("a device with nothing of its own gets no copy after a full write changed the node", () => {
+    const { server, plan } = shared();
+    rewrite(server, (document) => { document.nodes.get("alpha")!.content = "vom Raum"; });
+    expect(plan().changed).toBe(false);
+  });
+
+  test("an edit another device took back, without a full write, is not brought back", () => {
+    const { server, device, plan, deliver } = shared();
+    yUpdateContentDiff(device, "alpha", "alt", "alt und Eingabe");
+    deliver();
+    yUpdateContentDiff(server, "alpha", "alt und Eingabe", "alt");
+    expect(plan().changed).toBe(false);
+  });
+});

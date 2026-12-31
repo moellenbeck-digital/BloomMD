@@ -539,7 +539,7 @@ describe("the device's own value that lost to another value: deletion, partial l
     expect(copies(room)).toEqual([]);
   });
 
-  test("a title that arrived live, taken back by a restore from the version history: the take-back holds", async () => {
+  test("a title that arrived live, taken back by a restore from the version history: the take-back holds, the input stays as a copy", async () => {
     const { manager, room } = await openRoom();
     const device = new Device(room);
     device.sendLive(() => device.rename("Alpha 1"));
@@ -547,16 +547,13 @@ describe("the device's own value that lost to another value: deletion, partial l
     expect(roomNode(room).title).toBe("Alpha");
     device.reconnect();
     expect(roomNode(room).title).toBe("Alpha");
-    expect(copies(room)).toEqual([]);
+    // Yjs cannot tell it from an input that reached the room after the restore (#1568): a copy.
+    expect(copies(room)).toEqual(["Alpha 1"]);
   });
 
-  // Known limit (#1099): the device has an input in one node that already arrived (a typed text) and a
-  // pure deletion in a node the room replaced (restore from the version history). The deletion has no
-  // structures and leaves no trace in the room; next to the input that arrived it is not written
-  // again. Wanted: the deletion arrives ("Alter"), as it does without the other input (#1096, see
-  // "a pure offline text deletion arrives"). Today: the room keeps "Alter Text"; the deletion is
-  // lost, nothing else. The input that arrived stays.
-  test("an input that arrived in one node and a pure deletion in a node the room replaced: the deletion does not arrive (known limit)", async () => {
+  // An input that already arrived in one node, and a pure deletion in a node the room replaced by a
+  // restore: the restored text stays, the text without the deleted part is kept as a copy (#1567).
+  test("an input that arrived in one node and a pure deletion in a node the room replaced: the deletion stays visible as a copy", async () => {
     const { manager, room } = await openRoom();
     const device = new Device(room);
     device.sendLive(() => device.write("Neu", "beta"));
@@ -565,14 +562,14 @@ describe("the device's own value that lost to another value: deletion, partial l
     device.reconnect();
     expect(roomNode(room, "beta").content).toBe("Neu");
     expect(roomNode(room).content).toBe("Alter Text");
-    expect(copies(room)).toEqual([]);
+    expect(listConflictCopies(yDocToDocument(room.yDoc))).toMatchObject([{ originalId: "alpha", content: "Alter" }]);
   });
 
   // Found with the test above (#1099): the loss does not need the other input. A pure deletion in a node
   // whose entry the room replaced by a restore (here: the restore changes its title) does not arrive
   // either; the room keeps the text the device deleted. Wanted: "Alter", as the guard's rewrite of an
   // entry arrives (#1096, "a pure offline text deletion arrives"). Today: the deletion is lost.
-  test("a pure deletion in a node whose title the room changed by a restore does not arrive (known limit)", async () => {
+  test("a pure deletion in a node whose title the room changed by a restore stays visible as a copy (#1567)", async () => {
     const { manager, room } = await openRoom();
     const device = new Device(room);
     device.write("Alter");
@@ -580,7 +577,7 @@ describe("the device's own value that lost to another value: deletion, partial l
     device.reconnect();
     expect(roomNode(room).title).toBe("Alpha 2");
     expect(roomNode(room).content).toBe("Alter Text");
-    expect(copies(room)).toEqual([]);
+    expect(listConflictCopies(yDocToDocument(room.yDoc))).toMatchObject([{ originalId: "alpha", content: "Alter" }]);
   });
 
   // Control: the restore replaces another node; the deletion arrives next to the input that arrived.
@@ -900,20 +897,20 @@ describe("the running room rewrites its entries while a device is offline (#861)
       expect(copies(room)).toEqual([]);
     });
 
-    // Known limit (#1099): after the rewrite another device changed the same text. The device's
-    // deletion leaves no trace in the room's Yjs state, so a second delivery of the same message
-    // cannot be told from a first one, and the merge writes nothing. Wanted: a conflict copy. Today:
-    // the room keeps the other text, without a copy.
-    test(`${name}: a pure offline text deletion on a text the room changed meanwhile is not merged (known limit)`, async () => {
+    // After the rewrite another device changed the same text: the room keeps it, the device's text is
+    // kept as one copy, also when the same message is delivered twice (#1567).
+    test(`${name}: a pure offline text deletion on a text the room changed meanwhile, at most one copy (#1567)`, async () => {
       const { manager, room } = await openRoom();
       const device = new Device(room);
       device.write("Alter");
       await rewrite(manager, room);
       const other = new Device(room, 200);
       other.sendLive(() => other.write("Alter Text, ergänzt"));
+      device.reconnect({ answerLost: true });
       device.reconnect();
       expect(roomNode(room).content).toBe("Alter Text, ergänzt");
-      expect(copies(room)).toEqual([]);
+      // Known limit: the guard's rewrite does not lead back to the device's entry, so no copy there.
+      expect(listConflictCopies(yDocToDocument(room.yDoc)).map((copy) => copy.content)).toEqual(name === "full write" ? ["Alter"] : []);
     });
   }
 

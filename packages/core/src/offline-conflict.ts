@@ -24,6 +24,9 @@ import { MAX_HEADING_LEVEL, type MindMapDocument, type MindMapNode, type MindMap
  *   base (#551, #861): a field only one side changed takes that change; a field both changed takes
  *   the value that reached the server last. No copy is made for metadata.
  * - Changes that do not overlap are merged by the CRDT without any notice.
+ * - Where the room has written an entry anew, the CRDT cannot show what the device did in the old
+ *   one. If the merge would not write it either, the room's state stays and the device's becomes the
+ *   copy (#1567, #1568).
  * - The user resolves a conflict by adopting one version or by deleting the copy.
  *
  * Browser-safe: no Node imports.
@@ -446,6 +449,11 @@ export interface OfflineMergeInput {
   base: Uint8Array | null;
   /** Full Yjs state of the client (base plus the offline changes). */
   local: Uint8Array;
+  /**
+   * The base the device sent, where `base` has been moved on past it (#861): it tells what the
+   * device changed itself, also after those changes have reached the room. Default: `base`.
+   */
+  deviceBase?: Uint8Array;
   device: string;
   /** Arrival time at the server, epoch milliseconds. */
   at: number;
@@ -834,14 +842,58 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
     ownY.destroy();
   }
 
+  /**
+   * What the device shows for a node whose entry the room has written anew (a save over the API, a
+   * restore) and what the merge below would not bring into the room (#1567, #1568): a deletion alone
+   * is nothing new to the CRDT, and input that reached the room in the old entry is dead there. The
+   * node keeps the room's state, the device's becomes a copy, unless there is one already.
+   */
+  const unseen: NodeConflict[] = [];
+  if (baseDocument) {
+    const startY = input.deviceBase ? docFromUpdate(input.deviceBase) : null;
+    const start = startY ? yDocToDocument(startY) : baseDocument;
+    startY?.destroy();
+    const copies = listConflictCopies(serverDocument);
+    const values = (metadata: MindMapNodeMetadata | undefined) => {
+      const { relations: _links, ...rest } = metadataWithoutStamp(metadata);
+      return rest;
+    };
+    const same = (a: MindMapNode, b: MindMapNode) =>
+      a.title === b.title && a.content === b.content && sameMetadata(withoutEmptyRelations(a.metadata), withoutEmptyRelations(b.metadata));
+    for (const [id, local] of localDocument.nodes) {
+      const current = serverDocument.nodes.get(id);
+      // A merge that runs writes these itself.
+      if (!current || (changed && (localEdits.has(id) || conflicts.some((conflict) => conflict.nodeId === id)))) continue;
+      if (!builtTwice(server, localY, id) || !replacedByRoom(server, localY, id)) continue;
+      const before = start.nodes.get(id);
+      if (before && same(before, local)) continue;
+      saved ??= { local: savedNodes(localDocument), room: savedNodes(serverDocument) };
+      if (same({ ...saved.local.get(id)!, metadata: local.metadata }, { ...saved.room.get(id)!, metadata: current.metadata })) continue;
+      if (copies.some((copy) => copy.originalId === id && copy.title === local.title && copy.content === local.content
+        && deepEqual(values(serverDocument.nodes.get(copy.id)!.metadata), values(local.metadata)))) continue;
+      unseen.push({ nodeId: id, local: nodeText(current), server: { ...nodeText(local), metadata: local.metadata } });
+    }
+  }
+  /** False where the CRDT sees nothing to merge: then only the copies of `unseen` are made. */
+  const merges = changed;
+
   return {
-    changed,
-    conflicts,
+    changed: merges || unseen.length > 0,
+    conflicts: merges ? [...conflicts, ...unseen] : unseen.length > 0 ? unseen : conflicts,
     serverDocument,
     localDocument,
     commit(origin) {
       const conflictCopyIds: string[] = [];
-      if (!changed) return { conflictCopyIds };
+      const copyUnseen = () => {
+        for (const conflict of unseen) {
+          if (!server.getMap("nodes").has(conflict.nodeId)) continue;
+          conflictCopyIds.push(yCreateConflictCopy(server, conflict, { device: input.device, at: input.at }, origin));
+        }
+      };
+      if (!merges) {
+        copyUnseen();
+        return { conflictCopyIds };
+      }
       const authorOf = (id: string): ConflictAuthor =>
         input.authors?.get(id) ?? { device: UNKNOWN_DEVICE, at: input.at };
       const previousAuthors = new Map(conflicts.map((conflict) => [conflict.nodeId, authorOf(conflict.nodeId)]));
@@ -929,6 +981,7 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
           reconcileMetadata(id, current, previous, previous.metadata?.updatedAt);
         }, origin);
       }
+      copyUnseen();
       // A node that keeps the room's replacement keeps its author too.
       for (const id of localChanged) {
         if (!twice.get(id)?.replaced) input.authors?.set(id, { device: input.device, at: input.at });

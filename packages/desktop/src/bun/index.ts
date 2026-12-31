@@ -1139,6 +1139,18 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         }
       },
 
+      backupNote: async ({ filePath, markdown }) => {
+        // A server keeps its own revisions, none can be added from here.
+        if (isRemote()) return { success: false };
+        try {
+          await localStore.addBackups(localNoteName(filePath), [markdown]);
+          return { success: true };
+        } catch (err) {
+          console.error("[BloomMD] backupNote error:", err);
+          return { success: false };
+        }
+      },
+
       restoreNoteVersion: async ({ filePath, revisionId }) => {
         try {
           if (isRemote()) {

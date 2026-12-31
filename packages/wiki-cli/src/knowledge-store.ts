@@ -60,6 +60,8 @@ export interface KnowledgeWriteResult extends KnowledgeDocument {
   fileChangedAt?: number;
   proposalId?: string;
   changeId?: string;
+  /** Cloud: the version the server gave exactly this write; missing when its answer names none. */
+  writtenVersion?: string;
 }
 
 export interface KnowledgeStore {
@@ -547,7 +549,7 @@ export class CloudKnowledgeStore implements KnowledgeStore {
       }
     }
     if (response.status === 409) throw new KnowledgeConflictError(path);
-    const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string; allowedAreas?: unknown; mode?: string; proposalId?: string; changeId?: string; filePath?: string };
+    const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string; allowedAreas?: unknown; mode?: string; proposalId?: string; changeId?: string; filePath?: string; storage?: { version?: number } };
     if (!response.ok) {
       // Whole-document saves are refused while the map is open somewhere (they would overwrite
       // live edits); node operations do not have this limit.
@@ -559,7 +561,9 @@ export class CloudKnowledgeStore implements KnowledgeStore {
     if (body.mode === "proposed" && body.proposalId) return { path, markdown, version: expectedVersion ?? "", proposalId: body.proposalId };
     // A new map may get another name when the name is taken.
     const written = await this.read(body.filePath ?? path);
-    return { ...written, ...(body.changeId ? { changeId: body.changeId } : {}) };
+    // The read can already see a later change by someone else: its version must not count as ours (#1275).
+    const own = body.storage?.version === undefined ? {} : { version: String(body.storage.version), writtenVersion: String(body.storage.version) };
+    return { ...written, ...own, ...(body.changeId ? { changeId: body.changeId } : {}) };
   }
 
   async applyNodes(path: string, nodes: KnowledgeNodeInput[], meta: KnowledgeWriteMeta = {}) {

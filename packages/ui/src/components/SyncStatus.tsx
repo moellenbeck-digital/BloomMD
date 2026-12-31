@@ -6,6 +6,7 @@ import { useMindMapStore } from "../hooks/useMindMapStore";
 import type { SyncFailureKind, SyncStatus as SyncStatusType } from "../sync/types";
 import { getPresenceInitials, getPresenceLabel, shouldShowPresence } from "../sync/presence";
 import { useLocale } from "../i18n/LocaleContext";
+import { useKeepCopyStore } from "../sync/keep-as-copy";
 
 /**
  * Conflict copies from offline merges (#261): shows that there are some and lets the user adopt the
@@ -71,6 +72,7 @@ export function SyncStatus() {
   const unsentLargeChange = useMindMapStore((s) => s.unsentLargeChange);
   const retrySync = useMindMapStore((s) => s.retrySync);
   const remoteUsers = useMindMapStore((s) => s.remoteUsers);
+  const keepingCopy = useKeepCopyStore((s) => s.running);
   const { t } = useLocale();
 
   // Only show when sync has been configured
@@ -147,7 +149,8 @@ export function SyncStatus() {
         <button
           type="button"
           onClick={retrySync}
-          className="ml-1 underline underline-offset-2 hover:text-[var(--color-ink)]"
+          disabled={keepingCopy}
+          className="ml-1 underline underline-offset-2 hover:text-[var(--color-ink)] disabled:opacity-50"
           aria-label={t.reconnect}
         >
           {t.reconnect}

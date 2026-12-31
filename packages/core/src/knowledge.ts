@@ -132,7 +132,7 @@ export class KnowledgeInputError extends Error {
 /** An input names a node id that is not in the map (404 on the node route, 400 on the batch route). */
 export class KnowledgeNodeNotFoundError extends KnowledgeInputError {
   constructor(readonly nodeId: string) {
-    super(`Node "${nodeId}" does not exist in this map.`);
+    super(`Node "${nodeId}" does not exist in this map. Node ids can change when a map is written: read it again with bloommd_get_map.`);
     this.name = "KnowledgeNodeNotFoundError";
   }
 }
@@ -430,6 +430,18 @@ export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput
   const ids = new Map(before.map((node, index) => [node.id, after[index]!.id]));
   const mapped = (id: string) => ids.get(id) ?? id;
   return { markdown: clean, ids: Object.fromEntries(Object.entries(change.ids).map(([key, id]) => [key, mapped(id)])), created: change.created.map(mapped), updated: change.updated.map(mapped) };
+}
+
+/**
+ * For a proposal the map stays as it is, but `applyKnowledgeNodes` names nodes as the proposed text will.
+ * Maps each of those ids to the id the node has in the map now; new nodes have none and are left out (#1270).
+ */
+export function knowledgeProposalIds(current: string, proposed: string, inputs: KnowledgeNodeInput[]): Map<string, string> {
+  const ids = (source: string) => flattenHeadings(parseHeadingTree(source)).map((node) => node.id);
+  const known = new Set(ids(current));
+  // Same headings in the same order: the annotated snapshot keeps the current ids, the proposed text has the new ones.
+  const annotated = ids(applyKnowledgeNodesForTransport(current, inputs).markdown);
+  return new Map(ids(proposed).flatMap((id, index) => (known.has(annotated[index]!) ? [[id, annotated[index]!] as const] : [])));
 }
 
 /** Private annotated mutation snapshot, also used to test equivalence with live Yjs operations. */

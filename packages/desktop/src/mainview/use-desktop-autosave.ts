@@ -63,25 +63,44 @@ export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<vo
     finally { if (pending.current === operation) pending.current = null; }
   }, []);
 
-  const transition = useCallback(async <T,>(action: () => Promise<T>): Promise<T | undefined> => {
-    if (moving.current) return;
-    // Commit inline/editor blur handlers before taking the save snapshot.
-    if (window.document.activeElement instanceof HTMLElement) window.document.activeElement.blur();
-    // An inline root rename may itself start a guarded transition during blur.
-    if (moving.current) return;
+  /** No input, no timer save and no other switch while `action` runs. Only when nothing else moves. */
+  const guard = useCallback(async <T,>(action: () => Promise<T>): Promise<T> => {
     moving.current = true;
     let done!: () => void;
     idle.current = new Promise<void>((resolve) => { done = resolve; });
     setTransitioning(true);
     try {
-      await flush();
       return await action();
     } finally {
       moving.current = false;
       setTransitioning(false);
       done();
     }
-  }, [flush]);
+  }, []);
+
+  const transition = useCallback(async <T,>(action: () => Promise<T>): Promise<T | undefined> => {
+    if (moving.current) return;
+    // Commit inline/editor blur handlers before taking the save snapshot.
+    if (window.document.activeElement instanceof HTMLElement) window.document.activeElement.blur();
+    // An inline root rename may itself start a guarded transition during blur.
+    if (moving.current) return;
+    return guard(async () => {
+      await flush();
+      return action();
+    });
+  }, [flush, guard]);
+
+  /** Like `transition`, but without saving first: for leaving a note whose save was refused (#1322). */
+  const lock = useCallback(async (action: () => Promise<void>) => {
+    // Commit inline/editor blur handlers, so that `action` sees what was typed.
+    if (window.document.activeElement instanceof HTMLElement) window.document.activeElement.blur();
+    while (moving.current) await idle.current;
+    await guard(async () => {
+      // A failed save has already reported itself; it must only be over before `action` starts.
+      await pending.current?.catch(() => {});
+      await action();
+    });
+  }, [guard]);
 
   /**
    * Saves, then takes no input until `released` settles (#1376). Resolves once saved; rejects when
@@ -138,5 +157,5 @@ export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<vo
     setError(null);
   }, [yDoc]);
 
-  return { enabled, switchable, setEnabled, flush, saveBeforeClose, hold, transition, transitioning, saving, error, dirty: revision > savedRevision };
+  return { enabled, switchable, setEnabled, flush, saveBeforeClose, hold, lock, transition, transitioning, saving, error, dirty: revision > savedRevision };
 }

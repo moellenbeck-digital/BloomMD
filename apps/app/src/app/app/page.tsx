@@ -50,6 +50,8 @@ import {
   RenameMindmapDialog,
   SyncStatus,
   UnsentChangeBanner,
+  KeepCopyBanner,
+  keepAsCopy,
   useKeepOpenFieldOnUnload,
   UnsentNotesBanner,
   useMindMapStore,
@@ -1954,6 +1956,35 @@ function HomeContent({
   const connectDocumentSyncRef = useRef(connectDocumentSync);
   connectDocumentSyncRef.current = connectDocumentSync;
 
+  /** The way out of a `document-conflict` (#1378): in save order, so that no save runs beside it. */
+  const keepMyVersion = useCallback(
+    () =>
+      inSaveOrder(async () => {
+        const doc = useMindMapStore.getState().document;
+        if (!doc) return;
+        const filename = currentFileRef.current || doc.filePath;
+        const workspaceId = doc.storage?.mode === "database" ? doc.storage.workspaceId : null;
+        await keepAsCopy({
+          writeCopy: async (markdown) => {
+            const copyName = filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
+            const response = await fetch(`/api/mindmaps${workspaceQuery(workspaceId)}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ filename: copyName, markdown }),
+            });
+            const created = (await response.json().catch(() => ({}))) as { filePath?: string };
+            const name = response.ok ? created.filePath?.split("/").pop() : undefined;
+            if (!name) throw new Error(`Copy refused (${response.status})`);
+            return { filename: name, stored: await loadMindmap(name, workspaceId) };
+          },
+          loadShared: () => loadMindmap(filename, workspaceId),
+          connect: (stored) => connectDocumentSync(stored),
+          inputOpen: () => isTypingFocused() || window.document.querySelector('[data-testid="node-rename-input"]') !== null,
+        });
+      }),
+    [connectDocumentSync, inSaveOrder],
+  );
+
   // A file name alone does not say which document is open: a folder file and a cloud map can share it.
   const openDocumentIsLocal = useCallback(() => {
     const doc = useMindMapStore.getState().document;
@@ -3424,6 +3455,15 @@ function HomeContent({
         </div>
       </header>
       <UnsentChangeBanner />
+      <KeepCopyBanner
+        onKeep={() => void keepMyVersion()}
+        onOpen={(filename) => {
+          openMindmap(filename).catch((openError: unknown) => {
+            console.error("[BloomMD] Opening the copy failed:", openError);
+            showNotice(String(openError), null);
+          });
+        }}
+      />
       <UnsentNotesBanner
         workspaceId={cloudWorkspace?.id ?? null}
         onOpen={(filename) => {

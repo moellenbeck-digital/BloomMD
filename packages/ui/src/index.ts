@@ -47,6 +47,8 @@ export { type Locale, type Translations } from "./i18n/translations";
 export { SyncProvider } from "./sync/SyncProvider";
 export { SyncStatus } from "./components/SyncStatus";
 export { UnsentChangeBanner } from "./components/UnsentChangeBanner";
+export { KeepCopyBanner } from "./components/KeepCopyBanner";
+export { keepAsCopy, type KeepCopyDeps, type KeepCopyOutcome } from "./sync/keep-as-copy";
 export { useKeepOpenFieldOnUnload } from "./hooks/useKeepOpenFieldOnUnload";
 export { UnsentNotesBanner } from "./components/UnsentNotesBanner";
 export {

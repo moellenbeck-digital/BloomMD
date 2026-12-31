@@ -84,6 +84,8 @@ mock.module("@bloommd/ui", () => ({
   NoteHistoryDialog: nothing,
   RenameMindmapDialog: nothing,
   SyncStatus: nothing,
+  KeepCopyBanner: nothing,
+  keepAsCopy: async () => null,
   UnsentChangeBanner: nothing,
   UnsentNotesBanner: ({ onOpen }: { onOpen: (filename: string) => void }) => {
     openNote = onOpen;

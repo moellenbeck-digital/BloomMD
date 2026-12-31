@@ -1,0 +1,67 @@
+"use client";
+
+import { useState } from "react";
+import { useMindMapStore } from "../hooks/useMindMapStore";
+import { useKeepCopyStore, type KeepCopyFailure } from "../sync/keep-as-copy";
+import { useLocale } from "../i18n/LocaleContext";
+
+/**
+ * A session that ends in `document-conflict` sends the same queue again on every retry (#1378). This
+ * is the way out: one button, at every window width, and what became of it.
+ */
+export function KeepCopyBanner({ onKeep, onOpen }: { onKeep: () => void; onOpen: (filename: string) => void }) {
+  const stuck = useMindMapStore((s) => s.syncStatus === "failed" && s.syncFailure?.kind === "document-conflict" && Boolean(s.syncProvider?.queue));
+  const connected = useMindMapStore((s) => s.syncStatus === "connected");
+  const filePath = useMindMapStore((s) => s.document?.filePath);
+  const running = useKeepCopyStore((s) => s.running);
+  const actionPath = useKeepCopyStore((s) => s.filePath);
+  const outcome = useKeepCopyStore((s) => s.outcome);
+  const [dismissed, setDismissed] = useState<unknown>(null);
+  const { t } = useLocale();
+
+  const here = actionPath === filePath;
+  const result = here && outcome !== dismissed ? outcome : null;
+  if (!filePath || (!stuck && !result && !(here && running))) return null;
+
+  const name = result?.copies[0] ?? "";
+  const failures: Record<KeepCopyFailure, string> = {
+    "other-tab": t.keepCopyOtherTab,
+    "copy-failed": t.keepCopyFailed,
+    "copy-differs": t.keepCopyDiffers,
+    "load-failed": t.keepCopyLoadFailed,
+    changed: t.keepCopyChanged,
+    "queue-kept": t.keepCopyQueueKept,
+  };
+  // "Done" only once the shared note is really synced: the refusal can come back.
+  const message = running
+    ? t.keepCopyRunning
+    : result?.ok && !stuck
+      ? (connected ? t.keepCopyDone : t.keepCopyConnecting).replace("%name%", name)
+      : result && !result.ok
+        ? `${failures[result.failure ?? "copy-failed"]}${result.copies.length ? ` ${t.keepCopyKept.replace("%name%", result.copies.join(", "))}` : ""}`
+        : t.keepCopyHint +
+          (globalThis.navigator?.locks ? "" : ` ${t.keepCopyCloseTabs}`) +
+          // Refused again after a copy was made: the offer stands, and the copy is named.
+          (result ? ` ${t.keepCopyKept.replace("%name%", result.copies.join(", "))}` : "");
+
+  return (
+    <div data-testid="keep-copy-banner" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--color-warning)] px-4 py-1.5 text-xs text-[var(--color-ink)]">
+      <span role="status">{message}</span>
+      {stuck && (
+        <button type="button" data-testid="keep-copy-button" disabled={running} className="min-h-6 font-semibold underline underline-offset-2 disabled:opacity-50" onClick={onKeep}>
+          {t.keepCopyButton}
+        </button>
+      )}
+      {!running && result?.copies.map((copy) => (
+        <button key={copy} type="button" data-testid="keep-copy-open" className="min-h-6 font-semibold underline underline-offset-2" onClick={() => onOpen(copy)}>
+          {result.copies.length > 1 ? t.keepCopyOpenNamed.replace("%name%", copy) : t.keepCopyOpen}
+        </button>
+      ))}
+      {!running && result && !stuck && (
+        <button type="button" data-testid="keep-copy-dismiss" className="min-h-6 underline underline-offset-2" onClick={() => setDismissed(outcome)}>
+          {t.keepCopyDismiss}
+        </button>
+      )}
+    </div>
+  );
+}

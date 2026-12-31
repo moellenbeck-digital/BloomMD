@@ -23,7 +23,7 @@ import {
 } from "./types";
 import { QUOTA_EXCEEDED_CLOSE_CODE, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE, yDocToDocument } from "@bloommd/core/browser";
 import { getAwarenessColor } from "./presence";
-import { hasPendingChanges, isContainedIn, type OfflineStorage } from "./offline-queue";
+import { hasPendingChanges, isContainedIn, queueLockName, type OfflineStorage } from "./offline-queue";
 
 /** Local queue for offline edits (#261). Without it the provider behaves as before. */
 export interface OfflineQueueOptions {
@@ -295,6 +295,7 @@ export class SyncProvider {
     }
 
     if (this.offline) {
+      this.takeTabLock(this.offline.key);
       this.persistHandler = () => this.scheduleSave();
       this.doc.on("update", this.persistHandler);
       // A reload right after an edit must not lose it: write what is pending when the page goes away.
@@ -654,6 +655,41 @@ export class SyncProvider {
     await offline?.storage.clear(offline.key);
   }
 
+  /** The queue this session writes; null when it has none. */
+  get queue(): { storage: OfflineStorage; key: string } | null {
+    return this.offline ? { storage: this.offline.storage, key: this.offline.key } : null;
+  }
+
+  /** True when `state` holds nothing this session does not have, so that writing over it loses nothing. */
+  covers(state: Uint8Array): boolean {
+    return isContainedIn(state, Y.encodeStateAsUpdate(this.doc));
+  }
+
+  /**
+   * Destroys the session without writing or deleting its queue: the caller dealt with the record
+   * itself (#1378). Synchronous, so that nothing can be typed between a check and this.
+   */
+  retire(): void {
+    this.offline = null;
+    this.stopPersisting();
+    this.destroy();
+  }
+
+  private releaseTabLock: (() => void) | null = null;
+  private tabLockWanted = false;
+
+  /** Tells other tabs that this one has the queue open (#1378); without Web Locks nobody is told. */
+  private takeTabLock(key: string): void {
+    const locks = globalThis.navigator?.locks;
+    if (!locks) return;
+    this.tabLockWanted = true;
+    void locks
+      .request(queueLockName(key), { mode: "shared" }, () =>
+        this.tabLockWanted ? new Promise<void>((resolve) => (this.releaseTabLock = resolve)) : undefined,
+      )
+      .catch(() => undefined);
+  }
+
   holdQueue(): void {
     this.queueHeld = true;
   }
@@ -695,6 +731,9 @@ export class SyncProvider {
       void this.saveNow();
       this.stopPersisting();
     }
+    this.tabLockWanted = false;
+    this.releaseTabLock?.();
+    this.releaseTabLock = null;
     this.awareness.destroy();
     this.confirmed.destroy();
     this.onStatusChange = null;

@@ -166,6 +166,8 @@ interface MindMapState {
   discardUnsaved: () => void;
   /** The discard did not happen: the note stayed, or the user chose to save it. */
   keepUnsaved: () => void;
+  /** Replaces a session that cannot deliver its queue with the stored note; its queue is the caller's (#1378). */
+  replaceStuckSession: (stored: MindMapDocument) => void;
   /**
    * Replaces the open file note by what is stored: drops the session and the queued edits, keeps the
    * view. False when another document was opened meanwhile.
@@ -586,6 +588,16 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     loadedState = null;
     set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], offlinePending: false });
     await provider?.discardAndDestroy();
+  },
+
+  replaceStuckSession: (stored) => {
+    leaveCount += 1;
+    connectEpoch += 1;
+    get().syncProvider?.retire();
+    leftSession = null;
+    loadedState = null;
+    set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], offlinePending: false });
+    get().setDocument(stored);
   },
 
   adoptStored: async (stored) => {

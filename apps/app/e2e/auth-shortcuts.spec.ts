@@ -498,7 +498,10 @@ test.describe("discoverable workflows", () => {
       // One Tab makes one child: no leftover placeholder node next to the named one.
       await expect(page.locator(NEW_NODE_SELECTOR)).toHaveCount(0);
 
-      // The server holds the same: exactly one node with this name.
+      // The server holds the same: exactly one node with this name. Save through the palette like the other cases do.
+      await page.keyboard.press("Control+K");
+      await page.locator('[data-command-id="action-save"]').click();
+      await expect(page.getByTestId("command-palette")).toHaveCount(0);
       await expectSavedOnServer(page, request, filename, (node) => node.title === name);
       const stored = await storedNodes(request, filename);
       expect(stored.filter((node) => node.title === name)).toHaveLength(1);

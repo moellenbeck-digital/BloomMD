@@ -151,6 +151,26 @@ function yWriteMetadata(yDoc: Y.Doc, nodeId: string, metadata: MindMapNodeMetada
   yUpdateNodeMetadata(yDoc, nodeId, bare ? undefined : metadata);
 }
 
+/**
+ * The node's metadata after adopting its conflict copy (#1325): every field the copy has wins, also
+ * its relations (without the link to the node itself). A field only the node has stays: the copy
+ * cannot say whether the other side removed it or never saw it. `updatedAt` is set separately.
+ */
+function adoptedMetadata(node: MindMapNodeMetadata | undefined, copy: MindMapNodeMetadata): MindMapNodeMetadata {
+  const { kind, relations = [], updatedAt: _stamp, ...values } = copy;
+  const link = relations.findIndex((relation) => relation.label === CONFLICT_RELATION_LABEL);
+  const own = relations.filter((_relation, index) => index !== link);
+  const next: MindMapNodeMetadata = {
+    ...node,
+    ...values,
+    // A copy of a node without metadata says "topic" only because it needs metadata for its link.
+    kind: kind === "topic" ? (node?.kind ?? kind) : kind,
+    ...(own.length ? { relations: own } : {}),
+  };
+  if (next.status !== "blocked") delete next.blockedBy;
+  return next;
+}
+
 /** Moves a node where the tree allows it; else it stays where it is. */
 function yTryMove(yDoc: Y.Doc, nodeId: string, parentId: string | null): void {
   if (!parentId || !yDoc.getMap("nodes").has(parentId)) return;
@@ -294,14 +314,18 @@ export function yResolveConflict(yDoc: Y.Doc, copyId: string, resolution: "adopt
   const document = yDocToDocument(yDoc);
   const copy = listConflictCopies(document).find((entry) => entry.id === copyId);
   if (!copy) return false;
-  const updatedAt = document.nodes.get(copyId)?.metadata?.updatedAt;
+  const copied = document.nodes.get(copyId)!.metadata!;
   yDoc.transact(() => {
     const original = yDoc.getMap<Y.Map<unknown>>("nodes").get(copy.originalId);
     if (resolution === "adopt" && original) {
       const currentContent = yDoc.getMap<Y.Text>("nodeContents").get(copy.originalId)?.toString() ?? "";
       yRenameNode(yDoc, copy.originalId, copy.title);
       yUpdateContentDiff(yDoc, copy.originalId, currentContent, copy.content);
-      ySetUpdatedAt(yDoc, copy.originalId, updatedAt);
+      const metadata = document.nodes.get(copy.originalId)!.metadata;
+      const adopted = adoptedMetadata(metadata, copied);
+      // Metadata is one value in the CRDT: writing it unchanged would still drop a concurrent change.
+      if (!sameMetadata(metadata, adopted)) yWriteMetadata(yDoc, copy.originalId, adopted);
+      ySetUpdatedAt(yDoc, copy.originalId, copied.updatedAt);
     }
     yDeleteNode(yDoc, copyId);
   });

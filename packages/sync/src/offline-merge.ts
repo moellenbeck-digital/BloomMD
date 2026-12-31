@@ -194,6 +194,7 @@ export function handleReconcileMessage(
     const at = state.now();
     const plan = planOfflineMerge(room.yDoc, {
       base: compareWith.length > 0 ? compareWith : null,
+      deviceBase: base.length > 0 ? base : undefined,
       local,
       device,
       at,

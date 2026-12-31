@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { callWikiAgentTool, WIKI_AGENT_TOOLS } from "./wiki-agent";
@@ -132,5 +132,44 @@ describe("source rule for knowledge_wiki_propose and knowledge_wiki_apply (#533)
     };
     await expect(callWikiAgentTool(root, "knowledge_wiki_apply", { proposal })).rejects.toThrow("No source cited for epsilon.md");
     await expect(readFile(join(root, "epsilon.md"), "utf8")).rejects.toThrow();
+  });
+});
+
+describe("knowledge_wiki_get_page with an unreadable file", () => {
+  const BROKEN = "---\ntitle: [open\n---\n# Broken\n";
+  const rights = { actor: "reader", access: "kein" as const, areas: { open: "read" as const } };
+
+  async function bundle(): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), "bloommd-agent-"));
+    roots.push(root);
+    await initWikiBundle(root, "Agent Wiki");
+    await mkdir(join(root, "open"), { recursive: true });
+    await mkdir(join(root, "secret"), { recursive: true });
+    await writeFile(join(root, "open/good.md"), "---\ntype: concept\n---\n# Good\n\nInvented text.\n", "utf8");
+    await writeFile(join(root, "open/broken.md"), BROKEN, "utf8");
+    await writeFile(join(root, "secret/broken.md"), BROKEN, "utf8");
+    return root;
+  }
+
+  const get = (root: string, path: string, options = {}) => callWikiAgentTool(root, "knowledge_wiki_get_page", { path }, options);
+
+  test("a broken neighbour does not take the page away", async () => {
+    const root = await bundle();
+    for (const options of [{}, { rights }]) {
+      expect(((await get(root, "open/good.md", options)).value as { content: string }).content).toContain("Invented text.");
+    }
+  });
+
+  test("the broken page itself is named as not readable", async () => {
+    const root = await bundle();
+    await expect(get(root, "open/broken.md", { rights })).rejects.toThrow("Wiki page not readable: open/broken.md.");
+  });
+
+  test("outside the rights a broken page answers like a missing one", async () => {
+    const root = await bundle();
+    for (const path of ["secret/broken.md", "secret/missing.md"]) {
+      const error = await get(root, path, { rights }).then(() => null, (reason: Error) => reason.message);
+      expect(error).toBe(`Wiki page not found: ${path}`);
+    }
   });
 });

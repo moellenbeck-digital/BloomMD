@@ -499,7 +499,7 @@ export class FileStore {
     let from = at;
     for (const markdown of versions) {
       const used = await this.createBackupFile(filePath, from, (target) => writeFile(target, markdown, { encoding: "utf-8", flag: "wx" }));
-      if (used === null) break;
+      if (used === null) throw new Error("The version could not be kept in the history.");
       from = used + 1;
     }
     await this.pruneBackups(filePath);

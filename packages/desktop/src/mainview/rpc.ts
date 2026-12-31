@@ -132,6 +132,10 @@ export async function listNoteHistory(filePath: string) {
   return electrobun.rpc!.request.listNoteHistory({ filePath });
 }
 
+export async function backupNote(filePath: string, markdown: string) {
+  return electrobun.rpc!.request.backupNote({ filePath, markdown });
+}
+
 export async function restoreNoteVersion(filePath: string, revisionId: string) {
   return electrobun.rpc!.request.restoreNoteVersion({ filePath, revisionId });
 }

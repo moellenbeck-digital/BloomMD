@@ -38,9 +38,20 @@ export interface OfflineStorage {
   load(key: string): Promise<OfflineRecord | null>;
   save(key: string, record: OfflineRecord): Promise<void>;
   clear(key: string): Promise<void>;
+  /** Drops the record only while it is still `record`: false when it changed or is gone (#1378). */
+  clearIfUnchanged(key: string, record: OfflineRecord): Promise<boolean>;
   /** The keys of all stored records; absent where a storage cannot list them. */
   keys?(): Promise<string[]>;
 }
+
+const sameBytes = (a: ArrayBuffer | Uint8Array | null | undefined, b: Uint8Array | null): boolean => {
+  if (!a || !b) return !a && !b;
+  const bytes = new Uint8Array(a);
+  return bytes.length === b.length && bytes.every((value, index) => value === b[index]);
+};
+
+const sameRecord = (stored: OfflineRecord | undefined, record: OfflineRecord): boolean =>
+  Boolean(stored) && stored!.savedAt === record.savedAt && sameBytes(stored!.state, record.state) && sameBytes(stored!.base, record.base);
 
 function docFromState(state: Uint8Array): Y.Doc {
   const doc = new Y.Doc();
@@ -89,6 +100,11 @@ export function createMemoryOfflineStorage(): OfflineStorage & { records: Map<st
     },
     async clear(key) {
       records.delete(key);
+    },
+    async clearIfUnchanged(key, record) {
+      if (!sameRecord(records.get(key), record)) return false;
+      records.delete(key);
+      return true;
     },
     async keys() {
       return [...records.keys()];
@@ -146,6 +162,21 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
     async clear(key) {
       await request((await store("readwrite")).delete(key));
     },
+    async clearIfUnchanged(key, record) {
+      // Read and delete in one transaction: no other tab can write in between.
+      const documents = await store("readwrite");
+      return new Promise<boolean>((resolve, reject) => {
+        let dropped = false;
+        const reading = documents.get(key);
+        reading.onsuccess = () => {
+          if (!sameRecord(reading.result as OfflineRecord | undefined, record)) return;
+          documents.delete(key);
+          dropped = true;
+        };
+        documents.transaction.oncomplete = () => resolve(dropped);
+        documents.transaction.onabort = () => reject(documents.transaction.error);
+      });
+    },
     async keys() {
       return (await request((await store("readonly")).getAllKeys())) as string[];
     },
@@ -178,6 +209,9 @@ export function resolveDeviceLabel(storage: Pick<Storage, "getItem" | "setItem">
     return "Gerät";
   }
 }
+
+/** Web Lock every open session of a queue shares (#1378). */
+export const queueLockName = (key: string): string => `bloommd-queue:${key}`;
 
 /** Key of a document's record: the same file in another workspace must not share a queue. */
 export function offlineKey(parts: { workspaceId?: string | null; documentId?: string | null; filename: string }): string {

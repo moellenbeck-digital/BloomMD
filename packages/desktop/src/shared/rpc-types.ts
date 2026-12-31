@@ -294,6 +294,11 @@ export type BloomMDRPC = {
         params: { filePath: string };
         response: { revisions: NoteRevision[]; canRestore: boolean; error?: string };
       };
+      /** Adds `markdown` to the history of a local note; `success: false` where that is not possible. */
+      backupNote: {
+        params: { filePath: string; markdown: string };
+        response: { success: boolean };
+      };
       /** Makes one entry of `listNoteHistory` the current version; the replaced one stays in the history. */
       restoreNoteVersion: {
         params: { filePath: string; revisionId: string };

@@ -25,6 +25,68 @@ export const stableJson = (value: unknown): string =>
       : entry);
 
 /**
+ * Listings of a node beyond its first one (#1470): two sides moved it at the same time, and the merge
+ * keeps both inserts. The first listing on the walk from the root stays, as in `yEnsureTree`, so what
+ * is read before a repair equals what the repair keeps. Lists nothing reaches only lose entries they
+ * name twice. `childrenOf` returns `undefined` for an id without a node.
+ */
+export function secondListings(
+  rootId: string,
+  ids: Iterable<string>,
+  childrenOf: (id: string) => readonly string[] | undefined,
+): { drop: Map<string, Set<number>>; parents: Map<string, string> } {
+  const drop = new Map<string, Set<number>>();
+  /** Nodes that lose a listing, with the parent that keeps them. */
+  const parents = new Map<string, string>();
+  const keeper = new Map<string, string>();
+  const seen = new Set([rootId]);
+  const walked = new Set<string>();
+  const dropAt = (parent: string, index: number) => drop.set(parent, (drop.get(parent) ?? new Set()).add(index));
+  const walk = (id: string): void => {
+    walked.add(id);
+    childrenOf(id)?.forEach((child, index) => {
+      if (!childrenOf(child)) return;
+      if (seen.has(child)) {
+        dropAt(id, index);
+        const kept = keeper.get(child);
+        if (kept) parents.set(child, kept);
+        return;
+      }
+      seen.add(child);
+      keeper.set(child, id);
+      walk(child);
+    });
+  };
+  if (childrenOf(rootId)) walk(rootId);
+  for (const id of ids) {
+    if (walked.has(id)) continue;
+    const named = new Set<string>();
+    childrenOf(id)?.forEach((child, index) => (named.has(child) ? dropAt(id, index) : named.add(child)));
+  }
+  return { drop, parents };
+}
+
+/** Removes second listings from the Y.Doc, so that a list index means what the map shows (#1470). */
+export function yDropSecondListings(yDoc: Y.Doc): void {
+  const yNodes = yDoc.getMap<Y.Map<unknown>>("nodes");
+  const listOf = (id: string) => yNodes.get(id)?.get("children") as Y.Array<string> | undefined;
+  const { drop, parents } = secondListings(
+    (yDoc.getMap("meta").get("rootId") as string | undefined) ?? "",
+    yNodes.keys(),
+    (id) => (yNodes.has(id) ? (listOf(id)?.toArray() ?? []) : undefined),
+  );
+  if (drop.size === 0) return;
+  yDoc.transact(() => {
+    for (const [id, indexes] of drop) {
+      for (const index of [...indexes].sort((a, b) => b - a)) listOf(id)!.delete(index, 1);
+    }
+    for (const [id, parent] of parents) {
+      if (yNodes.get(id)!.get("parentId") !== parent) yNodes.get(id)!.set("parentId", parent);
+    }
+  });
+}
+
+/**
  * Makes the child lists of a Y.Doc a tree again (#860).
  *
  * Two sides can move branches against each other (A under B, B under A). Each side's change is valid

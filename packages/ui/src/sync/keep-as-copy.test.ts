@@ -176,6 +176,16 @@ describe("keep my version as a copy (#1378)", () => {
     expect(store().syncProvider).toBe(provider);
   });
 
+  for (const request of ["writeCopy", "loadShared"] as const) {
+    test(`a ${request} without an answer ends the action and unlocks the note (#1564)`, async () => {
+      await stuck();
+      const { deps } = server({ [request]: () => new Promise<never>(() => undefined), timeoutMs: 20 });
+      const outcome = await keepAsCopy(deps);
+      expect(outcome?.failure).toBe(request === "writeCopy" ? "copy-failed" : "load-failed");
+      expect(useKeepCopyStore.getState().running).toBe(false);
+    }, 2_000);
+  }
+
   test("a copy that reads back differently stops before anything is replaced", async () => {
     const storage = await stuck();
     const { deps } = server({ writeCopy: async () => ({ filename: "short.md", stored: parseFile("short.md", MARKDOWN) }) });
@@ -464,6 +474,7 @@ function fakeIndexedDb(): IDBFactory {
         get: (key: string) => later(() => structuredClone(data.get(key))),
         put: (value: unknown, key: string) => later(() => void data.set(key, structuredClone(value))),
         delete: (key: string) => later(() => void data.delete(key)),
+        getAllKeys: () => later(() => [...data.keys()]),
       };
       return { objectStore: () => objectStore };
     },

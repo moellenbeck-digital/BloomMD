@@ -23,7 +23,7 @@ import {
 } from "./types";
 import { QUOTA_EXCEEDED_CLOSE_CODE, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE, yDocToDocument } from "@bloommd/core/browser";
 import { getAwarenessColor } from "./presence";
-import { hasPendingChanges, hasQueuedEdits, isContainedIn, queueLockName, type OfflineStorage } from "./offline-queue";
+import { hasPendingChanges, isContainedIn, queueLockName, type OfflineStorage } from "./offline-queue";
 
 /** Local queue for offline edits (#261). Without it the provider behaves as before. */
 export interface OfflineQueueOptions {
@@ -1289,17 +1289,15 @@ export class SyncProvider {
     };
     try {
       // While the server refuses the queue, another tab's input has no other place (#1564): it is
-      // not written over. Everything above is taken before this wait; the session may end during it.
-      if (this.conflicted) {
-        const queued = await offline.storage.load(offline.key);
+      // not written over. The storage compares and writes by itself: reading first and writing here
+      // would lose the input of a tab that closes right after it.
+      if (!this.conflicted) await offline.storage.save(offline.key, record);
+      else if (!(await offline.storage.saveIfContained(offline.key, record))) {
         if (this.offline !== offline || this.queueHeld) return;
-        if (hasQueuedEdits(queued) && !isContainedIn(queued.state, state)) {
-          this.holdQueue();
-          this.onForeignQueued?.();
-          return;
-        }
+        this.holdQueue();
+        this.onForeignQueued?.();
+        return;
       }
-      await offline.storage.save(offline.key, record);
     } catch (error) {
       console.warn("[bloommd] Offline queue could not be saved:", { error: error instanceof Error ? error.name : "unknown" });
       return;

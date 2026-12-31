@@ -1295,6 +1295,7 @@ describe("the stored record of the log (IndexedDB)", () => {
       get: (key: string) => done(structuredClone(values.get(key))),
       put: (value: unknown, key: string) => done((values.set(key, structuredClone(value)), key)),
       delete: (key: string) => done((values.delete(key), undefined)),
+      getAllKeys: () => done([...values.keys()]),
     };
     const database = { transaction: () => ({ objectStore: () => store }), createObjectStore: () => store };
     return {

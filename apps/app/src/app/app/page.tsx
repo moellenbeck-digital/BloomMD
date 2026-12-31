@@ -1061,9 +1061,11 @@ function HomeContent({
           return "blocked";
         }
         if (payload.conflict) {
+          // Typed while the request was under way: "mine" is the note as it is now (#1564).
+          const latest = onScreen() ? (useMindMapStore.getState().document ?? doc) : doc;
           setConflict({
             filename,
-            mine: serializeToMarkdown(doc),
+            mine: serializeToMarkdown(latest),
             theirs: payload.conflict.markdown,
             theirVersion: payload.conflict.version,
             workspaceId: doc.storage?.mode === "database" ? doc.storage.workspaceId : null,

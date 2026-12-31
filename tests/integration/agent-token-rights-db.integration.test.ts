@@ -57,6 +57,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     selfRights: RouteModule;
     areaRequest: RouteModule;
     legacyProposal: RouteModule;
+    ownProposals: RouteModule;
   };
 
   let aliceId: string;
@@ -148,6 +149,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
       selfRights: (await import(`${apiRoot}/mindmaps/agent-access/rights/route`)) as unknown as RouteModule,
       areaRequest: (await import(`${apiRoot}/mindmaps/agent-access/area-request/route`)) as unknown as RouteModule,
       legacyProposal: (await import(`${apiRoot}/workspaces/[workspaceId]/agent-proposals/[proposalId]/route`)) as unknown as RouteModule,
+      ownProposals: (await import(`${apiRoot}/mindmaps/agent-access/proposals/route`)) as unknown as RouteModule,
     };
 
     aliceId = (await db.upsertMarketUser({ provider: "password", email: `alice-${run}@bloommd.test`, name: "Alice Owner" }))!.id;
@@ -635,5 +637,55 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
 
     await sql`delete from bloom_workspaces where id = ${workspaceId}`;
     for (const table of tables) expect(await count(table, "workspace_id = $1", workspaceId)).toBe(0);
+  });
+
+  test("@t1298 an agent token finds, reads and lists its OWN open proposal, marked; no other token and no owner list sees it; a decision ends it", async () => {
+    const proposing = await proposer(aliceId, "Eigen-A");
+    const other = await agent(aliceId, "Fremd-B");
+    expect((await setRights(ownerToken, other.id, "read")).status).toBe(200);
+    const filename = area("dev-team – T1298 offener Vorschlag.md");
+    const proposed = await call(routes.mindmaps.POST, "POST", "/api/mindmaps", proposing.token, { body: { filename, markdown: edit("Eigenwort") }, workspace: teamA });
+    expect(proposed.status).toBe(202);
+    const name = (proposed.body as unknown as { filename: string; proposalId: string }).filename;
+    const proposalId = (proposed.body as unknown as { proposalId: string }).proposalId;
+    expect(await markdownOf(name)).toBeNull();
+
+    const files = async (token: string) => ((await call(routes.mindmaps.GET, "GET", "/api/mindmaps", token, { workspace: teamA })).body as unknown as { files: Array<{ filename: string; proposed?: boolean }> }).files;
+    const read = (token: string) => call(routes.mindmap.GET, "GET", `/api/mindmaps/${encodeURIComponent(name)}`, token, { workspace: teamA, params: { filename: name } });
+    const mine = async (token: string) => ((await call(routes.ownProposals.GET, "GET", "/api/mindmaps/agent-access/proposals", token, { workspace: teamA })).body as unknown as { proposals: Array<{ id: string; proposed: boolean }> }).proposals;
+
+    // The proposing token: in the list and readable, marked, and its own list names it.
+    expect((await files(proposing.token)).find((file) => file.filename === name)).toMatchObject({ proposed: true });
+    const own = await read(proposing.token);
+    expect(own.status).toBe(200);
+    expect(own.body).toMatchObject({ proposed: true, proposalId });
+    expect((await mine(proposing.token)).map((entry) => entry.id)).toContain(proposalId);
+    expect((await mine(proposing.token)).every((entry) => entry.proposed === true)).toBe(true);
+
+    // Another token with the read right in the same area, and the owner's own token: nothing of it.
+    expect((await files(other.token)).map((file) => file.filename)).not.toContain(name);
+    expect((await read(other.token)).status).toBe(404);
+    expect(await mine(other.token)).toEqual([]);
+    expect((await files(ownerToken)).map((file) => file.filename)).not.toContain(name);
+    expect((await read(ownerToken)).status).toBe(404);
+    expect((await call(routes.ownProposals.GET, "GET", "/api/mindmaps/agent-access/proposals", ownerToken, { workspace: teamA })).body).toMatchObject({ proposals: [] });
+    // The list of the owner stays the owner's: an agent token is refused as for every owner route (401, see "owner tools").
+    expect((await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals`, proposing.token, { params: { workspaceId: teamA } })).status).toBe(401);
+    expect((await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals?count=1`, proposing.token, { params: { workspaceId: teamA } })).status).toBe(401);
+
+    // The badge number is the number of open proposals.
+    const counted = await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals?count=1`, ownerToken, { params: { workspaceId: teamA } });
+    expect(counted.status).toBe(200);
+    expect((counted.body as unknown as { pending: number }).pending).toBe(await pendingProposals());
+
+    // A rejection ends it for the agent, too: not open any more, not found, not readable; the count falls by one.
+    const before = (counted.body as unknown as { pending: number }).pending;
+    const rejection = await call(routes.proposal.POST, "POST", `/api/workspaces/${teamA}/agent-token-proposals/${proposalId}`, ownerToken, { body: { action: "reject" }, params: { workspaceId: teamA, proposalId } });
+    expect(rejection.status).toBe(200);
+    expect((await mine(proposing.token)).map((entry) => entry.id)).not.toContain(proposalId);
+    expect((await files(proposing.token)).map((file) => file.filename)).not.toContain(name);
+    expect((await read(proposing.token)).status).toBe(404);
+    const after = await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals?count=1`, ownerToken, { params: { workspaceId: teamA } });
+    expect((after.body as unknown as { pending: number }).pending).toBe(before - 1);
   });
 });

@@ -92,7 +92,7 @@ Teams can put the same entry into the project's `.mcp.json` with `--scope projec
 
 ## Tools
 
-The server offers 29 tools `bloommd_*`, 20 of them reading and 9 writing. Reading (no changes):
+The server offers 30 tools `bloommd_*`, 21 of them reading and 9 writing. Reading (no changes):
 
 | Tool | Purpose |
 |---|---|
@@ -107,6 +107,7 @@ The server offers 29 tools `bloommd_*`, 20 of them reading and 9 writing. Readin
 | `bloommd_gate_finish` | **gate after work**: `task`, `nothingNew?`; finds your start note for the task and checks the maps you wrote or proposed since: at least one knowledge map or a reason in `nothingNew`, `owner`, `review_by` and `source` on every changed knowledge map, your right in the area at least `propose`; answers `ok`, the checked `maps`, `zur_freigabe` and `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); puts your knowledge maps on `zur-freigabe`; writes the finish note to the log |
 | `bloommd_release_list`, `bloommd_release_request`, `bloommd_release_grant`, `bloommd_release_decline` | **release**: list of maps waiting for release per area, request release, release, reject (only reviewers on the `reviewers` list, never the author; see "Release") |
 | `bloommd_changes` | the agent's change log, with `since` from a point in time |
+| `bloommd_my_proposals` | your own open proposals (not released yet); new maps among them are found in search, overview and when reading a map with `proposed: true` ("not released"), linking to them is allowed; cloud only |
 | `bloommd_changed_maps` | **changed maps** since a point in time, also those changed by people (vault only, see below) |
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | tasks, decisions, expiring maps, templates, requests |
 

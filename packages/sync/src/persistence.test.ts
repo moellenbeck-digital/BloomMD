@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
 import { parseFile, signSyncTicket } from "@bloommd/core";
 
+let queryFailure: unknown;
 let queryCount = 0;
 let queryTexts: string[] = [];
 let queryParams: unknown[][] = [];
@@ -8,6 +9,7 @@ let queryResults: unknown[][] = [];
 
 mock.module("./sql-client", () => ({
   createSqlClient: () => Object.assign(async (strings: TemplateStringsArray, ...params: unknown[]) => {
+    if (queryFailure) { const error = queryFailure; queryFailure = undefined; throw error; }
     queryCount += 1;
     queryTexts.push(strings.join("?"));
     queryParams.push(params);
@@ -343,3 +345,9 @@ describe("reading the room state with an agent token", () => {
     expect(manager.getRooms().size).toBe(0);
   });
 });
+
+ test("@t1223 duplicate filename from PostgreSQL is a named conflict", async () => {
+  queryFailure = Object.assign(new Error("duplicate key"), { code: "23505" });
+  const persistence = createDatabasePersistence("postgres://test.invalid/bloommd");
+  await expect(persistence.rename!({ key: "doc-1", filename: "old.md", documentId: "doc-1", workspaceId: "workspace-1", userId: "user-1" }, "taken.md", 1)).rejects.toThrow("DOCUMENT_FILENAME_CONFLICT");
+ });

@@ -1207,3 +1207,71 @@ describe("a node built twice that only differs in what saving drops (#1286)", ()
     });
   }
 });
+
+describe("adopting a conflict copy takes over its details (#1325)", () => {
+  /** The room and the device add a node under the same id, each on its own: the copy holds the room's details. */
+  function conflicted(mine: MindMapNodeMetadata | undefined, theirs: MindMapNodeMetadata | undefined) {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const base = Y.encodeStateAsUpdate(server);
+    const build = (title: string, metadata: MindMapNodeMetadata | undefined) => {
+      const doc = replica(server);
+      const parent = yDocToDocument(doc).rootId;
+      yReplaceNodeEntry(doc, "neu", { id: "neu", parentId: parent, level: 2, title, content: "", children: [], ...(metadata ? { metadata } : {}) });
+      (doc.getMap<Y.Map<unknown>>("nodes").get(parent)!.get("children") as Y.Array<string>).push(["neu"]);
+      return doc;
+    };
+    const device = build("Gerät", mine);
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(build("Raum", theirs), Y.encodeStateVector(server)));
+    planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(device), device: "Gerät A", at: AT_A }).commit();
+    return { server, copy: listConflictCopies(yDocToDocument(server))[0]! };
+  }
+  const metadataOf = (doc: Y.Doc) => yDocToDocument(doc).nodes.get("neu")!.metadata;
+
+  test("status, due date, assignee and relations of the copy arrive on every replica", () => {
+    const room: MindMapNodeMetadata = { kind: "task", status: "done", due: "2026-12-01", assignee: "Ada", relations: [{ target: "beta", label: "braucht" }] };
+    const { server, copy } = conflicted({ kind: "task", status: "open", due: "2026-12-24", assignee: "Ben", relations: [{ target: "gamma" }] }, room);
+    const other = replica(server);
+    expect(yResolveConflict(server, copy.id, "adopt")).toBe(true);
+    sync(server, other);
+    for (const doc of [server, other]) expect(metadataOf(doc)).toEqual(room);
+  });
+
+  test("a detail only the node has stays", () => {
+    const { server, copy } = conflicted({ kind: "task", status: "open", due: "2026-12-24" }, { kind: "task", status: "done" });
+    yResolveConflict(server, copy.id, "adopt");
+    expect(metadataOf(server)).toEqual({ kind: "task", status: "done", due: "2026-12-24" });
+  });
+
+  test("a copy without details leaves the node's details, also its kind", () => {
+    const mine: MindMapNodeMetadata = { kind: "task", status: "open", relations: [{ target: "gamma" }] };
+    const { server, copy } = conflicted(mine, undefined);
+    yResolveConflict(server, copy.id, "adopt");
+    expect(metadataOf(server)).toEqual(mine);
+  });
+
+  test("another status removes the blocker of the replaced one", () => {
+    const { server, copy } = conflicted({ kind: "task", status: "blocked", blockedBy: "Ada" }, { kind: "task", status: "done" });
+    yResolveConflict(server, copy.id, "adopt");
+    expect(metadataOf(server)).toEqual({ kind: "task", status: "done" });
+  });
+
+  // Metadata is one value in the CRDT: writing it again drops what another device sets meanwhile.
+  for (const [label, mine, theirs] of [
+    ["a copy without details", { kind: "task", status: "open", due: "2026-12-24" }, undefined],
+    ["a copy with the same details", { kind: "task", status: "open", due: "2026-12-24" }, { kind: "task", status: "open", due: "2026-12-24" }],
+  ] as [string, MindMapNodeMetadata, MindMapNodeMetadata | undefined][]) {
+    for (const [adopting, editing] of [[1, 2], [2, 1]] as const) {
+      test(`${label}: a status set on a second device survives adopting (client ${adopting} adopts, ${editing} edits)`, () => {
+        const { server, copy } = conflicted(mine, theirs);
+        const first = replica(server);
+        const second = replica(server);
+        first.clientID = adopting;
+        second.clientID = editing;
+        yResolveConflict(first, copy.id, "adopt");
+        yUpdateNodeMetadata(second, "neu", { ...mine, status: "done" });
+        sync(first, second);
+        for (const doc of [first, second]) expect(metadataOf(doc)).toEqual({ ...mine, status: "done" });
+      });
+    }
+  }
+});

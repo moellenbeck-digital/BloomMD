@@ -578,9 +578,6 @@
     "electrobun@1.18.1": "patches/electrobun@1.18.1.patch",
   },
   "overrides": {
-    "@apidevtools/json-schema-ref-parser": {
-      "js-yaml": "4.3.3",
-    },
     "@mdxeditor/editor": {
       "js-yaml": "4.3.3",
     },

@@ -60,7 +60,7 @@ import { documentToYDoc, filenameForTitleInPath, fileRevisionOf, findConflictCop
 import {
   listMindmaps, openMindmap, openWorkspace, saveMindmap, onFileChanged,
   chooseDirectory, chooseResourceFile, importFile, saveExport, createMindmap, createFolder, listFolders, listTemplates, serializeMindmap,
-  renameMindmap, deleteMindmap, listNoteHistory, restoreNoteVersion,
+  renameMindmap, deleteMindmap, listNoteHistory, restoreNoteVersion, backupNote,
   listConnectionProfiles, saveConnectionProfile, connectProfile, useLocalConnection, deleteConnectionProfile, setConnectionProfileWorkspace,
   listRemoteWorkspaces, selectRemoteWorkspace,
   getConnectionMode, onConnectionModeChanged, getBuildInfo, onAboutRequested, onCloseRequested, answerClose,
@@ -1034,7 +1034,17 @@ export function App() {
         // Deleted or renamed elsewhere: there is nothing to load, so continue in the copy.
         if (pending.theirs === "") return await loadFile(copy, false, true);
       }
-      // Loaded without saving first: "mine" is stored, copied or dropped by now.
+      if (resolution === "reload") {
+        // Loading drops "mine": keep it in the history first (#1322). The read throws for a deleted file.
+        await openMindmap(pending.filename);
+        const backup = await backupNote(pending.filePath, pending.mine);
+        // No history to add to: keep it as a copy instead.
+        if (!backup.success) {
+          await createMindmap(pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, withNewDocumentId(pending.mine));
+          await refreshFileList();
+        }
+      }
+      // Loaded without saving first: "mine" is stored, copied or backed up by now.
       await loadFile(pending.filename, false, true);
     } catch (error) {
       console.error("[BloomMD] Resolving the file conflict failed:", error);
@@ -2051,7 +2061,10 @@ export function App() {
       const filename = currentFileRef.current;
       const activeChanged = filename !== null && [...changedFiles].some((changed) => isChangedFileActive(filename, changed));
       if (activeChanged && !updatedFiles.some((file) => file.filename === filename)) {
-        await loadWorkspace("activeFileRemoved");
+        // Unsaved input lives only in the open note: keep it, the next save asks (#1322).
+        const { editRevision, savedRevision } = useMindMapStore.getState();
+        if (editRevision > savedRevision) useMindMapStore.getState().setStatusMessage(t.documentConflict);
+        else await loadWorkspace("activeFileRemoved");
         return;
       }
       if (activeChanged && filename) {

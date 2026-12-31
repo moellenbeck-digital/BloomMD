@@ -47,6 +47,7 @@ let shareUrl = "";
 let hold: { after: number; queued: (() => void)[] } | null = null;
 let sentBaseRevisions: (string[] | undefined)[] = [];
 let saveFailure = false;
+let backupAvailable = true;
 let importResult: () => Promise<any> = async () => ({ filePath: null });
 let renameFailure = false;
 let saveDelay: ReturnType<typeof deferred<void>> | null = null;
@@ -138,6 +139,11 @@ mock.module("./rpc", () => ({
   chooseResourceFile: () => {}, importFile: async () => importResult(),
   choosePublicationFolder: () => {}, selectOpenFolderForPublication: () => {}, previewFolderPublication: () => {}, publishFolderAsWorkspace: () => {},
   listFolderShares: async () => ({ shares: [] }), getFolderActivity: () => {}, resolveFolderActivity: () => {}, disconnectFolderShare: () => {}, saveExport: () => {}, createFolder: () => {}, deleteMindmap: () => {}, listNoteHistory: () => {}, restoreNoteVersion: () => {},
+  backupNote: async (path: string, markdown: string) => {
+    if (!backupAvailable) return { success: false };
+    await disk.addBackups(path.startsWith("/") ? path.slice(directory.length + 1) : path, [markdown]);
+    return { success: true };
+  },
   saveConnectionProfile: () => {},
   connectProfile: async () => {
     connections += 1;
@@ -191,6 +197,7 @@ beforeEach(async () => {
   share = null;
   sentBaseRevisions = [];
   saveFailure = false;
+  backupAvailable = true;
   importResult = async () => ({ filePath: null });
   renameFailure = false;
   saveDelay = null;
@@ -568,6 +575,33 @@ test("conflict dialog: reload takes the file and leaves it as it is", async () =
   await waitFor(() => ui.useMindMapStore.getState().document!.nodes.size > 0 && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
   expect(await readFile(join(directory, createdFilename), "utf8")).toBe(theirs);
   expect(byId("conflict-dialog")).toBeNull();
+  const backups = await Promise.all((await disk.listBackups(createdFilename)).map((entry) => disk.readBackup(createdFilename, entry.id)));
+  expect(backups.filter((markdown) => markdown!.includes("Must survive switching"))).toHaveLength(1);
+});
+
+test("conflict dialog: reload keeps a copy where there is no history to add to", async () => {
+  backupAvailable = false;
+  await conflictingSave();
+  click("conflict-reload");
+  await waitFor(() => !byId("conflict-dialog") && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
+  const copies = await copyNames();
+  expect(copies).toHaveLength(1);
+  expect(await readFile(join(directory, copies[0]!), "utf8")).toContain("Must survive switching");
+});
+
+test("conflict dialog: a deleted file keeps the note behind the dialog, also after reload", async () => {
+  await savingDeletedFile();
+  const note = ui.useMindMapStore.getState().document!.filePath;
+  const reads = workspaceReads;
+  const opened = openedFiles;
+  fileChanged(createdFilename);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  click("conflict-reload");
+  await waitFor(() => openedFiles > opened && Boolean(byId("conflict-dialog")));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(workspaceReads).toBe(reads);
+  expect(ui.useMindMapStore.getState().document!.filePath).toBe(note);
+  expect(await disk.listBackups(createdFilename)).toHaveLength(0);
 });
 
 test("conflict dialog: keep mine asks again when the file changed while the dialog was open", async () => {

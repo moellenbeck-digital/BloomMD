@@ -1548,12 +1548,14 @@ function HomeContent({
         ? await nameAfterRenames(pendingRenamesRef.current, requested)
         : requested;
       if (request !== openRequestRef.current) return false;
-      const { document: open, syncProvider, syncStatus } = useMindMapStore.getState();
+      const { document: open, syncProvider, syncStatus, syncFailure } = useMindMapStore.getState();
       // The note on screen is not loaded again while its sync session is up or starting: session and latest
       // input stay as they are. Without a session, or after it failed, the click saves and loads as usual.
+      // Not after a document conflict: loading again would drop the status, the way out and later input (#1560).
+      const conflicted = syncStatus === "failed" && syncFailure?.kind === "document-conflict";
       if (
         (syncProvider !== null || syncStatus === "connecting") &&
-        syncStatus !== "failed" &&
+        (syncStatus !== "failed" || conflicted) &&
         open &&
         currentFileRef.current === filename &&
         !isWorkspaceMindMap(open) &&

@@ -151,6 +151,12 @@ export interface DocumentPersistence {
 /** The longest file name macOS and Linux take, in UTF-8 bytes. */
 const MAX_FILE_NAME_BYTES = 255;
 
+/** The note without the `updated` line of its header: every write stamps it, so two writes of one state differ in it. */
+function withoutUpdated(markdown: string): string {
+  const header = /^---\r?\n[\s\S]*?\r?\n---(?=\r?\n|$)/.exec(markdown)?.[0];
+  return header ? markdown.replace(header, header.replace(/\r?\nupdated:[^\r\n]*/, "")) : markdown;
+}
+
 /** The name of a conflict copy. A long note name is cut short, so that the copy can still be written. */
 function syncCopyPath(filename: string, attempt: number): string {
   const [, folder, name, extension] = /^(.*\/)?(.*?)(\.(?:md|markdown))?$/i.exec(filename)!;
@@ -186,9 +192,13 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
    * A device holds the note open and the file changed beside the room (#1217). The room's state goes
    * into the note, the outside text stays visible next to it. A failure here stops the save.
    */
-  const keepOutsideChange = async (filename: string, text: string | null) => {
+  const keepOutsideChange = async (filename: string, text: string | null, incoming: () => string) => {
     const known = seen.get(filename);
     if (text === null || known === undefined || text === known || text === kept.get(filename)) return;
+    // The outside text is what this save writes, apart from the time stamp: nothing would be lost, so there is
+    // nothing to keep. That is the rename from the file list (#1542): the app writes the new title into the
+    // file, then the room it just left saves the same state once more.
+    if (withoutUpdated(text) === withoutUpdated(incoming())) return;
     for (let attempt = 1; ; attempt += 1) {
       const copy = resolveMarkdownPath(config.baseDir, syncCopyPath(filename, attempt));
       try {
@@ -219,7 +229,7 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
       const target = { ...document, filePath: resolveMarkdownPath(config.baseDir, descriptor.filename) };
       // A room saves only a file it has loaded. If that file is gone, the note was deleted or renamed:
       // writing would bring it back. The input goes into the version history instead.
-      const precondition = (text: string | null) => keepOutsideChange(descriptor.filename, text);
+      const precondition = (text: string | null) => keepOutsideChange(descriptor.filename, text, () => serializeToMarkdown(target));
       const onWritten = (markdown: string) => {
         seen.set(descriptor.filename, markdown);
         // The write is through: the same outside text coming again is a new change.
@@ -675,7 +685,12 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
               and m.role in ('owner', 'editor')
           )
         returning d.id, d.filename, d.version
-      `;
+      `.catch((error: unknown) => {
+        if (error && typeof error === "object" && "code" in error && error.code === "23505") {
+          throw new Error("DOCUMENT_FILENAME_CONFLICT");
+        }
+        throw error;
+      });
       const row = rows[0] as { id: string; filename: string; version: string | number } | undefined;
       if (!row) {
         if (expectedVersion != null) throw new SyncDocumentVersionConflictError();

@@ -21,6 +21,8 @@ export interface KnowledgeMapEntry {
   area: string;
   /** False when the file could not be read, e.g. an iCloud file that is only in the cloud. */
   available?: boolean;
+  /** Cloud only (#1298): an open proposal of this agent token, not released by the owner yet. */
+  proposed?: true;
 }
 
 /** File times in milliseconds. `changedAt` also moves when a sync or rename keeps an older modification time. */
@@ -36,6 +38,8 @@ export interface KnowledgeDocument {
   version: string;
   /** Cloud reads only: the file name the server has, which may differ from the requested `path`. */
   storedPath?: string;
+  /** Cloud reads only (#1298): the map is an open proposal of this agent token, not released by the owner yet. */
+  proposed?: true;
 }
 
 /** What the agent says about a change (shown in the change log); it never decides about rights. */
@@ -56,6 +60,8 @@ export interface KnowledgeWriteResult extends KnowledgeDocument {
   fileChangedAt?: number;
   proposalId?: string;
   changeId?: string;
+  /** Cloud: the version the server gave exactly this write; missing when its answer names none. */
+  writtenVersion?: string;
 }
 
 export interface KnowledgeStore {
@@ -411,6 +417,7 @@ interface CloudMapBody {
   rootId: string;
   preamble?: string;
   storage?: { version?: number };
+  proposed?: boolean;
 }
 
 const READ_MANY_PATH = "/api/mindmaps/agent-access/read-many";
@@ -440,10 +447,10 @@ export class CloudKnowledgeStore implements KnowledgeStore {
   async list(): Promise<KnowledgeMapEntry[]> {
     const response = await this.request("/api/mindmaps");
     if (!response.ok) throw new Error(`BloomMD cloud list failed (${response.status}).`);
-    const body = (await response.json()) as { files?: Array<{ filename: string; title?: string }> };
+    const body = (await response.json()) as { files?: Array<{ filename: string; title?: string; proposed?: boolean }> };
     return (body.files ?? []).map((file) => {
       const area = cloudAreaOf(file.filename);
-      return { path: file.filename, title: file.title ?? file.filename.replace(/\.md$/i, ""), area };
+      return { path: file.filename, title: file.title ?? file.filename.replace(/\.md$/i, ""), area, ...(file.proposed ? { proposed: true as const } : {}) };
     });
   }
 
@@ -466,7 +473,7 @@ export class CloudKnowledgeStore implements KnowledgeStore {
     } as never);
     const version = body.storage?.version ?? 0;
     this.versions.set(path, version);
-    return { path, markdown, version: String(version), storedPath: body.filePath };
+    return { path, markdown, version: String(version), storedPath: body.filePath, ...(body.proposed ? { proposed: true as const } : {}) };
   }
 
   /** `undefined` until the server has answered once; `false` when it does not know the bundled read (older server). */
@@ -542,7 +549,7 @@ export class CloudKnowledgeStore implements KnowledgeStore {
       }
     }
     if (response.status === 409) throw new KnowledgeConflictError(path);
-    const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string; allowedAreas?: unknown; mode?: string; proposalId?: string; changeId?: string; filePath?: string };
+    const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string; allowedAreas?: unknown; mode?: string; proposalId?: string; changeId?: string; filePath?: string; storage?: { version?: number } };
     if (!response.ok) {
       // Whole-document saves are refused while the map is open somewhere (they would overwrite
       // live edits); node operations do not have this limit.
@@ -554,7 +561,9 @@ export class CloudKnowledgeStore implements KnowledgeStore {
     if (body.mode === "proposed" && body.proposalId) return { path, markdown, version: expectedVersion ?? "", proposalId: body.proposalId };
     // A new map may get another name when the name is taken.
     const written = await this.read(body.filePath ?? path);
-    return { ...written, ...(body.changeId ? { changeId: body.changeId } : {}) };
+    // The read can already see a later change by someone else: its version must not count as ours (#1275).
+    const own = body.storage?.version === undefined ? {} : { version: String(body.storage.version), writtenVersion: String(body.storage.version) };
+    return { ...written, ...own, ...(body.changeId ? { changeId: body.changeId } : {}) };
   }
 
   async applyNodes(path: string, nodes: KnowledgeNodeInput[], meta: KnowledgeWriteMeta = {}) {

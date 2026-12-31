@@ -5,6 +5,7 @@ import { ReactFlowProvider } from "@xyflow/react";
 import { parseFile } from "@bloommd/core/browser";
 import { MindMapNode } from "./MindMapNode";
 import { useMindMapStore } from "../hooks/useMindMapStore";
+import { beginPendingNodeInput } from "../utils/pendingNodeInput";
 import { installDom } from "./test-dom";
 
 let restoreFrames: (() => void) | undefined;
@@ -17,7 +18,7 @@ afterEach(() => {
   useMindMapStore.getState().setDocument(null);
 });
 
-function mountPendingRename() {
+function mountPendingRename(start: "rename" | "new-node" = "rename") {
   installDom();
   const request = globalThis.requestAnimationFrame;
   const cancel = globalThis.cancelAnimationFrame;
@@ -38,6 +39,7 @@ function mountPendingRename() {
   window.HTMLInputElement.prototype.focus = function (options) { if (!hidden) original.call(this, options); };
   restoreFocus = () => { window.HTMLInputElement.prototype.focus = original; };
   flushSync(() => root!.render(<ReactFlowProvider><MindMapNode id={id} data={node.data} type="mindmap" dragging={false} draggable={false} selectable isConnectable={false} deletable={false} zIndex={0} positionAbsoluteX={0} positionAbsoluteY={0} /></ReactFlowProvider>));
+  if (start === "new-node") beginPendingNodeInput(id, useMindMapStore.getState().yDoc);
   flushSync(() => useMindMapStore.getState().setAutoEditNodeId(id));
   const input = container.querySelector<HTMLInputElement>("input")!;
   function reveal() {
@@ -54,6 +56,19 @@ test("rename input receives focus after React Flow reveals a newly measured node
   reveal();
   expect(document.activeElement).toBe(input);
   expect(input.selectionEnd).toBe(input.value.length);
+});
+
+test("renaming keeps the old title: the cursor is at its end, nothing is selected (#1262)", () => {
+  const { input, reveal } = mountPendingRename();
+  reveal();
+  expect(input.value).toBe("Child");
+  expect([input.selectionStart, input.selectionEnd]).toEqual([5, 5]);
+});
+
+test("a new node starts with its default title selected (#1262)", () => {
+  const { input, reveal } = mountPendingRename("new-node");
+  reveal();
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
 });
 
 test("delayed rename focus cannot override a newer selection", () => {

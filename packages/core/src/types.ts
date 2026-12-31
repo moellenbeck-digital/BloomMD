@@ -105,6 +105,9 @@ export interface MindMapDocument {
     workspaceId: string;
     version: number;
     permission?: "read" | "write";
+    /** An open proposal of the calling agent token, not released by the owner yet (#1298): read-only, marked "nicht freigegeben". */
+    proposed?: true;
+    proposalId?: string;
   };
   rawMarkdown: string;
   /** File mode only: content version of the file as the server read it, see `contentRevision`. */
@@ -128,6 +131,9 @@ export interface MindMapReference {
 export interface MindMapListEntry {
   filename: string;
   frontmatter: MindMapFrontmatter;
+  /** An open proposal of the calling agent token (#1298), not released yet; only the proposing token sees it. */
+  proposed?: true;
+  proposalId?: string;
 }
 
 export interface FileStoreConfig {

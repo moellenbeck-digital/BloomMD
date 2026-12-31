@@ -2,7 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FileStore, parseConflictCopy, yDocToDocument, yRenameNode } from "@bloommd/core";
+import { FileStore, parseConflictCopy, yDocToDocument, yRenameNode, yUpdateFrontmatter } from "@bloommd/core";
 import { createRoomManager } from "./rooms";
 import type { SyncRoom, SyncServerConfig } from "./types";
 
@@ -167,5 +167,49 @@ describe("open room saving over a file changed beside it", () => {
       await manager.persistRoom(room);
     }
     expect(copies()).toEqual([]);
+  });
+});
+
+/**
+ * #1542: renaming from the file list. The app first writes the new title into the file (outside the room), then
+ * leaves the room, which saves once more. That outside text is what the room holds, so nothing is lost and no copy
+ * is wanted: the list would show the renamed note twice.
+ */
+describe("open room saving over the app's write of the same state (rename, #1542)", () => {
+  /** What the app's PUT writes: the open document with its new title, through the FileStore like the API route. */
+  async function appWritesRenamedTitle(dir: string, room: SyncRoom, title: string) {
+    // As the store does when the root node is renamed.
+    room.yDoc.transact(() => {
+      yRenameNode(room.yDoc, "root", title);
+      yUpdateFrontmatter(room.yDoc, "title", title);
+    });
+    const doc = yDocToDocument(room.yDoc);
+    doc.filePath = join(dir, "a.md");
+    await new FileStore({ baseDir: dir, backupsEnabled: false }).write(doc);
+  }
+
+  test("the new title in the file and in the room makes no conflict copy", async () => {
+    const { dir, manager, file, copies } = setup();
+    const room = await manager.getOrCreateRoom("a.md");
+    await appWritesRenamedTitle(dir, room, "Renamed");
+
+    await manager.persistRoom(room);
+
+    expect(copies()).toEqual([]);
+    expect(file()).toContain("# Renamed");
+  });
+
+  test("an outside change that differs from the room's state still gets its copy", async () => {
+    const { dir, manager, file, copies, read } = setup();
+    const room = await manager.getOrCreateRoom("a.md");
+    await appWritesRenamedTitle(dir, room, "Renamed");
+    const outside = readFileSync(join(dir, "a.md"), "utf8");
+    writeFileSync(join(dir, "a.md"), outside.replace("## Old", "## Edited elsewhere"));
+
+    await manager.persistRoom(room);
+
+    expect(copies()).toEqual(["a (Sync-Konflikt).md"]);
+    expect(read("a (Sync-Konflikt).md")).toContain("## Edited elsewhere");
+    expect(file()).toContain("# Renamed");
   });
 });

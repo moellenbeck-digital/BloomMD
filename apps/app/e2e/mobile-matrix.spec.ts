@@ -113,6 +113,23 @@ async function selectRoot(page: Page) {
   await expect(page.getByTestId("node-action-toolbar")).toBeVisible();
 }
 
+async function walkMapEditorAndDrawer(page: Page, request: APIRequestContext) {
+  await openMap(page, request);
+  expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), "the emulation must report a coarse pointer").toBe(true);
+  await expectTargetsAndFit(page, "map");
+
+  await selectRoot(page);
+  await expectTargetsAndFit(page, "node selected (action bar)");
+
+  await page.getByTestId("node-action-open-editor").tap();
+  await expect(page.getByTestId("node-metadata-editor")).toBeVisible();
+  await expectTargetsAndFit(page, "node editor");
+
+  await page.getByTestId("open-file-browser").tap();
+  await expect(page.getByTestId("file-drawer")).toBeVisible();
+  await expectTargetsAndFit(page, "file drawer");
+}
+
 // Sign-up, login and the first render of a development server are slow; the production build CI uses is not.
 test.beforeEach(() => {
   test.slow();
@@ -123,20 +140,7 @@ for (const [orientation, viewport] of [["portrait", PORTRAIT!], ["landscape", LA
     test.use({ viewport });
 
     test(`map, selected node, editor and file drawer in ${orientation} @t66`, async ({ page, request }) => {
-      await openMap(page, request);
-      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), "the emulation must report a coarse pointer").toBe(true);
-      await expectTargetsAndFit(page, "map");
-
-      await selectRoot(page);
-      await expectTargetsAndFit(page, "node selected (action bar)");
-
-      await page.getByTestId("node-action-open-editor").tap();
-      await expect(page.getByTestId("node-metadata-editor")).toBeVisible();
-      await expectTargetsAndFit(page, "node editor");
-
-      await page.getByTestId("open-file-browser").tap();
-      await expect(page.getByTestId("file-drawer")).toBeVisible();
-      await expectTargetsAndFit(page, "file drawer");
+      await walkMapEditorAndDrawer(page, request);
     });
 
     test(`toolbar menus in ${orientation} @t66`, async ({ page, request }) => {
@@ -153,6 +157,17 @@ for (const [orientation, viewport] of [["portrait", PORTRAIT!], ["landscape", LA
         await expectTargetsAndFit(page, name);
         await page.keyboard.press("Escape");
       }
+    });
+  });
+}
+
+// The narrowest common phone widths (#1268): the same walk as above, in portrait only.
+for (const viewport of [{ width: 360, height: 780 }, { width: 390, height: 844 }]) {
+  test.describe(`touch targets, ${viewport.width} px @t66`, () => {
+    test.use({ viewport });
+
+    test(`map, selected node, editor and file drawer at ${viewport.width} px @t66`, async ({ page, request }) => {
+      await walkMapEditorAndDrawer(page, request);
     });
   });
 }

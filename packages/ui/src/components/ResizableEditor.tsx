@@ -71,7 +71,8 @@ export function ResizableEditor({ agentPanel, agentOpen = false, agentBadge = 0,
   }, []);
 
   return (
-    <div className="flex h-full shrink-0" style={{ width }} data-testid="node-editor">
+    // Never wider than the screen: the default of 380 px is more than a 360 px phone (#1268).
+    <div className="flex h-full max-w-full shrink-0" style={{ width }} data-testid="node-editor">
       {/* Drag handle */}
       <div
         onPointerDown={onPointerDown}

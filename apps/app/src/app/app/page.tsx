@@ -99,6 +99,9 @@ import {
 } from "@bloommd/core/browser";
 import {
   openBrowserWorkspace,
+  FolderFileChangedError,
+  rereadAfterFolderConflict,
+  resolveFolderConflict,
   supportsBrowserWorkspaces,
   type BrowserWorkspace,
   type BrowserWorkspaceEntry,
@@ -172,6 +175,7 @@ const appCopy = {
     noSessionNotFound:
       "Noch nicht gespeichert: Die Notiz wurde nicht gefunden. Sichere deine Eingabe, bevor du die Seite verlässt.",
     reloadKept: "Nicht neu geladen, damit deine inzwischen gemachte Eingabe erhalten bleibt.",
+    saveRefused: "Nicht gespeichert: Der Server hat die Änderung abgelehnt (HTTP %status%). Deine Eingabe bleibt hier, bitte erneut speichern.",
     syncFailed:
       "Dieses Dokument konnte nicht über die aktive Sync-Sitzung gespeichert werden. Bitte Verbindung prüfen und erneut versuchen.",
     quotaReached:
@@ -252,6 +256,7 @@ const appCopy = {
     noSessionNotFound:
       "Your changes are not saved: the note was not found. Keep a copy of your input before you leave the page.",
     reloadKept: "Not reloaded, so that what you typed meanwhile is kept.",
+    saveRefused: "Not saved: the server refused the change (HTTP %status%). Your input stays here, please save again.",
     syncFailed:
       "This document could not be saved through the active sync session. Check the connection and try again.",
     quotaReached:
@@ -565,6 +570,8 @@ function HomeContent({
     /** The note the dialog was opened for, and its workspace. */
     workspaceId: string | null;
     documentId: string | undefined;
+    /** A note of a folder opened in the browser: the file itself, not the server. */
+    folder?: true;
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<{
     filename: string;
@@ -939,7 +946,14 @@ function HomeContent({
         workspace &&
         isLocalDoc(doc, browserWorkspaceFiles)
       ) {
-        await workspace.write(doc.filePath, serializeToMarkdown(doc));
+        const mine = serializeToMarkdown(doc);
+        try {
+          await workspace.write(doc.filePath, mine);
+        } catch (error) {
+          if (!(error instanceof FolderFileChangedError)) throw error;
+          setConflict({ filename: doc.filePath, mine, theirs: error.theirs, theirVersion: null, workspaceId: null, documentId: doc.storage?.documentId, folder: true });
+          return "blocked";
+        }
         return saved();
       }
       // Yjs room persistence is authoritative while connected. When disconnected, the API sends a
@@ -967,8 +981,10 @@ function HomeContent({
       if (response.status === 409 || response.status === 503) {
         // Someone else saved first. Hand the user the other version instead of an error string —
         // "reload before saving again" throws away their work without showing what they would lose.
-        const payload = (await response.json()) as {
+        // The body can be read only once, and a proxy may answer with a page instead of JSON (#1424).
+        const payload = ((await response.json().catch(() => null)) ?? {}) as {
           code?: string;
+          error?: string;
           conflict?: { markdown: string; version: number | null };
         };
         if (
@@ -997,6 +1013,8 @@ function HomeContent({
           });
           return "blocked";
         }
+        showNotice(payload.error || copy.saveRefused.replace("%status%", String(response.status)), doc.rootId);
+        return "blocked";
       }
       if (!response.ok) throw new Error(await response.text());
       const result = (await response.json()) as {
@@ -1024,7 +1042,7 @@ function HomeContent({
       }
       return saved();
     },
-    [browserWorkspaceFiles, copy.derived, copy.quotaReached, copy.syncActive, copy.syncFailed, showNotice],
+    [browserWorkspaceFiles, copy.derived, copy.quotaReached, copy.saveRefused, copy.syncActive, copy.syncFailed, showNotice],
   );
 
   // Saves run one after the other, so that each names the version the one before it wrote (#1251).
@@ -1140,9 +1158,10 @@ function HomeContent({
       if (!(await settleCurrentDocument())) return false;
       if (!preserveForwardNavigation) clearLocalForwardNavigation();
       let doc: MindMapDocument;
+      let markdown: string;
       for (;;) {
         const revision = useMindMapStore.getState().editRevision;
-        const markdown = await workspace.read(path);
+        markdown = await workspace.read(path);
         try {
           doc = parseFile(path, markdown);
         } catch (parseError) {
@@ -1157,6 +1176,7 @@ function HomeContent({
         if (useMindMapStore.getState().editRevision === revision) break;
         if (!(await settleCurrentDocument())) return false;
       }
+      workspace.adopt(path, markdown);
       currentFileRef.current = path;
       rememberTabOrigin({ source: "local", workspaceId: null, filename: path }, origin);
       setDocument(doc);
@@ -1373,6 +1393,8 @@ function HomeContent({
     if (mapView === "workspace" || healthOpen) void loadWorkspaceGraph();
   }, [mapView, healthOpen, loadWorkspaceGraph]);
 
+  /** Cloud notes whose rename is under way. */
+  const pendingRenamesRef = useRef<PendingRenames>(new Map());
   const reload = useCallback(async (keepInput?: boolean) => {
     // Input made while the answer is on its way would be lost with the replaced document (#1247).
     const before = useMindMapStore.getState();
@@ -1412,8 +1434,18 @@ function HomeContent({
     const doc = await loadMindmap(filename, cloudWorkspace?.id);
     // Load into the requested note only.
     const open = useMindMapStore.getState().document;
-    if ((currentFileRef.current || open?.filePath) !== filename || open?.storage?.documentId !== current?.storage?.documentId) return;
-    if (!keepScreen()) setDocument(doc);
+    if ((currentFileRef.current || open?.filePath) !== filename || open?.storage?.documentId !== current?.storage?.documentId) {
+      // The same note under a new name: renamed while the answer was on its way. That is said, not dropped.
+      if (open?.storage && open.storage.documentId === current?.storage?.documentId) showNotice(copy.reloadKept);
+      return;
+    }
+    // A rename of this note is under way: its answer settles the name, so nothing is joined under the old one.
+    if (pendingRenamesRef.current.has(filename)) return showNotice(copy.reloadKept);
+    if (keepScreen()) return;
+    setDocument(doc);
+    // The new document has no session, and the same note does not rerun the effect that joins (#1213).
+    // The conflict dialog passes no argument: it must not bring the discarded edits back.
+    if (keepInput !== undefined) setSessionAttempt((attempt) => attempt + 1);
   }, [
     browserWorkspaceFiles,
     cloudWorkspace?.id,
@@ -1433,7 +1465,6 @@ function HomeContent({
    * Resolves to false, without opening anything, when pending edits could not be saved first
    * or a later call asked for another map.
    */
-  const pendingRenamesRef = useRef<PendingRenames>(new Map());
   const loadAndOpenMindmap = useCallback(
     async (requested: string, origin?: TabOrigin): Promise<boolean> => {
       const request = ++openRequestRef.current;
@@ -3541,7 +3572,7 @@ function HomeContent({
                 : null
             }
             locale={locale}
-            onApplied={reload}
+            onApplied={() => reload(false)}
           />
         </>
       )}
@@ -3814,6 +3845,30 @@ function HomeContent({
               if (!stillChosen()) return;
               if (await useMindMapStore.getState().adoptStored(stored)) await connectDocumentSync(stored);
             };
+            if (pending.folder) {
+              const workspace = browserWorkspaceRef.current;
+              if (!workspace) return setConflict(pending);
+              try {
+                await resolveFolderConflict(workspace, { ...pending, path: pending.filename }, resolution, withNewDocumentId);
+              } catch (error) {
+                return setConflict(error instanceof FolderFileChangedError ? { ...pending, theirs: error.theirs } : pending);
+              }
+              if (resolution === "save-copy") setBrowserWorkspaceFiles(await workspace.refresh());
+              if (!stillChosen()) return;
+              await rereadAfterFolderConflict(resolution, {
+                markSaved: () => useMindMapStore.getState().markSaved(useMindMapStore.getState().editRevision),
+                hold: () => {
+                  const held = useMindMapStore.getState().yDoc;
+                  discardedRef.current = held;
+                  return () => {
+                    if (discardedRef.current === held) discardedRef.current = null;
+                  };
+                },
+                // Input made during the read stays on screen.
+                reread: () => reload(true),
+              }).catch((readError: unknown) => showNotice(String(readError), null));
+              return;
+            }
             if (resolution === "reload") {
               await showStored();
               return;
@@ -4236,7 +4291,7 @@ function HomeContent({
                     }
                     locale={locale}
                     onApplied={async () => {
-                      await reload();
+                      await reload(false);
                       await refreshAgentActivity();
                     }}
                     mode="node"

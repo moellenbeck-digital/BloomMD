@@ -1245,7 +1245,8 @@ export function App() {
       if (currentFileRef.current !== filename) return;
       const store = useMindMapStore.getState();
       store.setSelectedNodeId(doc.rootId);
-      store.setAutoEditNodeId(doc.rootId);
+      // As in the web app: the new map's default title starts selected, not kept like on a rename.
+      store.requestAutoEditNode(doc.rootId);
     }, 200);
   }, [assertRemoteWriteAccess, createAndOpenFile, t, connectionMode, syncUrl, refreshFileList, connectRemoteFileSync]);
 

@@ -11,7 +11,7 @@ import {
   serializeForTransport,
 } from "@bloommd/core";
 import { watchWorkspace } from "./workspace-watcher";
-import { createLocalMindmap } from "./create-local-mindmap";
+import { createLocalMindmap, importLocalMindmap } from "./create-local-mindmap";
 import { readLocalNote, saveLocalNote } from "./local-note";
 import { openFolderDialog } from "./folder-dialog";
 import { saveExportFile } from "./save-export";
@@ -1019,9 +1019,7 @@ async function runImportFile() {
       };
     }
 
-    const destPath = resolveMarkdownPath(bloommdDir, filename);
-    const doc = parseFile(destPath, content);
-    await localStore.write(doc);
+    const doc = await importLocalMindmap(bloommdDir, filename, content);
     return {
       filePath: doc.filePath,
       frontmatter: doc.frontmatter,

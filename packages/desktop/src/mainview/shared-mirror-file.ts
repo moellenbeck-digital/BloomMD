@@ -154,11 +154,14 @@ export class DesktopSharedMirror extends SharedDocumentMirror {
   protected override async applyRemoteMarkdownNow(markdown: string, cloudVersion: number): Promise<SharedDocumentMirrorResult> {
     if (this.stopped) return { kind: "offline" };
     try {
-      if (this.ownWrite !== undefined) this.settleOwnWrite(hashSharedDocumentMarkdown(await this.sharedFile.readMarkdown()));
+      // The file is read before the room: an autosave that lands meanwhile is not agreed by this turn.
+      const fileHash = this.ownWrite === undefined ? undefined : hashSharedDocumentMarkdown(await this.sharedFile.readMarkdown());
       // A queued state may be older than what was published meanwhile: the room as it is now counts.
       // If it cannot be read, nothing is written; it is compared once the room is there (#1363).
       const current = await this.readRoomMarkdown().catch(() => undefined);
       if (current === undefined) return { kind: "offline" };
+      // Only a readable room holds the own write: queued work also runs after the app went offline (#1549).
+      if (fileHash !== undefined) this.settleOwnWrite(fileHash);
       return await super.applyRemoteMarkdownNow(current ?? markdown, cloudVersion);
     } catch (error) {
       if (!(error instanceof FileChanged)) throw error;

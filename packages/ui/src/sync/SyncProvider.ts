@@ -690,8 +690,11 @@ export class SyncProvider {
       .catch(() => undefined);
   }
 
-  holdQueue(): void {
+  /** `false` if the queue was on hold already: then whoever held it first releases it. */
+  holdQueue(): boolean {
+    const first = !this.queueHeld;
     this.queueHeld = true;
+    return first;
   }
 
   /** The discard did not happen: what is on screen is queued again. */

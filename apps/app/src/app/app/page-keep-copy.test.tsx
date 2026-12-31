@@ -83,13 +83,18 @@ mock.module("../../lib/sync-room-status", () => {
 
 let openNote: (filename: string) => void = () => undefined;
 let save: () => Promise<unknown> = async () => undefined;
+let reloadPage: () => Promise<unknown> = async () => undefined;
+let openHistory: () => unknown = () => undefined;
+let restore: (revision: unknown) => Promise<unknown> = async () => undefined;
 const nothing = () => null;
 const t = new Proxy({}, { get: (_, key) => String(key) });
 
 mock.module("@bloommd/ui", () => ({
   MindMapCanvas: nothing,
   ResizableEditor: nothing,
-  Toolbar: forwardRef(function Toolbar({ onSaveFile }: { onSaveFile: (doc: unknown) => Promise<unknown> }, _ref) {
+  Toolbar: forwardRef(function Toolbar({ onSaveFile, onReload, onOpenHistory }: { onSaveFile: (doc: unknown) => Promise<unknown>; onReload: () => Promise<unknown>; onOpenHistory?: () => unknown }, _ref) {
+    reloadPage = onReload;
+    openHistory = () => onOpenHistory?.();
     save = () => onSaveFile(useMindMapStore.getState().document);
     return null;
   }),
@@ -101,7 +106,10 @@ mock.module("@bloommd/ui", () => ({
   ConflictCopyBanner: nothing,
   HelpModal: nothing,
   AboutDialog: nothing,
-  NoteHistoryDialog: nothing,
+  NoteHistoryDialog: ({ onRestore }: { onRestore: (revision: unknown) => Promise<unknown> }) => {
+    restore = onRestore;
+    return null;
+  },
   RenameMindmapDialog: nothing,
   SyncStatus: nothing,
   KeepCopyBanner,
@@ -456,6 +464,73 @@ describe("keep my version as a copy, on the page (#1378)", () => {
     const texts = await Promise.all((await readdir(root_)).filter((name) => name.includes("-kopie-")).map((name) => readFile(join(root_, name), "utf8")));
     expect(texts.some((text) => text.includes("Spaet getippt"))).toBe(true);
     expect(unloadRefused()).toBe(false);
+  });
+
+  test("queue-kept, then typing: reload keeps the screen and says why", async () => {
+    await keptQueue();
+    await rename("Nur auf diesem Geraet", "Spaet getippt");
+
+    await act(async () => void (await reloadPage()));
+    await ticks();
+
+    expect(titles()).toContain("Spaet getippt");
+    expect(shown("app-notice")).toContain("Du bleibst im Dokument");
+    // At the bottom: at the top the notice covers the button that is the way out.
+    const place = document.querySelector('[data-testid="app-notice"]')!.getAttribute("class")!;
+    expect(place).toContain("bottom-20");
+    expect(place).not.toContain("top-16");
+    expect(unloadRefused()).toBe(true);
+  });
+
+  test("queue-kept, then typing: an older version is not restored over it", async () => {
+    await keptQueue();
+    await rename("Nur auf diesem Geraet", "Spaet getippt");
+    await act(async () => void (await openHistory()));
+    await ticks();
+
+    let refused = false;
+    await act(async () => void (await restore({ id: "r1" }).catch(() => (refused = true))));
+    await ticks();
+
+    expect(refused).toBe(true);
+    expect(titles()).toContain("Spaet getippt");
+    expect(useMindMapStore.getState().syncProvider).not.toBeNull();
+    expect(shown("app-notice")).toContain("Du bleibst im Dokument");
+  });
+
+  test("queue-kept: a save does not start the note over and drop the queued record", async () => {
+    await keptQueue();
+    const record = queue.records.get("local:original-1")!;
+
+    await act(async () => void (await save()));
+    await ticks(60);
+
+    expect(statuses).toEqual([200]);
+    expect(queue.records.get("local:original-1")).toEqual(record);
+  });
+
+  test("the copy waits for the save that is under way", async () => {
+    await stuck();
+    const real = globalThis.fetch as unknown as typeof answer;
+    let answerSave: () => void = () => undefined;
+    const posts: string[] = [];
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: async (url: string, init?: { method?: string; body?: string }) => {
+      if (init?.method === "PUT") return new Promise<Response>((resolve) => (answerSave = () => resolve(new Response("unavailable", { status: 500 }))));
+      if (init?.method === "POST" && url.startsWith("/api/mindmaps")) posts.push(url);
+      return real(url, init);
+    } });
+    let saving: Promise<unknown> = Promise.resolve();
+    await act(async () => void (saving = save().catch(() => undefined)));
+    await ticks();
+    await click("keep-copy-button");
+    await ticks(60);
+    expect(posts).toHaveLength(0);
+
+    await act(async () => answerSave());
+    await act(async () => void (await saving));
+    await until(() => shown("keep-copy-open") !== null);
+    expect(posts.length).toBeGreaterThan(0);
+    Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: real });
   });
 
   test("queue-kept with everything copied: the note can be left without writing it", async () => {

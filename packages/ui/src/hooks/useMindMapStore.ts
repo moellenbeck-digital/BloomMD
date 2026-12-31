@@ -395,7 +395,7 @@ let fileNoteState: { doc: Y.Doc; state: Uint8Array; revision: number } | null = 
 let heldApart: { doc: Y.Doc; base: Uint8Array } | null = null;
 /** The open cloud note as it was before its first unsaved edit without a connection (#1373). */
 let cleanState: { doc: Y.Doc; state: Uint8Array; revision: number } | null = null;
-let pendingDiscard: { doc: Y.Doc; provider: SyncProvider; kept: Uint8Array } | null = null;
+let pendingDiscard: { doc: Y.Doc; provider: SyncProvider; kept: Uint8Array; release: boolean } | null = null;
 function revisionOfState(state: Uint8Array): string {
   const doc = new Y.Doc();
   try {
@@ -569,12 +569,13 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const provider = syncProvider ?? (leftSession && leftSession.doc === yDoc ? leftSession.provider : null);
     // Without the state of the last save the queue stays as it is: rather too much than too little.
     if (!yDoc || !provider || cleanState?.doc !== yDoc || cleanState.revision !== savedRevision) return;
-    provider.holdQueue();
-    pendingDiscard = { doc: yDoc, provider, kept: cleanState.state };
+    const first = provider.holdQueue();
+    // A queue held before the discard (#1378) stays on hold when the discard is taken back.
+    pendingDiscard = { doc: yDoc, provider, kept: cleanState.state, release: first || (pendingDiscard?.provider === provider && pendingDiscard.release) };
   },
 
   keepUnsaved: () => {
-    pendingDiscard?.provider.releaseQueue();
+    if (pendingDiscard?.release) pendingDiscard.provider.releaseQueue();
     pendingDiscard = null;
   },
 

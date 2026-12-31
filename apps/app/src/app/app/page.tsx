@@ -1030,7 +1030,8 @@ function HomeContent({
       // again, the room would take it a second time (double nodes), so the note starts over (#1251).
       const startsOver = () => {
         const state = useMindMapStore.getState();
-        return state.syncProvider !== null && state.syncStatus !== "connected" && openNote(doc, written) !== null
+        // A queue on hold (#1378) may hold another writer's edits: starting over would drop them.
+        return state.syncProvider !== null && state.syncStatus !== "connected" && keptQueueLeave() === null && openNote(doc, written) !== null
           && !state.document?.storage && state.editRevision === savedRevision && !state.autoEditNodeId && !isTypingFocused();
       };
       if (result.fileRevision && startsOver()) {
@@ -1401,6 +1402,13 @@ function HomeContent({
     if (mapView === "workspace" || healthOpen) void loadWorkspaceGraph();
   }, [mapView, healthOpen, loadWorkspaceGraph]);
 
+  /** A queue on hold (#1378): input that is in no copy would be lost with the replaced document. */
+  const refusedForUnstoredInput = useCallback(() => {
+    if (keptQueueLeave() !== "unstored") return false;
+    showNotice(copy.leaveBlocked, null);
+    return true;
+  }, [copy.leaveBlocked, showNotice]);
+
   const reload = useCallback(async (keepInput?: boolean) => {
     // Input made while the answer is on its way would be lost with the replaced document (#1247).
     const before = useMindMapStore.getState();
@@ -1441,13 +1449,14 @@ function HomeContent({
     // Load into the requested note only.
     const open = useMindMapStore.getState().document;
     if ((currentFileRef.current || open?.filePath) !== filename || open?.storage?.documentId !== current?.storage?.documentId) return;
-    if (!keepScreen()) setDocument(doc);
+    if (!keepScreen() && !refusedForUnstoredInput()) setDocument(doc);
   }, [
     browserWorkspaceFiles,
     cloudWorkspace?.id,
     copy.reloadKept,
     loadBrowserWorkspaceDocument,
     openLocalFile,
+    refusedForUnstoredInput,
     setDocument,
     showNotice,
   ]);
@@ -2025,7 +2034,7 @@ function HomeContent({
         loadShared: () => loadMindmap(filename, workspaceId),
         connect: (stored) => rejoinSession(stored, () => isStillOpen(filename, stored.storage?.workspaceId), "[BloomMD] Joining the shared note again failed:"),
         inputOpen: () => isTypingFocused() || window.document.querySelector('[data-testid="node-rename-input"]') !== null,
-      });
+      }, inSaveOrder);
     },
     [inSaveOrder, isStillOpen, rejoinSession],
   );
@@ -2425,7 +2434,7 @@ function HomeContent({
       const store = useMindMapStore.getState();
       const activeDocument = store.document;
       const filename = currentFileRef.current;
-      if (!activeDocument || !filename) throw new Error("RESTORE_FAILED");
+      if (!activeDocument || !filename || refusedForUnstoredInput()) throw new Error("RESTORE_FAILED");
       const activeStorage =
         activeDocument.storage?.mode === "database" ? activeDocument.storage : null;
       const reconnect = Boolean(
@@ -2471,7 +2480,7 @@ function HomeContent({
       setDocument(restored);
       await rejoin(restored, "[BloomMD] Failed to reconnect after a restore:");
     },
-    [cloudWorkspace?.id, connectDocumentSync, historyUrl, isStillOpen, rejoinSession, setDocument, syncUrl],
+    [cloudWorkspace?.id, connectDocumentSync, historyUrl, isStillOpen, refusedForUnstoredInput, rejoinSession, setDocument, syncUrl],
   );
 
   // Conflict copies point to their original, when it still exists.
@@ -4174,7 +4183,8 @@ function HomeContent({
         <div
           role="status"
           data-testid="app-notice"
-          className="fixed right-4 top-16 z-50 flex w-[min(32rem,calc(100vw-2rem))] items-start gap-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm leading-5 text-amber-900 shadow-lg"
+          // While a queue is on hold (#1378) the way out is a button under the header: stay clear of it.
+          className={`fixed right-4 ${keptQueueLeave() === null ? "top-16" : "bottom-20"} z-50 flex w-[min(32rem,calc(100vw-2rem))] items-start gap-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm leading-5 text-amber-900 shadow-lg`}
         >
           <span className="min-w-0 flex-1">
             <span className="block">{notice.message}</span>

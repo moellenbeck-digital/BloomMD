@@ -1080,6 +1080,8 @@ function HomeContent({
             workspaceId: doc.storage?.mode === "database" ? doc.storage.workspaceId : null,
             documentId: doc.storage?.documentId,
             revision: savedRevision,
+            // The revision "mine" was taken at: an answer that stores it also settles that input (#1419).
+            mineRevision: onScreen() ? useMindMapStore.getState().editRevision : savedRevision,
             yDoc: written,
           });
           return "blocked";

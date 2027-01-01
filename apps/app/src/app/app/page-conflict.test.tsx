@@ -363,7 +363,7 @@ describe("conflict dialog with a sync session (#1419)", () => {
   let queue: ReturnType<typeof createMemoryOfflineStorage>;
   let records: Map<string, Parameters<typeof queue.save>[1]>;
   let load: typeof queue.load;
-  let clear: typeof queue.clear;
+  let clear: typeof queue.clearIfUnchanged;
   /** How often the queue was removed. */
   let cleared: number;
 
@@ -384,19 +384,19 @@ describe("conflict dialog with a sync session (#1419)", () => {
     queue = createMemoryOfflineStorage();
     records = new Map();
     cleared = 0;
-    const { save: write, load: read, clear: remove } = queue;
+    const { save: write, load: read, clearIfUnchanged: remove } = queue;
     queue.save = async (key, record) => {
       records.set(key, record);
       await write.call(queue, key, record);
     };
     load = (key) => read.call(queue, key);
-    clear = async (key) => {
+    clear = async (key, record) => {
       cleared += 1;
       records.delete(key);
-      await remove.call(queue, key);
+      return remove.call(queue, key, record);
     };
     queue.load = load;
-    queue.clear = clear;
+    queue.clearIfUnchanged = clear;
     setOfflineStorageForTests(queue);
     await mount();
     await conflictingSave();
@@ -475,6 +475,36 @@ describe("conflict dialog with a sync session (#1419)", () => {
     });
   }
 
+  // The save that opens the dialog already holds input made while it was under way (#1564).
+  for (const choice of ["conflict-keep-mine", "conflict-save-copy"] as const) {
+    test(`${choice}: input typed while the refused save was under way leaves the queue`, async () => {
+      // A second conflict: the dialog of this save is the one under test.
+      await answerDialog("conflict-reload");
+      await until(() => shown("conflict-theirs") === null && screenTitles().includes("Fremd-1") && useMindMapStore.getState().syncProvider !== null);
+      whileSaving = () => {
+        whileSaving = null;
+        const { document: doc, addChildNode } = useMindMapStore.getState();
+        addChildNode(doc!.rootId, "Beim Speichern getippt");
+      };
+      await act(async () => {
+        const { document: doc, updateNodeContent } = useMindMapStore.getState();
+        updateNodeContent(doc!.rootId, "Zweite Eingabe");
+      });
+      await foreign(note("Fremd-2"));
+      await act(async () => void (await save()));
+      await until(() => shown("conflict-theirs") !== null);
+      await until(() => queuedTitles().includes("Beim Speichern getippt"));
+      cleared = 0;
+      await answerDialog(choice);
+      await until(() => cleared === 1 && useMindMapStore.getState().syncProvider !== null);
+      for (let i = 0; i < 40; i += 1) await tick();
+      // "keep mine": stored once. The join after it queues the stored note, which holds it. "save copy":
+      // the note stays theirs, so nothing of the input may be left to arrive in it.
+      if (choice === "conflict-keep-mine") expect((await stored()).split("Beim Speichern getippt").length).toBe(2);
+      else expect(queuedTitles()).not.toContain("Beim Speichern getippt");
+    });
+  }
+
   test("the stored note is on screen before the queue has been read, so no input can fall between", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -493,10 +523,10 @@ describe("conflict dialog with a sync session (#1419)", () => {
   });
 
   test("a queue that cannot be removed does not leave the sync off", async () => {
-    queue.clear = async () => { throw new Error("storage"); };
+    queue.clearIfUnchanged = async () => { throw new Error("storage"); };
     await answerDialog("conflict-reload");
     await until(() => screenTitles().includes("Fremd-1") && useMindMapStore.getState().syncProvider !== null);
-    queue.clear = clear;
+    queue.clearIfUnchanged = clear;
   });
 });
 

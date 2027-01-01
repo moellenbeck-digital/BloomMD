@@ -665,11 +665,11 @@ export class SyncProvider {
     this.stopPersisting();
     this.destroy();
     if (!offline) return;
-    if (own) {
-      const record = await offline.storage.load(offline.key);
-      if (record && !isContainedIn(record.state, own)) return;
-    }
-    await offline.storage.clear(offline.key);
+    if (!own) return offline.storage.clear(offline.key);
+    const record = await offline.storage.load(offline.key);
+    // Only the record just judged, and only while it is unchanged: another tab may close after the
+    // read, and `clear` would drop its input unread (#1564).
+    if (record && isContainedIn(record.state, own)) await offline.storage.clearIfUnchanged(offline.key, record);
   }
 
   /** The queue this session writes; null when it has none. */

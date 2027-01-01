@@ -413,6 +413,7 @@ export interface Translations {
   syncRoomActive: string;
   syncRoomSaveFailed: string;
   fileSaveFailed: string;
+  externalOpenTimedOut: string;
   missingNote: string;
   renameConflict: string;
   renameFailed: string;
@@ -450,6 +451,24 @@ export interface Translations {
   createMarkdown: string;
   reconnectFailedMessage: string;
   reconnect: string;
+  keepCopyButton: string;
+  keepCopyHint: string;
+  keepCopyCloseTabs: string;
+  keepCopyRunning: string;
+  keepCopyConnecting: string;
+  keepCopyDone: string;
+  keepCopyOpen: string;
+  keepCopyOpenNamed: string;
+  keepCopyDismiss: string;
+  keepCopyKept: string;
+  keepCopyOtherTab: string;
+  keepCopyFailed: string;
+  keepCopyUnread: string;
+  keepCopyDiffers: string;
+  keepCopyLoadFailed: string;
+  keepCopyChanged: string;
+  keepCopyQueueKept: string;
+  keepCopyUnstored: string;
   feedbackTitle: string;
   feedbackDescription: string;
   feedbackType: string;
@@ -1053,6 +1072,7 @@ export const translations: Record<Locale, Translations> = {
     syncRoomActive: "Dieses Dokument ist aktuell in einer Sync-Sitzung geöffnet. Änderungen werden über die Verbindung gespeichert.",
     syncRoomSaveFailed: "Synchronisation nicht verfügbar. Lokale Änderung bleibt erhalten; später erneut speichern.",
     fileSaveFailed: "Datei konnte nicht gespeichert werden.",
+    externalOpenTimedOut: "Die Datei wurde nicht geöffnet: Das Speichern dauerte länger als 60 Sekunden. Öffne sie erneut.",
     missingNote: "Diese Notiz gibt es nicht mehr.",
     renameConflict: "Eine Notiz mit diesem Namen gibt es schon.",
     renameFailed: "Mindmap konnte nicht umbenannt werden.",
@@ -1090,6 +1110,24 @@ export const translations: Record<Locale, Translations> = {
     createMarkdown: "Markdown anlegen",
     reconnectFailedMessage: "war beim Start nicht erreichbar. BloomMD arbeitet lokal weiter — deine Server-Einstellung ist gespeichert.",
     reconnect: "Erneut verbinden",
+    keepCopyButton: "Meine Fassung als Kopie sichern und neu verbinden",
+    keepCopyHint: "Deine Fassung wird eine eigene Notiz. Danach siehst du die gemeinsame Notiz.",
+    keepCopyCloseTabs: "Schließe zuerst andere Tabs mit dieser Notiz.",
+    keepCopyRunning: "Kopie wird gesichert …",
+    keepCopyConnecting: "Kopie „%name%“ gespeichert. Verbinde neu …",
+    keepCopyDone: "Deine Fassung liegt in „%name%“. Du siehst jetzt die gemeinsame Notiz.",
+    keepCopyOpen: "Kopie öffnen",
+    keepCopyOpenNamed: "„%name%“ öffnen",
+    keepCopyDismiss: "Schließen",
+    keepCopyKept: "Angelegt: %name%.",
+    keepCopyOtherTab: "Diese Notiz ist in einem anderen Tab offen. Schließe ihn und versuche es erneut. Nichts wurde geändert.",
+    keepCopyFailed: "Die Kopie konnte nicht gespeichert werden. Nichts wurde geändert.",
+    keepCopyUnread: "Die Kopie wurde angelegt, ließ sich aber nicht prüfen. Deine Notiz wurde nicht ersetzt.",
+    keepCopyDiffers: "Die Kopie weicht von deiner Fassung ab. Deine Notiz wurde nicht ersetzt.",
+    keepCopyLoadFailed: "Die gemeinsame Notiz konnte nicht geladen werden. Nichts wurde geändert.",
+    keepCopyChanged: "Während der Sicherung wurde weiter geschrieben. Beende die Eingabe und versuche es erneut.",
+    keepCopyQueueKept: "Ein anderer Tab hat diese Notiz geändert. Schließe ihn. Lade diese Seite nicht neu und versuche es erneut.",
+    keepCopyUnstored: "Neue Eingaben werden nicht gespeichert.",
     feedbackTitle: "Beta-Feedback",
     feedbackDescription: "Version, macOS und ausgewählter Node-Typ werden mitgesendet. Markdown-Inhalte, Tokens und lokale absolute Pfade werden nicht automatisch übertragen.",
     feedbackType: "Typ",
@@ -1687,6 +1725,7 @@ export const translations: Record<Locale, Translations> = {
     syncRoomActive: "This document is currently open in a sync session. Changes are saved through the connection.",
     syncRoomSaveFailed: "Sync unavailable. Local change is kept; retry after reconnect.",
     fileSaveFailed: "The file could not be saved.",
+    externalOpenTimedOut: "The file was not opened: saving took longer than 60 seconds. Open it again.",
     missingNote: "This note no longer exists.",
     renameConflict: "A note with this name already exists.",
     renameFailed: "The mindmap could not be renamed.",
@@ -1724,6 +1763,24 @@ export const translations: Record<Locale, Translations> = {
     createMarkdown: "Create Markdown",
     reconnectFailedMessage: "was not reachable at startup. BloomMD continues locally — your server setting is saved.",
     reconnect: "Reconnect",
+    keepCopyButton: "Save my version as a copy and reconnect",
+    keepCopyHint: "Your version becomes a note of its own. Then you see the shared note.",
+    keepCopyCloseTabs: "First close other tabs with this note.",
+    keepCopyRunning: "Saving the copy …",
+    keepCopyConnecting: "Copy \"%name%\" saved. Reconnecting …",
+    keepCopyDone: "Your version is in \"%name%\". You now see the shared note.",
+    keepCopyOpen: "Open the copy",
+    keepCopyOpenNamed: "Open \"%name%\"",
+    keepCopyDismiss: "Dismiss",
+    keepCopyKept: "Created: %name%.",
+    keepCopyOtherTab: "This note is open in another tab. Close it and try again. Nothing was changed.",
+    keepCopyFailed: "The copy could not be saved. Nothing was changed.",
+    keepCopyUnread: "The copy was created but could not be checked. Your note was not replaced.",
+    keepCopyDiffers: "The copy differs from your version. Your note was not replaced.",
+    keepCopyLoadFailed: "The shared note could not be loaded. Nothing was changed.",
+    keepCopyChanged: "Something was typed while saving. Finish typing and try again.",
+    keepCopyQueueKept: "Another tab changed this note. Close it. Do not reload this page, and try again.",
+    keepCopyUnstored: "New input is not saved.",
     feedbackTitle: "Beta feedback",
     feedbackDescription: "The version, macOS, and selected node type are sent. Markdown content, tokens, and local absolute paths are not transmitted automatically.",
     feedbackType: "Type",

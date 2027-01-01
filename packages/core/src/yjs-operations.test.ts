@@ -12,6 +12,7 @@ import {
   yUpdateFrontmatter,
   yUpdateNodeMetadata,
 } from "./yjs-operations";
+import { yEnsureTree } from "./yjs-tree-repair";
 
 const SAMPLE_MD = `---
 title: Mein Projekt
@@ -501,4 +502,65 @@ describe("cycle safety", () => {
     const doc = yDocToDocument(yDoc);
     expect(parseFile("cycle.md", serializeToMarkdown(doc)).nodes.size).toBe(doc.nodes.size);
   });
+});
+
+describe("two replicas move the same node at once (#1470)", () => {
+  const MD = "---\ntitle: T\nid: t\n---\n\n# W <!-- bloommd:id=root -->\n\n## A <!-- bloommd:id=a -->\n\n## B <!-- bloommd:id=b -->\n\n## C <!-- bloommd:id=c -->\n\n## D <!-- bloommd:id=d -->\n";
+  function exchanged(left: (doc: Y.Doc) => void, right: (doc: Y.Doc) => void): [Y.Doc, Y.Doc] {
+    const one = documentToYDoc(parseFile("t.md", MD));
+    const two = new Y.Doc();
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    left(one);
+    right(two);
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    Y.applyUpdate(one, Y.encodeStateAsUpdate(two));
+    return [one, two];
+  }
+  const listed = (doc: Y.Doc) => [...yDocToDocument(doc).nodes.values()].flatMap((node) => node.children).sort();
+  const raw = (doc: Y.Doc, id: string) => (doc.getMap<Y.Map<unknown>>("nodes").get(id)!.get("children") as Y.Array<string>).toArray();
+
+  for (const [label, left, right] of [
+    ["to two places among its siblings", (doc: Y.Doc) => yMoveNode(doc, "c", "root", 0), (doc: Y.Doc) => yMoveNode(doc, "c", "root", 1)],
+    ["below two different parents", (doc: Y.Doc) => yMoveNode(doc, "c", "a"), (doc: Y.Doc) => yMoveNode(doc, "c", "b")],
+  ] as const) {
+    test(`${label}: every id is listed once, the same on both`, () => {
+      const [one, two] = exchanged(left, right);
+      for (const doc of [one, two]) {
+        const { nodes } = yDocToDocument(doc);
+        expect(listed(doc)).toEqual(["a", "b", "c", "d"]);
+        const parent = [...nodes.values()].find((node) => node.children.includes("c"))!;
+        expect(nodes.get("c")!.parentId).toBe(parent.id);
+        expect(serializeToMarkdown(yDocToDocument(doc)).match(/^#+ C\b/gm)).toHaveLength(1);
+      }
+      expect(yDocToDocument(one).nodes).toEqual(yDocToDocument(two).nodes);
+    });
+
+    test(`${label}: reading shows what the server's tree repair keeps`, () => {
+      const [one] = exchanged(left, right);
+      const read = yDocToDocument(one).nodes;
+      expect(yEnsureTree(one)).toBeGreaterThan(0);
+      expect(yDocToDocument(one).nodes).toEqual(read);
+    });
+  }
+
+  test("the next move clears a double listing and lands where asked", () => {
+    const [one] = exchanged((doc) => yMoveNode(doc, "c", "root", 0), (doc) => yMoveNode(doc, "c", "root", 1));
+    const shown = yDocToDocument(one).nodes.get("root")!.children;
+    yMoveNode(one, "c", "root", shown.length);
+    expect(raw(one, "root")).toEqual([...shown.filter((id) => id !== "c"), "c"]);
+  });
+});
+
+test("deleting a node keeps a node that is shown below another parent (#1470)", () => {
+  const one = documentToYDoc(parseFile("t.md", "---\ntitle: T\nid: t\n---\n\n# W <!-- bloommd:id=root -->\n\n## A <!-- bloommd:id=a -->\n\n## B <!-- bloommd:id=b -->\n\n## C <!-- bloommd:id=c -->\n"));
+  const two = new Y.Doc();
+  Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+  yMoveNode(one, "c", "a");
+  yMoveNode(two, "c", "b");
+  Y.applyUpdate(one, Y.encodeStateAsUpdate(two));
+  const { nodes } = yDocToDocument(one);
+  const other = nodes.get("a")!.children.includes("c") ? "b" : "a";
+  yDeleteNode(one, other);
+  const after = yDocToDocument(one).nodes;
+  expect([...after.keys()].sort()).toEqual(["c", "root", other === "a" ? "b" : "a"].sort());
 });

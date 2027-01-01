@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import { create } from "zustand";
+import { useKeepCopyStore } from "../sync/keep-copy-state";
 import type { MindMapDocument, MindMapNodeMetadata } from "@bloommd/core/browser";
 import {
   HeadingDepthError,
@@ -160,6 +161,8 @@ interface MindMapState {
   /** Leaves the room and drops the queued edits of this note: the user chose another version. */
   /** `onlyOwn` keeps a queue that holds edits this session does not know (#1419). */
   discardSync: (onlyOwn?: boolean) => Promise<void>;
+  /** The session `discardSync` would drop, with its queue: the open one, or the one left for this note. */
+  sessionToDrop: () => SyncProvider | null;
   /**
    * The user discards the unsaved edits of this cloud note (#1373). Takes effect when the note is left:
    * its offline queue then holds what it held before those edits.
@@ -167,6 +170,8 @@ interface MindMapState {
   discardUnsaved: () => void;
   /** The discard did not happen: the note stayed, or the user chose to save it. */
   keepUnsaved: () => void;
+  /** Replaces a session that cannot deliver its queue with the stored note; its queue is the caller's (#1378). */
+  replaceStuckSession: (stored: MindMapDocument) => void;
   /**
    * Replaces the open file note by what is stored: drops the session and the queued edits, keeps the
    * view. False when another document was opened meanwhile.
@@ -394,7 +399,11 @@ let fileNoteState: { doc: Y.Doc; state: Uint8Array; revision: number } | null = 
 let heldApart: { doc: Y.Doc; base: Uint8Array } | null = null;
 /** The open cloud note as it was before its first unsaved edit without a connection (#1373). */
 let cleanState: { doc: Y.Doc; state: Uint8Array; revision: number } | null = null;
-let pendingDiscard: { doc: Y.Doc; provider: SyncProvider; kept: Uint8Array } | null = null;
+let pendingDiscard: { doc: Y.Doc; provider: SyncProvider; kept: Uint8Array; release: boolean } | null = null;
+/** A session put its queue on hold by itself (#1564): the page warns about input that is stored nowhere. */
+function warnUnstored(yDoc: unknown, savedRevision: number): void {
+  if (useKeepCopyStore.getState().kept?.yDoc !== yDoc) useKeepCopyStore.setState({ kept: { yDoc, copiedRevision: savedRevision } });
+}
 function revisionOfState(state: Uint8Array): string {
   const doc = new Y.Doc();
   try {
@@ -568,13 +577,19 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const provider = syncProvider ?? (leftSession && leftSession.doc === yDoc ? leftSession.provider : null);
     // Without the state of the last save the queue stays as it is: rather too much than too little.
     if (!yDoc || !provider || cleanState?.doc !== yDoc || cleanState.revision !== savedRevision) return;
-    provider.holdQueue();
-    pendingDiscard = { doc: yDoc, provider, kept: cleanState.state };
+    const first = provider.holdQueue();
+    // A queue held before the discard (#1378) stays on hold when the discard is taken back.
+    pendingDiscard = { doc: yDoc, provider, kept: cleanState.state, release: first || (pendingDiscard?.provider === provider && pendingDiscard.release) };
   },
 
   keepUnsaved: () => {
-    pendingDiscard?.provider.releaseQueue();
+    if (pendingDiscard?.release) pendingDiscard.provider.releaseQueue();
     pendingDiscard = null;
+  },
+
+  sessionToDrop: () => {
+    const { syncProvider, yDoc } = get();
+    return syncProvider ?? (leftSession && leftSession.doc === yDoc ? leftSession.provider : null);
   },
 
   discardSync: async (onlyOwn) => {
@@ -587,6 +602,16 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     loadedState = null;
     set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], offlinePending: false });
     await provider?.discardAndDestroy(onlyOwn);
+  },
+
+  replaceStuckSession: (stored) => {
+    leaveCount += 1;
+    connectEpoch += 1;
+    get().syncProvider?.retire();
+    leftSession = null;
+    loadedState = null;
+    set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], offlinePending: false });
+    get().setDocument(stored);
   },
 
   adoptStored: async (stored) => {
@@ -835,6 +860,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         });
       },
       onFailure: (failure) => set({ syncFailure: failure, remoteUsers: [] }),
+      onForeignQueued: () => warnUnstored(yDoc, get().savedRevision),
       onAwarenessChange: (states) => {
         const localClientID = yDoc.clientID;
         const users: RemoteUser[] = [];
@@ -925,6 +951,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         emitSyncE2EEvent("failure", { ...failure });
         set({ syncFailure: failure, remoteUsers: [] });
       },
+      onForeignQueued: () => warnUnstored(yDoc, get().savedRevision),
       onAwarenessChange: (states) => {
         const localClientID = yDoc.clientID;
         const users: RemoteUser[] = [];

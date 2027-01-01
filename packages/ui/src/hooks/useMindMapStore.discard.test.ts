@@ -166,6 +166,18 @@ describe("discarding the unsaved edits of a cloud note (#1373)", () => {
     expect(queued("a")).toEqual(["Alpha", "Beta"]);
   });
 
+  test("a discard that is taken back leaves a queue on hold as it is (#1378)", async () => {
+    seed("a");
+    await open("a");
+    store().syncProvider!.holdQueue();
+    await rename("alpha", "nicht gesichert");
+    discard();
+    discard();
+    store().keepUnsaved?.();
+    await settle();
+    expect(queued("a")).toEqual(["Alpha", "Beta"]);
+  });
+
   test("a discard that is taken back keeps the queue", async () => {
     seed("a");
     await open("a");

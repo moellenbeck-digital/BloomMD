@@ -66,13 +66,17 @@ mock.module("../../lib/sync-room-status", () => {
 
 let openNote: (filename: string) => void = () => undefined;
 let save: () => Promise<unknown> = async () => undefined;
+let reload: () => Promise<void> = async () => undefined;
+/** Set for the reload tests: with a sync server the page asks the store for a session. */
+let syncUrl: string | undefined;
 const nothing = () => null;
 const t = new Proxy({}, { get: (_, key) => String(key) });
 
 mock.module("@bloommd/ui", () => ({
   MindMapCanvas: nothing,
   ResizableEditor: nothing,
-  Toolbar: forwardRef(function Toolbar({ onSaveFile }: { onSaveFile: (doc: unknown) => Promise<unknown> }, _ref) {
+  Toolbar: forwardRef(function Toolbar({ onSaveFile, onReload }: { onSaveFile: (doc: unknown) => Promise<unknown>; onReload: () => Promise<void> }, _ref) {
+    reload = onReload;
     save = () => onSaveFile(useMindMapStore.getState().document);
     return null;
   }),
@@ -87,6 +91,8 @@ mock.module("@bloommd/ui", () => ({
   NoteHistoryDialog: nothing,
   RenameMindmapDialog: nothing,
   SyncStatus: nothing,
+  KeepCopyBanner: nothing,
+  keepAsCopy: async () => null,
   UnsentChangeBanner: nothing,
   UnsentNotesBanner: ({ onOpen }: { onOpen: (filename: string) => void }) => {
     openNote = onOpen;
@@ -136,6 +142,8 @@ let window: Window;
 let root: Root;
 let previous: [string, PropertyDescriptor | undefined][];
 let statuses: number[];
+/** Set: what the next saves are answered with instead of the save route (#1424). */
+let refusal: { status: number; body: string } | null;
 /** Note reads the server has answered. */
 let reads = 0;
 /** Set by the tests with a sync session: its server is never reachable. */
@@ -162,12 +170,14 @@ async function answer(url: string, init?: { method?: string; body?: string }): P
       reads += 1;
       return read;
     }
-    const response = await route.PUT(request, params);
+    const response = refusal ? new Response(refusal.body, { status: refusal.status }) : await route.PUT(request, params);
     statuses.push(response.status);
     return response;
   }
   // Only the file store of this test can create a note; the database stand-in answers as before.
   if (mode === "file" && path === "/api/mindmaps" && init?.method === "POST") return listRoute.POST(new Request(`http://localhost${url}`, { method: "POST", body: init.body, headers: { "Content-Type": "application/json", Origin: "http://localhost" } }));
+  if (path === "/api/config") return json({ syncUrl });
+  if (path === "/api/sync-ticket") return json({ websocketUrl: "ws://test/ws/a.md", permission: "write" });
   if (path === "/api/mindmaps") return json({ files: [{ filename: "a.md" }] });
   return json({});
 }
@@ -236,6 +246,7 @@ beforeEach(async () => {
   previous = GLOBALS.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
   window = new Window({ url: "http://localhost/app" });
   statuses = [];
+  refusal = null;
   reads = 0;
   await writeFile(join(root_, "a.md"), note("Kind"));
   cloud = { markdown: note("Kind"), version: 1 };
@@ -428,6 +439,25 @@ describe("conflict dialog with a sync session (#1419)", () => {
     });
   }
 
+  // "mine" is what is on screen when the dialog is answered (#1564): input it holds is settled with it.
+  for (const [choice, dropped] of [["conflict-keep-mine", 1], ["conflict-save-copy", 1], ["conflict-reload", 0]] as const) {
+    test(`${choice}: input typed under the dialog ${dropped ? "is stored and leaves" : "stays in"} the queue`, async () => {
+      await act(async () => {
+        const { document: doc, renameNode } = useMindMapStore.getState();
+        renameNode([...doc!.nodes.values()].find((node) => node.id !== doc!.rootId)!.id, "Unter dem Dialog");
+      });
+      await until(() => queuedTitles().includes("Unter dem Dialog"));
+      cleared = 0;
+      await answerDialog(choice);
+      // The removal is what counts, and a busy machine needs more than a fixed wait for it.
+      if (dropped) await until(() => cleared === dropped && useMindMapStore.getState().syncProvider !== null);
+      for (let i = 0; i < 40; i += 1) await tick();
+      await until(() => useMindMapStore.getState().syncProvider !== null);
+      expect(cleared).toBe(dropped);
+      if (choice === "conflict-keep-mine") expect(await stored()).toContain("Unter dem Dialog");
+    });
+  }
+
   test("the stored note is on screen before the queue has been read, so no input can fall between", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -525,4 +555,65 @@ describe("save copy, file mode: the copy is a note of its own", () => {
     // The original's unsent change stays queued for the original.
     expect(queue.records.has("local:original-1")).toBe(true);
   });
+
+  for (const { name, status, body, told } of [
+    { name: "a 409 without code or conflict", status: 409, body: JSON.stringify({ error: "Document changed on the server. Reload before saving again." }), told: "Document changed on the server. Reload before saving again." },
+    { name: "a 503 without code", status: 503, body: JSON.stringify({ error: "Try again later." }), told: "Try again later." },
+    { name: "a 503 that is not JSON (a proxy page)", status: 503, body: "<html>Service Unavailable</html>", told: "Der Server hat die Änderung abgelehnt (HTTP 503)" },
+  ]) {
+    test(`${name} is told and keeps the input (#1424)`, async () => {
+      await act(async () => openNote("a.md"));
+      await until(() => useMindMapStore.getState().document?.filePath.endsWith("a.md") === true);
+      for (let i = 0; i < 10; i += 1) await tick();
+      await act(async () => {
+        const { document: doc, updateNodeContent } = useMindMapStore.getState();
+        updateNodeContent(doc!.rootId, "Meine Eingabe");
+      });
+      refusal = { status, body };
+      let result: unknown;
+      await act(async () => void (result = await save().catch((error: unknown) => error)));
+
+      expect(result).toBe(false);
+      expect(document.body.textContent).toContain(told);
+      expect(serializeToMarkdown(useMindMapStore.getState().document!)).toContain("Meine Eingabe");
+    });
+  }
 });
+
+// "Reload" replaces the document, which ends its sync session.
+for (const storageMode of ["file", "database"] as const) {
+  describe(`reload, ${storageMode} mode (#1213)`, () => {
+    const actions = useMindMapStore.getState();
+    let joins = 0;
+    const settle = async () => {
+      for (let i = 0; i < 10; i += 1) await tick();
+    };
+
+    beforeEach(async () => {
+      mode = storageMode;
+      syncUrl = "ws://test";
+      joins = 0;
+      // The session itself is not under test: only that the page asks for one.
+      useMindMapStore.setState({ connectSync: () => void (joins += 1), connectSyncUrl: () => void (joins += 1) });
+      await writeFile(join(root_, "a.md"), `---\nid: note-a\n---\n${note("Kind")}`);
+      await mount();
+    });
+
+    afterEach(() => {
+      syncUrl = undefined;
+      useMindMapStore.setState({ connectSync: actions.connectSync, connectSyncUrl: actions.connectSyncUrl });
+    });
+
+    test("the loaded note gets a sync session again", async () => {
+      await until(() => joins > 0);
+      await settle();
+      const before = joins;
+      await foreign(`---\nid: note-a\n---\n${note("Neu")}`);
+      await act(async () => reload());
+      await until(() => [...useMindMapStore.getState().document!.nodes.values()].some((node) => node.title === "Neu"));
+      await until(() => joins > before);
+      await settle();
+      expect(joins).toBe(before + 1);
+    });
+  });
+}

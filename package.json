@@ -26,11 +26,11 @@
     "dompurify": "3.5.1",
     "esbuild": "0.28.2",
     "fast-uri": "3.1.9",
-    "glob": "14.0.6",
+    "glob": "15.0.14",
     "happy-dom": "21.0.4",
     "import-in-the-middle": "3.3.3",
     "ip-address": "10.7.4",
-    "minimatch": "11.0.25",
+    "minimatch": "11.0.26",
     "moment": "2.31.0",
     "nanoid": "3.3.18",
     "plist": "5.2.2",
@@ -44,7 +44,8 @@
     "bun-types": "1.4.4",
     "@xmldom/xmldom": "0.9.12",
     "terser": "5.51.3",
-    "ws": "8.23.0"
+    "ws": "8.23.4",
+    "@mdxeditor/editor": { "js-yaml": "4.3.3" }
   },
   "scripts": {
     "dev": "bun run dev:app",

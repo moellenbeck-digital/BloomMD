@@ -352,7 +352,9 @@ function shownNodes({ nodes, rootId }: MindMapDocument): Map<string, string | nu
  *
  * 1. What the merge shows stays shown, in one place: the parent the node's entry names, if it lists it.
  * 2. A node `sources` (both sides before the merge) showed and the merge does not is listed under
- *    the parent its entry names. One that was deleted since `base` stays gone.
+ *    the parent its entry names. One that was deleted since `base` stays gone. If that parent is not
+ *    shown (deleted by the other side), the node goes below the closest shown ancestor, with its
+ *    subtree (#1582).
  * 3. Every other listing is removed.
  *
  * A node that would be deeper than heading level six goes further up instead (see `slotBelow`).
@@ -414,7 +416,9 @@ function yRepairTree(
     }
   };
   grow([...parents.keys()]);
-  const pending = new Set(keep.filter((id) => nodes.has(id)));
+  // What is still missing hangs below a node that is not shown, such as one the other side deleted (#1582).
+  const stranded = [...missing.values()].flat().map(({ id }) => id);
+  const pending = new Set([...keep, ...stranded].filter((id) => nodes.has(id)));
   // Whether a branch above the node is still to be listed.
   const waits = (id: string): boolean => {
     const seen = new Set([id]);
@@ -424,9 +428,19 @@ function yRepairTree(
     }
     return false;
   };
+  // A node of the circle the entries above `id` run into: what only hangs below it comes along with it.
+  const inCircle = (id: string): string => {
+    const path = [id];
+    for (let up = nodes.get(id)!.parentId; up && nodes.has(up); up = nodes.get(up)!.parentId) {
+      const at = path.indexOf(up);
+      if (at >= 0) return path.slice(at).find((member) => pending.has(member)) ?? id;
+      path.push(up);
+    }
+    return id;
+  };
   while (pending.size > 0) {
     // The upper branch first; if all wait for each other, their entries form a circle.
-    const id = [...pending].find((candidate) => !waits(candidate)) ?? [...pending][0]!;
+    const id = [...pending].find((candidate) => !waits(candidate)) ?? inCircle([...pending][0]!);
     pending.delete(id);
     const source = sources.find((side) => side.nodes.has(id));
     if (!source || parents.has(id)) continue;

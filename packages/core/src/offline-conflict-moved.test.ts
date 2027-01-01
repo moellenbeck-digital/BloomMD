@@ -39,8 +39,8 @@ function outline(doc: Y.Doc | ReturnType<typeof parseFile>): string {
 }
 
 /** Room and device on one history; `deviceId` decides which side's node entries the CRDT takes. */
-function merge(deviceId: number, room: (doc: Y.Doc) => void, device: (doc: Y.Doc) => void, withBase = true) {
-  const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+function merge(deviceId: number, room: (doc: Y.Doc) => void, device: (doc: Y.Doc) => void, withBase = true, markdown = MARKDOWN) {
+  const server = documentToYDoc(parseFile("offline.md", markdown));
   const base = Y.encodeStateAsUpdate(server);
   const local = new Y.Doc();
   Y.applyUpdate(local, base);
@@ -94,4 +94,31 @@ describe("offline move below a node that is deleted (#1582)", () => {
     });
     expect(outline(server)).toBe("Wurzel(Neu(Beta(B1)),Gamma(G1))");
   });
+
+  // The room's `S2` keeps level four when the device moves `A1` up; the rescued `S1` gets level three.
+  for (const [order, deviceId] of [["device id higher", 12], ["device id lower", 10]] as const) {
+    test(`the saved file does not read a sibling as a child of the rescued node, ${order}`, () => {
+      const deeper = MARKDOWN.replace("### A1 <!-- bloommd:id=a1 -->", "### A1 <!-- bloommd:id=a1 -->\n\n#### A2 <!-- bloommd:id=a2 -->");
+      const { server, again } = merge(
+        deviceId,
+        (doc) => {
+          yAddNode(doc, "a2", "S1");
+          yAddNode(doc, "a1", "S2");
+        },
+        (doc) => {
+          remove("a2")(doc);
+          move("a1", "root")(doc);
+        },
+        true,
+        deeper,
+      );
+      const expected = "Wurzel(Alpha,Beta(B1),Gamma(G1),A1(S2,S1))";
+      const saved = serializeToMarkdown(yDocToDocument(server, { rawChildren: true }));
+      expect(outline(parseFile("offline.md", saved))).toBe(outline(server));
+      expect(outline(server)).toBe(expected);
+      const state = Y.encodeStateAsUpdate(server);
+      again();
+      expect(Y.encodeStateAsUpdate(server)).toEqual(state);
+    });
+  }
 });

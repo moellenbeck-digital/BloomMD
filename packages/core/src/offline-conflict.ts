@@ -408,7 +408,7 @@ function yRepairTree(
       missing.set(named, [...(missing.get(named) ?? []), { source, id }]);
     }
   }
-  const added: { source: MindMapDocument; id: string; parent: string; level: number; after?: string }[] = [];
+  const added: { source: MindMapDocument; id: string; parent: string; after?: string }[] = [];
   const levels = new Map([...nodes].map(([id, node]) => [id, node.level]));
   const place = (source: MindMapDocument, id: string, below: string) => {
     // Keep a skipped heading level the side had; never go deeper than Markdown allows.
@@ -419,7 +419,7 @@ function yRepairTree(
     const level = Math.min(after ? levels.get(after)! : levels.get(host)! + step, MAX_HEADING_LEVEL);
     parents.set(id, host);
     levels.set(id, level);
-    added.push({ source, id, parent: host, level, after });
+    added.push({ source, id, parent: host, after });
   };
   // Nodes pushed while the queue is iterated are visited too, so added nodes get their children.
   const grow = (queue: string[]) => {
@@ -497,20 +497,27 @@ function yRepairTree(
     }
     // Nodes that moved up go behind the branch they came from, in the order they were found.
     const lastBehind = new Map<string, string>();
-    for (const { source, id, parent, level, after } of added) {
-      if (nodes.get(id)!.level !== level) yNodes.get(id)!.set("level", level);
+    const fresh = new Set(added.map(({ id }) => id));
+    for (const { source, id, parent, after } of added) {
       const children = childrenOf(parent);
       const current = children.toArray();
       if (current.includes(id)) continue;
+      let index: number;
       if (after) {
-        const index = current.indexOf(lastBehind.get(after) ?? after);
+        const behind = current.indexOf(lastBehind.get(after) ?? after);
         lastBehind.set(after, id);
-        children.insert(index < 0 ? current.length : index + 1, [id]);
-        continue;
+        index = behind < 0 ? current.length : behind + 1;
+      } else {
+        const siblings = source.nodes.get(parent)?.children ?? [];
+        const before = siblings.slice(0, Math.max(siblings.indexOf(id), 0)).reverse().find((sibling) => current.includes(sibling));
+        index = before ? current.indexOf(before) + 1 : 0;
       }
-      const siblings = source.nodes.get(parent)?.children ?? [];
-      const before = siblings.slice(0, Math.max(siblings.indexOf(id), 0)).reverse().find((sibling) => current.includes(sibling));
-      children.insert(before ? current.indexOf(before) + 1 : 0, [id]);
+      // The file only has heading levels: a deeper sibling behind the node would be read as its child.
+      while (index < current.length && !fresh.has(current[index]!) && levels.get(current[index]!)! > levels.get(id)!) index++;
+      children.insert(index, [id]);
+    }
+    for (const { id } of added) {
+      if (nodes.get(id)!.level !== levels.get(id)) yNodes.get(id)!.set("level", levels.get(id)!);
     }
   }, origin);
 }

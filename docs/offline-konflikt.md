@@ -45,7 +45,12 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
   die Einträge passen dann nicht immer zusammen. Ein neu angelegter Knoten, der so in keiner Liste
   steht, wird wieder eingetragen. Gelöschte Knoten werden nicht wieder eingetragen.
 - Ein nicht gelöschter Knoten, dessen Elternknoten die andere Seite gelöscht hat (verschoben oder neu
-  angelegt darunter), steht samt Unterbaum unter dem nächsten sichtbaren Vorfahren (Ticket 1582).
+  angelegt darunter), bleibt samt Unterbaum sichtbar (Ticket 1582). Er steht unter dem ersten noch
+  sichtbaren Vorfahren, gesucht im zusammengeführten Stand, dann im Stand des Raums, dann in dem des
+  Geräts, sonst unter der Wurzel. Wurde er auf dem Gerät verschoben, ist das meist nahe seinem alten
+  Platz. Hat ein Geschwister eine tiefere Überschriftsebene, steht er dahinter, damit die
+  gespeicherte Datei es nicht als sein Kind liest. Was vor dieser Änderung schon verschwunden ist,
+  kommt nicht zurück.
 - Der Merge bricht nicht am Platz für eine Kopie oder einen Knoten ab. Markdown hat nur sechs
   Überschriftsebenen: Was tiefer läge, steht stattdessen weiter oben, hinter dem Zweig, zu dem es
   gehört (Konfliktkopien wie neu angelegte Knoten). Ist der Elternknoten eines Knotens im Konflikt

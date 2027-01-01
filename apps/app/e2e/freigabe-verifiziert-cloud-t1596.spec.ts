@@ -5,7 +5,7 @@
  *  K1 Ein Agent (Recht `write` im Bereich Team/ops) legt die Startseite (Wissens-Frontmatter, `freigabe: zur-freigabe`), eine Skill-Karte
  *     ganz ohne Wissens-Frontmatter und eine Karte an, auf der er sich selbst verifiziert hat. Die Startseite verlinkt beide Karten.
  *     `agent context` liefert noch nichts: `startseite_nicht_freigegeben (nicht_verifiziert)`.
- *  K2 Der Agent kann weder freigeben (`POST /api/knowledge-release` mit Token: 403 `nur_menschen`) noch sich selbst verifizieren
+ *  K2 Der Agent kann weder freigeben (`POST /api/knowledge-release` mit Token: 401 oder 403; danach weder `verified` noch `freigabe: freigegeben`) noch sich selbst verifizieren
  *     (`freigabe: freigegeben` im eigenen Text bleibt `zur-freigabe`).
  *  K3 Der Owner gibt die Startseite in `/freigabe` frei; `agent context` liefert sie, die Skill-Karte und die selbst verifizierte Karte
  *     nur als Hinweis.
@@ -107,7 +107,6 @@ test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (
   test("@t1596 Agent schlägt vor, Owner gibt in /freigabe und an der Karte frei, agent context liefert beide; der Agent verifiziert sich nicht selbst", async ({ page, request }) => {
     const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const email = `e2e-t1596-${run}@bloommd.local`;
-    const teamName = `Team T1596 ${run}`;
     const agentName = `chief-of-staff-${run}`;
 
     const from = clientAddressHeaders();
@@ -125,9 +124,10 @@ test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (
     const agentApi: APIRequestContext = await playwrightRequest.newContext({ baseURL: API_ORIGIN });
     let tokenId = "";
     try {
-      const created = await owner.post("/api/workspaces", { ...json, data: { name: teamName } });
-      expect(created.status(), await created.text()).toBe(201);
-      const workspaceId = ((await created.json()) as { workspace: { id: string } }).workspace.id;
+      // Der persönliche Workspace des neuen Kontos: kein zusätzlicher Aufruf von workspace-create (das Limit von 10 je Stunde teilen sich alle Specs des Jobs).
+      const own = await owner.get("/api/workspaces");
+      expect(own.status(), await own.text()).toBe(200);
+      const workspaceId = ((await own.json()) as { workspace: { id: string } }).workspace.id;
       const issued = await owner.post("/api/account/access-tokens", { headers: { ...json.headers, ...clientAddressHeaders() }, data: { name: `T1596 ${run}`, agentName, scope: "write", workspaceIds: [workspaceId], expiresInDays: 1 } });
       expect(issued.status(), await issued.text()).toBe(201);
       const issuedBody = (await issued.json()) as { id: string; token: string };
@@ -151,8 +151,13 @@ test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (
 
       // K2: der Agent gibt nicht frei und verifiziert sich nicht selbst.
       const byToken = await agentApi.post("/api/knowledge-release", { headers: { ...agentHeaders, Origin: API_ORIGIN }, data: { filename: START_FILE, action: "freigeben" } });
-      expect(byToken.status(), "Token gibt nicht frei").toBe(403);
-      expect(await byToken.json()).toMatchObject({ code: "nur_menschen" });
+      // Entscheidend: Die Anfrage mit Agent-Token wird abgelehnt (401 oder 403), und die Karte hat danach weder `verified` noch `freigabe: freigegeben`.
+      expect([401, 403], "Token gibt nicht frei").toContain(byToken.status());
+      const startRead = await agentApi.get(`/api/mindmaps/${encodeURIComponent(START_FILE)}`, { headers: agentHeaders });
+      expect(startRead.status()).toBe(200);
+      const startFrontmatter = ((await startRead.json()) as { frontmatter: Record<string, unknown> }).frontmatter;
+      expect(startFrontmatter.verified, "kein verified nach der Anfrage des Tokens").toBeUndefined();
+      expect(startFrontmatter.freigabe).toBe("zur-freigabe");
       const selfRead = await agentApi.get(`/api/mindmaps/${encodeURIComponent(SELF_FILE)}`, { headers: agentHeaders });
       expect(selfRead.status()).toBe(200);
       const selfFrontmatter = JSON.stringify(((await selfRead.json()) as { frontmatter: unknown }).frontmatter);

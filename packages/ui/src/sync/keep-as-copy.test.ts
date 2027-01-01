@@ -21,6 +21,8 @@ Text zu Alpha
 ## Beta <!-- bloommd:id=beta -->
 `;
 const KEY = "local:offline-1";
+/** The entry the stuck session writes: with Web Locks, one per tab (#1580). */
+let QUEUE = "";
 
 class FakeWebSocket {
   static OPEN = 1;
@@ -120,6 +122,7 @@ async function stuck(queued: OfflineRecord = myEdits(), storage = createMemoryOf
   FakeWebSocket.instances.at(-1)!.onclose?.({ code: 4014, reason: "document-conflict" });
   expect(store().syncFailure?.kind).toBe("document-conflict");
   await settle();
+  QUEUE = store().syncProvider!.queue!.key;
   return storage;
 }
 
@@ -157,8 +160,21 @@ describe("keep my version as a copy (#1378)", () => {
     expect(titles(store().document)).toEqual(["Alpha", "Beta", "Wurzel"]);
     expect(connected).toHaveLength(1);
     await settle();
-    expect(storage.records.has(KEY)).toBe(false);
-    expect(locks.held).toEqual([]);
+    expect(storage.records.has(QUEUE)).toBe(false);
+    // The id of the tab is held as long as the page lives (#1580).
+    expect(locks.held.filter((lock) => !lock.name.startsWith("bloommd-tab:"))).toEqual([]);
+  });
+
+  test("another tab's own entry stays when this tab keeps its copy (#1580)", async () => {
+    const storage = await stuck();
+    const theirs = record((doc) => yRenameNode(doc, "beta", "Other tab"));
+    await storage.save(`${KEY}\u0000tab\u0000other`, theirs);
+    const { deps } = server();
+
+    expect((await keepAsCopy(deps))?.ok).toBe(true);
+    await settle();
+    expect(bytes(await storage.load(`${KEY}\u0000tab\u0000other`))).toEqual(bytes(theirs));
+    expect(storage.records.has(QUEUE)).toBe(false);
   });
 
   test("the copy is a note of its own", async () => {
@@ -172,12 +188,12 @@ describe("keep my version as a copy (#1378)", () => {
 
   test("a refused copy changes nothing", async () => {
     const storage = await stuck();
-    const before = bytes(await storage.load(KEY));
+    const before = bytes(await storage.load(QUEUE));
     const provider = store().syncProvider;
     const { deps } = server({ writeCopy: async () => Promise.reject(new Error("503")) });
 
     expect(await keepAsCopy(deps)).toEqual({ ok: false, failure: "copy-failed", copies: [] });
-    expect(bytes(await storage.load(KEY))).toEqual(before);
+    expect(bytes(await storage.load(QUEUE))).toEqual(before);
     expect(titles(store().document)).toContain("Alpha-mine");
     expect(store().syncProvider).toBe(provider);
   });
@@ -207,21 +223,21 @@ describe("keep my version as a copy (#1378)", () => {
     test(`another tab's input stays queued when the ${request} of its copy gets no answer (#1564)`, async () => {
       const storage = await stuck();
       const foreign = record((doc) => yRenameNode(doc, "beta", "Other tab"));
-      await storage.save(KEY, foreign);
+      await storage.save(QUEUE, foreign);
       const kept = await keepQueuedElsewhere(parseFile("offline.md", MARKDOWN), hanging[request].writeCopy);
       expect(kept).toMatchObject({ ok: false, foreign: true, copies: request === "write" ? [] : ["made.md"] });
-      expect(bytes(await storage.load(KEY))).toEqual(bytes(foreign));
+      expect(bytes(await storage.load(QUEUE))).toEqual(bytes(foreign));
     }, 2_000);
   }
 
   test("the last write of a note already left reports nothing for the open one (#1564)", async () => {
     const storage = await stuck();
-    await storage.save(KEY, record((doc) => yRenameNode(doc, "beta", "Other tab")));
+    await storage.save(QUEUE, record((doc) => yRenameNode(doc, "beta", "Other tab")));
     store().renameNode("alpha", "Typed and left");
     store().setDocument({ ...parseFile("other.md", MARKDOWN.replace("offline-1", "other-1")) });
     await settle();
     expect(useKeepCopyStore.getState().kept).toBeNull();
-    expect(titles(fromStored(await storage.load(KEY)))).toContain("Other tab");
+    expect(titles(fromStored(await storage.load(QUEUE)))).toContain("Other tab");
   });
 
   test("a copy that reads back differently stops before anything is replaced", async () => {
@@ -229,7 +245,7 @@ describe("keep my version as a copy (#1378)", () => {
     const { deps } = server({ writeCopy: async () => ({ filename: "short.md", stored: parseFile("short.md", MARKDOWN) }) });
 
     expect(await keepAsCopy(deps)).toEqual({ ok: false, failure: "copy-differs", copies: ["short.md"] });
-    expect(storage.records.has(KEY)).toBe(true);
+    expect(storage.records.has(QUEUE)).toBe(true);
     expect(titles(store().document)).toContain("Alpha-mine");
   });
 
@@ -254,7 +270,7 @@ describe("keep my version as a copy (#1378)", () => {
     let wrote = false;
     const { deps, copies } = server({
       async loadShared() {
-        if (!wrote) await storage.save(KEY, { ...record((doc) => yAddNode(doc, "root", "Fremd")), savedAt: 2000 });
+        if (!wrote) await storage.save(QUEUE, { ...record((doc) => yAddNode(doc, "root", "Fremd")), savedAt: 2000 });
         wrote = true;
         return parseFile("offline.md", MARKDOWN);
       },
@@ -264,7 +280,7 @@ describe("keep my version as a copy (#1378)", () => {
     expect(copies.map((copy) => titles(copy.document).includes("Fremd"))).toContain(true);
     expect(copies.map((copy) => titles(copy.document).includes("Delta"))).toContain(true);
     await settle();
-    expect(storage.records.has(KEY)).toBe(false);
+    expect(storage.records.has(QUEUE)).toBe(false);
   });
 
   test("A1: a foreign record that could not be copied is not written over", async () => {
@@ -278,7 +294,7 @@ describe("keep my version as a copy (#1378)", () => {
         return { filename: "mine.md", stored: parseFile("mine.md", markdown) };
       },
       async loadShared() {
-        await storage.save(KEY, foreign);
+        await storage.save(QUEUE, foreign);
         return parseFile("offline.md", MARKDOWN);
       },
     });
@@ -286,7 +302,7 @@ describe("keep my version as a copy (#1378)", () => {
     expect((await keepAsCopy(deps))?.failure).toBe("queue-kept");
     expect(copiesMade).toBe(1);
     await settle();
-    expect(bytes(await storage.load(KEY))).toEqual(bytes(foreign));
+    expect(bytes(await storage.load(QUEUE))).toEqual(bytes(foreign));
   });
 
   test("a queue record that differs in the preamble only gets its own copy", async () => {
@@ -302,7 +318,7 @@ describe("keep my version as a copy (#1378)", () => {
         const document = parseFile(filename, markdown);
         copies.push({ filename, markdown, document });
         // The screen's copy is made; only now does the queue hold the other text.
-        await storage.save(KEY, queued);
+        await storage.save(QUEUE, queued);
         return { filename, stored: document };
       },
     });
@@ -318,7 +334,7 @@ describe("keep my version as a copy (#1378)", () => {
     const { deps } = server({ writeCopy: async (markdown) => ({ filename: "short.md", stored: parseFile("short.md", markdown.replace("Vorspann", "")) }) });
 
     expect((await keepAsCopy(deps))?.failure).toBe("copy-differs");
-    expect(storage.records.has(KEY)).toBe(true);
+    expect(storage.records.has(QUEUE)).toBe(true);
   });
 
   test("a copy that cannot be read back is named", async () => {
@@ -326,7 +342,7 @@ describe("keep my version as a copy (#1378)", () => {
     const { deps } = server({ writeCopy: async () => ({ filename: "made.md", stored: null }) });
 
     expect(await keepAsCopy(deps)).toEqual({ ok: false, failure: "copy-unread", copies: ["made.md"] });
-    expect(storage.records.has(KEY)).toBe(true);
+    expect(storage.records.has(QUEUE)).toBe(true);
   });
 
   /** A second writer whose version cannot be copied: the queue stays on hold. */
@@ -345,7 +361,7 @@ describe("keep my version as a copy (#1378)", () => {
         return { filename, stored: document };
       },
       async loadShared() {
-        await storage.save(KEY, foreign);
+        await storage.save(QUEUE, foreign);
         return parseFile("offline.md", MARKDOWN);
       },
     });
@@ -363,7 +379,7 @@ describe("keep my version as a copy (#1378)", () => {
     await settle();
     expect(unstored()).toBe(true);
     expect(keptQueueLeave()).toBe("unstored");
-    expect(bytes(await storage.load(KEY))).toEqual(bytes(foreign));
+    expect(bytes(await storage.load(QUEUE))).toEqual(bytes(foreign));
   });
 
   test("queue-kept: input made during the action gets a copy of its own", async () => {
@@ -386,7 +402,7 @@ describe("keep my version as a copy (#1378)", () => {
     expect(useKeepCopyStore.getState().kept).toBeNull();
     expect(keptQueueLeave()).toBeNull();
     await settle();
-    expect(storage.records.has(KEY)).toBe(false);
+    expect(storage.records.has(QUEUE)).toBe(false);
   });
 
   test("queue-kept: a further run that fails early keeps the hold", async () => {
@@ -396,7 +412,7 @@ describe("keep my version as a copy (#1378)", () => {
 
     expect((await keepAsCopy(deps))?.failure).toBe("queue-kept");
     expect(unstored()).toBe(true);
-    expect(bytes(await storage.load(KEY))).toEqual(bytes(foreign));
+    expect(bytes(await storage.load(QUEUE))).toEqual(bytes(foreign));
   });
 
   test("the action is locked with the click, before the page's saves let it run", async () => {
@@ -444,7 +460,7 @@ describe("keep my version as a copy (#1378)", () => {
     store().renameNode("beta", "Danach");
     await settle();
     const queued = new Y.Doc();
-    Y.applyUpdate(queued, (await storage.load(KEY))!.state);
+    Y.applyUpdate(queued, (await storage.load(QUEUE))!.state);
     expect(JSON.stringify(queued.getMap("nodes").toJSON())).toContain("Danach");
   });
 
@@ -464,7 +480,7 @@ describe("keep my version as a copy (#1378)", () => {
     await settle();
 
     expect(saved).toEqual([]);
-    expect(storage.records.has(KEY)).toBe(false);
+    expect(storage.records.has(QUEUE)).toBe(false);
   });
 
   test("A6: a second tab on the note stops the action before anything is written", async () => {
@@ -474,12 +490,13 @@ describe("keep my version as a copy (#1378)", () => {
 
     expect((await keepAsCopy(deps))?.failure).toBe("other-tab");
     expect(copies).toEqual([]);
-    expect(storage.records.has(KEY)).toBe(true);
+    expect(storage.records.has(QUEUE)).toBe(true);
   });
 
   test("A6: an open session holds the lock of its queue", async () => {
     await stuck();
-    expect(locks.held).toEqual([{ name: `bloommd-queue:${KEY}`, clientId: "this-tab" }]);
+    expect(locks.held).toContainEqual({ name: `bloommd-queue:${KEY}`, clientId: "this-tab" });
+    expect(locks.held).toContainEqual({ name: `bloommd-entry:${QUEUE}`, clientId: "this-tab" });
   });
 
   test("A6: a second click while the action runs does nothing", async () => {

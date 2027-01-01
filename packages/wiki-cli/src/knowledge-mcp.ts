@@ -635,7 +635,7 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           });
           // Like `agent stale`: nothing to check reads as exactly NO_REPLY, so a routine stays silent.
           // With a node filter, nodes of unknown age and unread maps are something to report too.
-          const quiet = result.stale.length === 0 && !result.withoutOwner?.length && !result.nodeCount && !result.nodesWithoutUpdatedAt && !result.mapsNotRead && !result.unreadable;
+          const quiet = result.stale.length === 0 && !result.withoutOwner?.length && !result.nodeCount && !result.nodesWithoutUpdatedAt && !result.mapsNotRead && !result.unreadable && !result.unavailableFolders;
           return quiet ? new McpTextResult("NO_REPLY", result) : result;
         }
         case "bloommd_gate_start": return service.gateStart({ task: args.task, area: args.area, limit: args.limit });

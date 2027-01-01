@@ -64,10 +64,15 @@ export interface KnowledgeWriteResult extends KnowledgeDocument {
   writtenVersion?: string;
 }
 
+export interface ListOptions {
+  /** Vault only (#1291): a folder that could not be loaded, so its maps are missing from the listing. */
+  onUnavailableFolder?(folder: string): void;
+}
+
 export interface KnowledgeStore {
   readonly kind: "vault" | "cloud";
   /** Every map, without a limit: an agent must not take a partial listing for the whole (#1264, #1524). */
-  list(): Promise<KnowledgeMapEntry[]>;
+  list(options?: ListOptions): Promise<KnowledgeMapEntry[]>;
   read(path: string): Promise<KnowledgeDocument>;
   /**
    * Many maps at once (cloud only, #1364): one entry per path in the order asked, `null` for a map that cannot be read
@@ -224,8 +229,12 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     return Promise.race([this.files.readText(full), timeout]).finally(() => clearTimeout(timer));
   }
 
-  async list(): Promise<KnowledgeMapEntry[]> {
-    return (await this.walkMaps((error) => console.warn("[BloomMD]", error.message), Infinity)).entries;
+  async list(options: ListOptions = {}): Promise<KnowledgeMapEntry[]> {
+    const skipped = (error: Error, folder: string) => {
+      console.warn("[BloomMD]", error.message);
+      options.onUnavailableFolder?.(folder);
+    };
+    return (await this.walkMaps(skipped, Infinity)).entries;
   }
 
   /** `list`, and whether maps are missing from it: cut off at the limit, or a folder that did not load. */
@@ -235,7 +244,7 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     return { ...listed, unloaded };
   }
 
-  private async walkMaps(skipped: (error: Error) => void, maxFiles = MAX_FILES): Promise<{ entries: KnowledgeMapEntry[]; truncated: boolean }> {
+  private async walkMaps(skipped: (error: Error, folder: string) => void, maxFiles = MAX_FILES): Promise<{ entries: KnowledgeMapEntry[]; truncated: boolean }> {
     const entries: KnowledgeMapEntry[] = [];
     let truncated = false;
     const readDir = this.files.readDir ?? ((dir: string) => readdir(dir, { withFileTypes: true }));
@@ -250,7 +259,7 @@ export class VaultKnowledgeStore implements KnowledgeStore {
       } catch (error) {
         // One folder that iCloud does not deliver must not hide all other maps.
         if (dir === this.root || !(error instanceof VaultFileNotDownloadedError)) throw error;
-        skipped(error);
+        skipped(error, relative(this.root, dir).split(sep).join("/"));
         return;
       }
       for (const entry of children) {

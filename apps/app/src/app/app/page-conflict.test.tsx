@@ -505,6 +505,26 @@ describe("conflict dialog with a sync session (#1419)", () => {
     });
   }
 
+  // The second answer is refused too, and input made meanwhile goes into the new "mine" with its revision (#1419).
+  test("asked again after a second refusal: input taken into mine leaves the queue with the next answer", async () => {
+    await foreign(note("Fremd-2"));
+    whileSaving = () => {
+      whileSaving = null;
+      const { document: doc, addChildNode } = useMindMapStore.getState();
+      addChildNode(doc!.rootId, "Vor der Nachfrage getippt");
+    };
+    cleared = 0;
+    await keepMine();
+    await until(() => shown("conflict-theirs")?.includes("Fremd-2") === true);
+    expect(shown("conflict-mine")).toContain("Vor der Nachfrage getippt");
+    await until(() => queuedTitles().includes("Vor der Nachfrage getippt"));
+    expect(cleared).toBe(0);
+    await keepMine();
+    await until(() => cleared === 1 && useMindMapStore.getState().syncProvider !== null);
+    expect(statuses).toEqual([409, 200]);
+    expect((await stored()).split("Vor der Nachfrage getippt").length).toBe(2);
+  });
+
   test("the stored note is on screen before the queue has been read, so no input can fall between", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });

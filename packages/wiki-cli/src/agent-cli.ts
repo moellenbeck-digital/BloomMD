@@ -12,7 +12,7 @@ import { areaCovers, isUnfinishedArea, normalizeAreaPath, strictAccessConfig, ty
 import { noAccessNote } from "./access-hint";
 import { CloudAgentError, type CloudAgentToken } from "./cloud-agent";
 import { createCloudSemanticBackend } from "./cloud-semantic";
-import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand, type LearningDeps } from "./agent-learnings";
+import { isLearningCommand, LEARNING_USAGE, LearningCliError, missingFolderLines, runLearningCommand, type LearningDeps } from "./agent-learnings";
 import { announceLegacyCloudState, describeRights, readLegacyCloudState, readMigrationMarker, takeOverRights, writeMigrationMarker } from "./cloud-migration";
 import { knowledgeServerOptions, type KnowledgeTargets } from "./knowledge-mcp";
 import { zeichneAuf } from "./modellkontext";
@@ -986,12 +986,14 @@ function isoDay(offsetDays: number, from = new Date()): string {
 
 /**
  * Open tasks due within `days` (0 = today) plus overdue ones, as a short message; `NO_REPLY` when
- * there is nothing, so a scheduled routine stays silent.
+ * there is nothing, so a scheduled routine stays silent. A folder that did not load is something to
+ * report (#1291): its tasks are unknown, so the answer is never `NO_REPLY` then.
  */
 export async function dueSummary(service: KnowledgeService, days: number, now = new Date()): Promise<string> {
   const today = isoDay(0, now);
-  const { tasks } = await service.tasks({ dueBefore: isoDay(days, now), now });
-  if (tasks.length === 0) return "NO_REPLY";
+  const { tasks, unavailableFolders } = await service.tasks({ dueBefore: isoDay(days, now), now });
+  const missing = missingFolderLines(unavailableFolders);
+  if (tasks.length === 0 && missing.length === 0) return "NO_REPLY";
   const blocked = (task: (typeof tasks)[number]) => task.status !== "blocked" ? "" : ` [blockiert${task.blockedBy ? `: ${task.blockedBy.replace(/\s+/g, " ")}` : ""}]`;
   const line = (task: (typeof tasks)[number]) => `• ${task.title}${task.assignee ? ` (${task.assignee})` : ""} – ${task.mapTitle}${task.due && task.due < today ? `, seit ${task.due}` : ""}${blocked(task)}`;
   const overdue = tasks.filter((task) => task.due! < today);
@@ -1000,6 +1002,7 @@ export async function dueSummary(service: KnowledgeService, days: number, now = 
     "📋 BloomMD-Aufgaben",
     ...(overdue.length ? ["", `Überfällig (${overdue.length}):`, ...overdue.map(line)] : []),
     ...(due.length ? ["", days === 0 ? `Heute fällig (${due.length}):` : `Fällig bis ${isoDay(days, now)} (${due.length}):`, ...due.map(line)] : []),
+    ...missing,
   ].join("\n");
 }
 
@@ -1009,8 +1012,9 @@ export async function dueSummary(service: KnowledgeService, days: number, now = 
  * `owner`. `NO_REPLY` when there is nothing, so a scheduled routine stays silent.
  */
 export async function staleSummary(service: KnowledgeService, days: number, now = new Date(), options: { withoutOwner?: boolean } = {}): Promise<string> {
-  const { stale, withoutOwner = [], unreadable = [] } = await service.stale({ days, now, withoutOwner: options.withoutOwner });
-  if (stale.length === 0 && withoutOwner.length === 0 && unreadable.length === 0) return "NO_REPLY";
+  const { stale, withoutOwner = [], unreadable = [], unavailableFolders } = await service.stale({ days, now, withoutOwner: options.withoutOwner });
+  const missing = missingFolderLines(unavailableFolders);
+  if (stale.length === 0 && withoutOwner.length === 0 && unreadable.length === 0 && missing.length === 0) return "NO_REPLY";
   const line = (entry: (typeof stale)[number]) => `• ${entry.title}${entry.scope ? ` (${entry.scope})` : ""} – ${entry.path}${entry.status ? `, ${entry.status}` : ""}, ${entry.daysOverdue > 0 ? `seit ${entry.review_by} (${entry.daysOverdue} ${entry.daysOverdue === 1 ? "Tag" : "Tage"} überfällig)` : entry.daysOverdue === 0 ? "heute abgelaufen" : `läuft ab ${entry.stale_after}`}`;
   const expired = stale.filter((entry) => entry.daysOverdue >= 0);
   const expiring = stale.filter((entry) => entry.daysOverdue < 0);
@@ -1020,5 +1024,6 @@ export async function staleSummary(service: KnowledgeService, days: number, now 
     ...(expiring.length ? ["", `Läuft in den nächsten ${days} ${days === 1 ? "Tag" : "Tagen"} ab (${expiring.length}):`, ...expiring.map(line)] : []),
     ...(withoutOwner.length ? ["", `Ohne owner (${withoutOwner.length}):`, ...withoutOwner.map((entry) => `• ${entry.title} – ${entry.path} (${entry.area})`)] : []),
     ...(unreadable.length ? ["", `Nicht lesbar (${unreadable.length}):`, ...unreadable.map((entry) => `• ${entry.title} – ${entry.path}, ${entry.field === "frontmatter" ? "Kopf (YAML) nicht lesbar" : `${entry.field}: ${entry.value!.replace(/\s+/g, " ")}`}`)] : []),
+    ...missing,
   ].join("\n");
 }

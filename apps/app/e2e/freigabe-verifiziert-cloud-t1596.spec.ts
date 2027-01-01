@@ -125,9 +125,13 @@ test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (
     let tokenId = "";
     try {
       // Der persönliche Workspace des neuen Kontos: kein zusätzlicher Aufruf von workspace-create (das Limit von 10 je Stunde teilen sich alle Specs des Jobs).
+      // Es entsteht beim ersten Zugriff des Kontos auf seine Karten; die Liste der Karten löst das aus.
+      expect((await owner.get("/api/mindmaps")).status()).toBe(200);
       const own = await owner.get("/api/workspaces");
       expect(own.status(), await own.text()).toBe(200);
-      const workspaceId = ((await own.json()) as { workspace: { id: string } }).workspace.id;
+      const workspace = ((await own.json()) as { workspace: { id: string } | null }).workspace;
+      expect(workspace, "persönlicher Workspace des neuen Kontos").not.toBeNull();
+      const workspaceId = workspace!.id;
       const issued = await owner.post("/api/account/access-tokens", { headers: { ...json.headers, ...clientAddressHeaders() }, data: { name: `T1596 ${run}`, agentName, scope: "write", workspaceIds: [workspaceId], expiresInDays: 1 } });
       expect(issued.status(), await issued.text()).toBe(201);
       const issuedBody = (await issued.json()) as { id: string; token: string };

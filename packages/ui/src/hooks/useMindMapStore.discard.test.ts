@@ -220,3 +220,30 @@ describe("discarding the unsaved edits of a cloud note (#1373)", () => {
     });
   }
 });
+
+describe("dropping the queue after the answer to a conflict dialog (#1419)", () => {
+  test("@t1419 the queued edits of this session are gone and do not come back", async () => {
+    seed("a");
+    await open("a");
+    await rename("alpha", "beantwortet");
+    await store().discardSync(true);
+    expect(storage.records.has("ws:a")).toBe(false);
+    await open("a");
+    expect(titles()).toEqual(["Alpha", "Beta"]);
+  });
+
+  test("@t1419 a queue that a second tab wrote is left alone", async () => {
+    seed("a");
+    await open("a");
+    await rename("alpha", "beantwortet");
+    const other = documentToYDoc(note("a"));
+    const base = Y.encodeStateAsUpdate(other);
+    yRenameNode(other, "beta", "zweiter Tab");
+    const secondTab = { state: Y.encodeStateAsUpdate(other), base, savedAt: 2 };
+    // Own write first, so that the second tab's record is the one found.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    storage.records.set("ws:a", secondTab);
+    await store().discardSync(true);
+    expect(storage.records.get("ws:a")).toEqual(secondTab);
+  });
+});

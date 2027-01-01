@@ -591,6 +591,11 @@ function HomeContent({
     /** The note the dialog was opened for, and its workspace. */
     workspaceId: string | null;
     documentId: string | undefined;
+    /** The edit revision `mine` was taken at, and the session it counts in: a rebuilt one starts over. */
+    revision: number;
+    /** Where `mine` was taken again later (#1564); without it `mine` is the one of the save. */
+    mineRevision?: number;
+    yDoc: unknown;
     /** A note of a folder opened in the browser: the file itself, not the server. */
     folder?: true;
   } | null>(null);
@@ -1013,7 +1018,7 @@ function HomeContent({
           await workspace.write(doc.filePath, mine);
         } catch (error) {
           if (!(error instanceof FolderFileChangedError)) throw error;
-          setConflict({ filename: doc.filePath, mine, theirs: error.theirs, theirVersion: null, workspaceId: null, documentId: doc.storage?.documentId, folder: true });
+          setConflict({ filename: doc.filePath, mine, theirs: error.theirs, theirVersion: null, workspaceId: null, documentId: doc.storage?.documentId, revision: savedRevision, yDoc: written, folder: true });
           return "blocked";
         }
         return saved();
@@ -1074,6 +1079,10 @@ function HomeContent({
             theirVersion: payload.conflict.version,
             workspaceId: doc.storage?.mode === "database" ? doc.storage.workspaceId : null,
             documentId: doc.storage?.documentId,
+            revision: savedRevision,
+            // The revision "mine" was taken at: an answer that stores it also settles that input (#1419).
+            mineRevision: onScreen() ? useMindMapStore.getState().editRevision : savedRevision,
+            yDoc: written,
           });
           return "blocked";
         }
@@ -1474,7 +1483,7 @@ function HomeContent({
 
   /** Cloud notes whose rename is under way. */
   const pendingRenamesRef = useRef<PendingRenames>(new Map());
-  const reload = useCallback(async (keepInput?: boolean) => {
+  const reload = useCallback(async (keepInput?: boolean, loaded?: () => Promise<void> | undefined) => {
     // Input made while the answer is on its way would be lost with the replaced document (#1247).
     const before = useMindMapStore.getState();
     const keepScreen = () => {
@@ -1521,9 +1530,16 @@ function HomeContent({
     // A rename of this note is under way: its answer settles the name, so nothing is joined under the old one.
     if (pendingRenamesRef.current.has(filename)) return showNotice(copy.reloadKept);
     if (keepScreen() || refusedForUnstoredInput()) return;
+    // No `await` between `loaded` and `setDocument`: input made there would be in neither.
+    const dropped = loaded?.();
     setDocument(doc);
+    // A queue that could not be removed stays; the note still has to sync again.
+    await dropped?.catch((error: unknown) => {
+      console.warn("[BloomMD] Settled edits could not be removed from the offline queue:", { error: error instanceof Error ? error.name : "unknown" });
+    });
     // The new document has no session, and the same note does not rerun the effect that joins (#1213).
-    // The conflict dialog passes no argument: it must not bring the discarded edits back.
+    // The conflict dialog passes an argument only for a cloud note, whose settled edits `loaded` drops
+    // first (#1419): otherwise it must not bring the discarded edits back.
     if (keepInput !== undefined) setSessionAttempt((attempt) => attempt + 1);
   }, [
     browserWorkspaceFiles,
@@ -3948,18 +3964,32 @@ function HomeContent({
             const { document: onScreen, yDoc, editRevision } = useMindMapStore.getState();
             const asked = askedAtRef.current;
             if (!pending.folder && onScreen && asked && asked.yDoc === yDoc && editRevision > asked.editRevision && stillChosen()) {
-              pending = { ...pending, mine: serializeToMarkdown(onScreen) };
+              pending = { ...pending, mine: serializeToMarkdown(onScreen), mineRevision: editRevision };
             }
+            // "mine" taken at this revision also holds the input made since the save: the answer settles it,
+            // so it must not arrive again from the queue (#1419, #1564). "Reload" stores nothing, so such
+            // input stays queued. Counted in revisions: the markdown carries the time it was written.
+            const settledRevision = resolution !== "reload" && pending.mineRevision === editRevision ? editRevision : pending.revision;
             // Asked again with what is on screen now: input made meanwhile must be part of "mine".
             const askAgain = (patch: Partial<typeof pending> = {}) => {
-              const open = useMindMapStore.getState().document;
-              setConflict({ ...pending, ...patch, mine: stillChosen() && open ? serializeToMarkdown(open) : pending.mine });
+              const { document: open, editRevision: now } = useMindMapStore.getState();
+              const taken = stillChosen() && open ? { mine: serializeToMarkdown(open), mineRevision: now } : {};
+              setConflict({ ...pending, ...patch, ...taken });
             };
             const showStored = async () => {
               if (!stillChosen()) return;
               const current = useMindMapStore.getState().document;
               const rejoinFile = Boolean(syncUrl && current && !current.storage && !isLocalDoc(current, browserWorkspaceFiles));
-              if (!rejoinFile || !current) return reload();
+              if (!rejoinFile || !current) {
+                // What the dialog showed is settled now: its queued edits must not arrive a second time
+                // at the next join (#1419). Input made since, also while the note is loading, is in none
+                // of the answers, so then the queue stays. Asked only when the note is there.
+                const dropSettled = () => {
+                  const now = useMindMapStore.getState();
+                  return now.yDoc === pending.yDoc && now.editRevision === settledRevision ? now.discardSync(true) : undefined;
+                };
+                return current?.storage?.mode === "database" ? reload(false, dropSettled) : reload();
+              }
               // Loaded first: the queued edits are only dropped once the chosen version is here.
               const stored = await loadMindmap(currentFileRef.current || current.filePath).catch(() => null);
               if (!stored) return askAgain();

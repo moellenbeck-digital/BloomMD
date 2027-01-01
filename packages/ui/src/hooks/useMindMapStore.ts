@@ -159,7 +159,8 @@ interface MindMapState {
   /** Such a note shows the state of the room, which is not what its file held when it was loaded. */
   screenFromRoom: boolean;
   /** Leaves the room and drops the queued edits of this note: the user chose another version. */
-  discardSync: () => Promise<void>;
+  /** `onlyOwn` keeps a queue that holds edits this session does not know (#1419). */
+  discardSync: (onlyOwn?: boolean) => Promise<void>;
   /** The session `discardSync` would drop, with its queue: the open one, or the one left for this note. */
   sessionToDrop: () => SyncProvider | null;
   /**
@@ -591,7 +592,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     return syncProvider ?? (leftSession && leftSession.doc === yDoc ? leftSession.provider : null);
   },
 
-  discardSync: async () => {
+  discardSync: async (onlyOwn) => {
     leaveCount += 1;
     connectEpoch += 1;
     const { syncProvider, yDoc } = get();
@@ -600,7 +601,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     leftSession = null;
     loadedState = null;
     set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], offlinePending: false });
-    await provider?.discardAndDestroy();
+    await provider?.discardAndDestroy(onlyOwn);
   },
 
   replaceStuckSession: (stored) => {

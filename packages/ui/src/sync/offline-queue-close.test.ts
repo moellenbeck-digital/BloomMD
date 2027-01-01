@@ -263,6 +263,52 @@ describe("#1564: input right before the tab closes", () => {
     expect([...pages.data.keys()]).toEqual([]);
   });
 
+  // The discard after the dialog reads the queue and then removes it; another tab closes in between.
+  for (const left of [false, true]) {
+    test(`discarding own edits keeps input another tab stored between the read and the removal (${left ? "left waiting" : "settled"})`, async () => {
+      const pages = closablePages();
+      const mine = pages.page().storage;
+      const { provider, doc } = await session(mine, false);
+      yRenameNode(doc, "alpha", "Mine");
+      provider.flushQueue();
+      await tasks();
+      const second = pages.page();
+      // The second tab has restored the queue, so what it writes holds the edits of the first.
+      const restored = (await second.storage.load("k"))!;
+      const theirs = docFromRecord(restored);
+      yRenameNode(theirs, "beta", "Other tab");
+      const record = { ...restored, state: Y.encodeStateAsUpdate(theirs), savedAt: restored.savedAt + 1 };
+      const load = mine.load.bind(mine);
+      mine.load = async (key) => {
+        const read = await load(key);
+        const written = second.storage.saveIfContained(key, record);
+        if (!left) await written;
+        else {
+          await microtasks();
+          second.close();
+        }
+        return read;
+      };
+
+      await provider.discardAndDestroy(true);
+
+      expect(titleIn(await pages.page().storage.load("k"), "beta")).toBe("Other tab");
+    });
+  }
+
+  test("discarding own edits removes the queue when no other tab wrote", async () => {
+    const pages = closablePages();
+    const { storage } = pages.page();
+    const { provider, doc } = await session(storage, false);
+    yRenameNode(doc, "alpha", "Mine");
+    provider.flushQueue();
+    await tasks();
+
+    await provider.discardAndDestroy(true);
+
+    expect([...pages.data.keys()]).toEqual([]);
+  });
+
   test("the memory storage refuses the same write", async () => {
     const storage = createMemoryOfflineStorage();
     await storage.save("k", otherTabRecord());

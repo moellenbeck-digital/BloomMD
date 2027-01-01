@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Request } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page, type Request } from "@playwright/test";
 
 /**
  * Ticket #74 — eigene Farbthemen (Oberflächentests des Testers, alle Fälle tragen @t74).
@@ -12,8 +12,12 @@ import { expect, test, type Page, type Request } from "@playwright/test";
  * `--color-bloom` und den berechneten Hintergrund/Text von <body>, nicht über einen Pixelvergleich.
  *
  * Testdaten: ein Konto `e2e-t74-…@bloommd.local` (Testmodus-Sitzung; `POST /api/account/delete` antwortet dort mit 401,
- * eine Löschung ist nicht möglich — wie bei den übrigen Specs). Karten werden nicht angelegt (das Dev-System speichert im Dateimodus und lehnt `POST /api/mindmaps` mit 500 ab); die Sichtprüfung
- * nutzt die vorhandene Beispielkarte „TypeScript Basics“ nur lesend.
+ * eine Löschung ist nicht möglich — wie bei den übrigen Specs) und eine eigene Testkarte `t74-<RUN_ID>.md` mit
+ * bekannter Wurzel und einem Kindknoten (#1555). Sie entsteht einmal je Lauf in `beforeAll` per `POST /api/mindmaps`
+ * (auf dem Testsystem wie bei #1554 möglich) und wird in `afterAll` gelöscht, auch wenn der Lauf fehlschlägt.
+ * Die Spec hängt damit nicht mehr an der gemeinsamen Beispielkarte `typescript-basics.md`, die im Datenverzeichnis
+ * des Testsystems fehlen kann. Der Titel ist in allen Fällen gleich, sonst passen die Fund-Schlüssel (`keyOf`)
+ * zwischen Referenz und Vorlagen nicht zusammen.
  */
 
 const PASSWORD = "Testpass12345";
@@ -22,7 +26,10 @@ const SAME_ORIGIN_HEADERS = { Origin: BASE_URL };
 const STORAGE_KEY = "bloommd-theme-custom";
 const RUN_ID = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const EMAIL = `e2e-t74-${RUN_ID}@bloommd.local`;
-const MAP_TITLE = "TypeScript Basics";
+const MAP_FILENAME = `t74-${RUN_ID}.md`;
+const MAP_TITLE = `T74 Testkarte ${RUN_ID}`;
+const MAP_CHILD_TITLE = "T74 Kindknoten";
+let api: APIRequestContext | undefined;
 
 const PRESETS = {
   ocean: { name: "Ocean", base: "light", accent: "#0B5FA5", surface: "#F4F8FB", ink: "#12202B" },
@@ -37,15 +44,49 @@ test.use({ locale: "de-DE" });
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async ({ playwright }) => {
-  const api = await playwright.request.newContext({ baseURL: BASE_URL });
+  api = await playwright.request.newContext({ baseURL: BASE_URL });
   const signup = await api.post("/api/auth/signup", {
     headers: SAME_ORIGIN_HEADERS,
     form: { name: "E2E T74", email: EMAIL, password: PASSWORD, acceptTerms: "1", next: "/app" },
     maxRedirects: 0,
   });
   expect(signup.status()).toBe(303);
-  await api.dispose();
+  // Eigene Testkarte mit bekannter Wurzel und Kindknoten (#1555), Sitzung vom Signup.
+  const now = new Date().toISOString();
+  const markdown = [
+    "---",
+    `title: ${MAP_TITLE}`,
+    `id: ${MAP_FILENAME.replace(/[^a-z0-9]/gi, "-")}`,
+    `created: "${now}"`,
+    `updated: "${now}"`,
+    "tags:",
+    "  - e2e",
+    "layout:",
+    "  direction: LR",
+    "---",
+    "",
+    `# ${MAP_TITLE}`,
+    "",
+    `## ${MAP_CHILD_TITLE}`,
+  ].join("\n");
+  const created = await api.post("/api/mindmaps", { headers: SAME_ORIGIN_HEADERS, data: { filename: MAP_FILENAME, markdown } });
+  expect(created.ok(), `POST /api/mindmaps für die Testkarte: HTTP ${created.status()}`).toBe(true);
 });
+
+test.afterAll(async () => {
+  // Auch bei einem Fehlschlag aufräumen; ein Fehler beim Löschen verdeckt das Testergebnis nicht.
+  await api?.delete(`/api/mindmaps/${encodeURIComponent(MAP_FILENAME)}`, { headers: SAME_ORIGIN_HEADERS }).catch(() => undefined);
+  await api?.dispose().catch(() => undefined);
+  api = undefined;
+});
+
+/** Öffnet die eigene Testkarte über die Dateiliste und wartet auf ihre Wurzel. */
+async function openTestMap(page: Page) {
+  await page.getByTitle(/Open file browser|Datei-Browser/).click();
+  await expect(page.getByTestId("file-drawer")).toBeVisible();
+  await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${MAP_FILENAME}"]`).click();
+  await expect(page.locator(`[data-testid="mindmap-node"][data-node-label="${MAP_TITLE}"]`).first()).toBeVisible();
+}
 
 async function login(page: Page) {
   await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));
@@ -496,7 +537,8 @@ async function walkViews(page: Page, label: string, dark: boolean, testInfo: imp
     for (const finding of await scanReadability(page, dark)) findings.push({ ...finding, view });
   };
 
-  // Arbeitsbereich mit geöffneter Beispielkarte.
+  // Arbeitsbereich mit geöffneter eigener Testkarte.
+  await openTestMap(page);
   await check("arbeitsbereich");
 
   // Befehlspalette mit Treffer.
@@ -509,7 +551,7 @@ async function walkViews(page: Page, label: string, dark: boolean, testInfo: imp
   await expect(page.getByTestId("command-palette-input")).toBeHidden();
 
   // Knoten gewählt + Aktionsleiste, dann Editor.
-  const root = page.locator('[data-testid="mindmap-node"][data-node-label="TypeScript"]').first();
+  const root = page.locator(`[data-testid="mindmap-node"][data-node-label="${MAP_TITLE}"]`).first();
   await expect(root).toBeVisible();
   await root.click();
   await expect(page.getByTestId("node-action-open-editor")).toBeVisible();
@@ -546,7 +588,7 @@ const keyOf = (f: Finding & { view: string }) => `${f.view}|${f.kind}|${f.key}`;
 
 // Referenz: dieselben Ansichten ohne eigenes Theme. Was dort schon auffällt, geht nicht auf das Ticket zurück.
 for (const base of ["light", "dark"] as const) {
-  test(`Kriterium 11: Referenz Standard-Theme ${base === "light" ? "hell" : "dunkel"} (ohne eigenes Theme) @t74`, async ({ page }, testInfo) => {
+  test(`Kriterium 11: Referenz Standard-Theme ${base === "light" ? "hell" : "dunkel"} (ohne eigenes Theme) @t74 @t1555`, async ({ page }, testInfo) => {
     test.setTimeout(120_000);
     await page.addInitScript((value) => window.localStorage.setItem("bloommd-theme", value), base);
     await login(page);

@@ -1,0 +1,209 @@
+/**
+ * Ticket #1596 — der Owner gibt Karten in der Cloud frei und markiert sie damit als geprüft: `agent context` lädt sie danach.
+ * Alle Fälle tragen @t1596.
+ *
+ *  K1 Ein Agent (Recht `write` im Bereich Team/ops) legt die Startseite (Wissens-Frontmatter, `freigabe: zur-freigabe`), eine Skill-Karte
+ *     ganz ohne Wissens-Frontmatter und eine Karte an, auf der er sich selbst verifiziert hat. Die Startseite verlinkt beide Karten.
+ *     `agent context` liefert noch nichts: `startseite_nicht_freigegeben (nicht_verifiziert)`.
+ *  K2 Der Agent kann weder freigeben (`POST /api/knowledge-release` mit Token: 403 `nur_menschen`) noch sich selbst verifizieren
+ *     (`freigabe: freigegeben` im eigenen Text bleibt `zur-freigabe`).
+ *  K3 Der Owner gibt die Startseite in `/freigabe` frei; `agent context` liefert sie, die Skill-Karte und die selbst verifizierte Karte
+ *     nur als Hinweis.
+ *  K4 Der Owner öffnet die Skill-Karte (ohne Wissens-Frontmatter) in der Map-Ansicht, klickt „Freigeben“ und sieht den Stand „freigegeben“,
+ *     ohne Fehlermeldung „keine Wissens-Map“. Im Dokument stehen `status: stable`, ein `verified`-Eintrag mit dem Namen des Owners und die Freigabe.
+ *  K5 `agent context` liefert Startseite und Skill-Karte als `karten`; die selbst verifizierte Karte bleibt ein Hinweis und wird nicht geladen.
+ *
+ * Läuft wie die anderen Cloud-Fälle mit eigener App und Postgres (`bun run test:e2e:agent-gate`, `playwright.agent-gate-t599.config.ts`).
+ * Alle Testdaten entstehen über die API und werden am Ende entfernt (Token widerrufen, Konto gelöscht; Workspace und Karten gehen mit).
+ * Dass eine freigegebene Karte nach einer Textänderung wieder nur Hinweis ist, belegen die Bun-Tests (`agent-context.test.ts`, `knowledge-release.test.ts`).
+ */
+import { expect, request as playwrightRequest, test, type APIRequestContext } from "@playwright/test";
+import { spawnSync } from "node:child_process";
+import { latestLink } from "./fixtures/mail-outbox";
+import { clientAddressHeaders } from "./fixtures/client-address";
+import { WIKI_CLI } from "./learnings-w0-paths";
+
+const PASSWORD = "Testpass12345";
+const API_ORIGIN = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${process.env.PLAYWRIGHT_AGENT_GATE_PORT ?? "3599"}`;
+const json = { headers: { Origin: API_ORIGIN, "Content-Type": "application/json" } };
+
+const START_FILE = "Team › ops – Übersicht.md";
+const SKILL_FILE = "Team › ops – Skill.md";
+const SELF_FILE = "Team › ops – Selbst.md";
+
+const START = [
+  "---",
+  "title: Übersicht",
+  "type: team-bereich",
+  "owner: chief-of-staff",
+  "review_by: 2099-01-01",
+  "source: E2E Ticket 1596",
+  'freigabe: "zur-freigabe"',
+  "---",
+  "# Übersicht",
+  "",
+  "## Startwissen",
+  "",
+  "Vor jeder Arbeit die Skill-Karte lesen: [[Team › ops – Skill]]",
+  "",
+  "Nicht laden, vom Agenten selbst geprüft: [[Team › ops – Selbst]]",
+  "",
+].join("\n");
+
+/** Ganz ohne Frontmatter: keine Wissens-Map. */
+const SKILL = ["# Skill", "", "## Regel", "", "Erst lesen, dann handeln.", ""].join("\n");
+
+const selfVerified = (agentName: string) =>
+  [
+    "---",
+    "title: Selbst",
+    "type: skill",
+    "status: bestätigt",
+    "owner: chief-of-staff",
+    "review_by: 2099-01-01",
+    "source: E2E Ticket 1596",
+    "verified:",
+    `  - by: ${agentName}`,
+    '    at: "2026-12-01"',
+    '    content_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000000"',
+    'freigabe: "freigegeben"',
+    "---",
+    "# Selbst",
+    "",
+    "## Regel",
+    "",
+    "Ich habe mich selbst geprüft.",
+    "",
+  ].join("\n");
+
+interface Run {
+  code: number;
+  stdout: string;
+  stderr: string;
+  json: Record<string, any>;
+}
+
+/** `agent context` gegen die Cloud mit dem Token des Agenten. */
+function agentContext(token: string, workspaceId: string): Run {
+  const env: NodeJS.ProcessEnv = { ...process.env, BLOOMMD_TOKEN: token };
+  delete env.BLOOMMD_AGENT_KEY;
+  const result = spawnSync("bun", [WIKI_CLI, "agent", "context", "--bereich", "Team/ops", "--cloud", API_ORIGIN, "--workspace", workspaceId], { encoding: "utf8", env, timeout: 90_000 });
+  if (result.error) throw result.error;
+  let parsed: Record<string, any> = {};
+  try {
+    parsed = JSON.parse(result.stdout) as Record<string, any>;
+  } catch {
+    // Ausgaben ohne JSON bleiben in stdout.
+  }
+  return { code: result.status ?? -1, stdout: result.stdout, stderr: result.stderr, json: parsed };
+}
+
+const paths = (list: Array<{ pfad: string }> | undefined) => (list ?? []).map((entry) => entry.pfad);
+
+test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (Cloud)", () => {
+  // The first visit of a page compiles it under `next dev`.
+  test.setTimeout(300_000);
+
+  test("@t1596 Agent schlägt vor, Owner gibt in /freigabe und an der Karte frei, agent context liefert beide; der Agent verifiziert sich nicht selbst", async ({ page, request }) => {
+    const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const email = `e2e-t1596-${run}@bloommd.local`;
+    const teamName = `Team T1596 ${run}`;
+    const agentName = `chief-of-staff-${run}`;
+
+    const from = clientAddressHeaders();
+    const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN, ...from }, form: { name: "T1596 Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
+    expect(signup.status()).toBe(303);
+    expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
+    await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
+    await page.route("**/api/auth/verify-email*", (route) => route.continue({ headers: { ...route.request().headers(), ...from } }));
+    await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
+
+    await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));
+    const loggedIn = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN, ...from }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+    expect(loggedIn.status(), "Login-Antwort").toBe(303);
+    const owner = page.request;
+    const agentApi: APIRequestContext = await playwrightRequest.newContext({ baseURL: API_ORIGIN });
+    let tokenId = "";
+    try {
+      const created = await owner.post("/api/workspaces", { ...json, data: { name: teamName } });
+      expect(created.status(), await created.text()).toBe(201);
+      const workspaceId = ((await created.json()) as { workspace: { id: string } }).workspace.id;
+      const issued = await owner.post("/api/account/access-tokens", { headers: { ...json.headers, ...clientAddressHeaders() }, data: { name: `T1596 ${run}`, agentName, scope: "write", workspaceIds: [workspaceId], expiresInDays: 1 } });
+      expect(issued.status(), await issued.text()).toBe(201);
+      const issuedBody = (await issued.json()) as { id: string; token: string };
+      tokenId = issuedBody.id;
+      const rights = await owner.put(`/api/workspaces/${workspaceId}/agent-rights`, { ...json, data: { tokenId, access: "kein", areas: { "Team/ops": "write" } } });
+      expect(rights.status(), await rights.text()).toBe(200);
+      const agentHeaders = { Authorization: `Bearer ${issuedBody.token}`, "X-BloomMD-Workspace-ID": workspaceId, "Content-Type": "application/json" };
+
+      // K1: der Agent legt Startseite, Skill-Karte und die selbst verifizierte Karte an.
+      const put = async (filename: string, markdown: string) => {
+        const answer = await agentApi.post("/api/mindmaps", { headers: agentHeaders, data: { filename, markdown } });
+        expect(answer.status(), await answer.text()).toBe(201);
+        return ((await answer.json()) as { filePath: string }).filePath.split(/[\\/]/).pop();
+      };
+      expect(await put("Team/ops/Übersicht.md", START)).toBe(START_FILE);
+      expect(await put("Team/ops/Skill.md", SKILL)).toBe(SKILL_FILE);
+      expect(await put("Team/ops/Selbst.md", selfVerified(agentName))).toBe(SELF_FILE);
+      const before = agentContext(issuedBody.token, workspaceId);
+      expect(before.code, before.stdout + before.stderr).toBe(1);
+      expect(before.json).toMatchObject({ ok: false, code: "startseite_nicht_freigegeben", grund: "nicht_verifiziert" });
+
+      // K2: der Agent gibt nicht frei und verifiziert sich nicht selbst.
+      const byToken = await agentApi.post("/api/knowledge-release", { headers: { ...agentHeaders, Origin: API_ORIGIN }, data: { filename: START_FILE, action: "freigeben" } });
+      expect(byToken.status(), "Token gibt nicht frei").toBe(403);
+      expect(await byToken.json()).toMatchObject({ code: "nur_menschen" });
+      const selfRead = await agentApi.get(`/api/mindmaps/${encodeURIComponent(SELF_FILE)}`, { headers: agentHeaders });
+      expect(selfRead.status()).toBe(200);
+      const selfFrontmatter = JSON.stringify(((await selfRead.json()) as { frontmatter: unknown }).frontmatter);
+      expect(selfFrontmatter, "die eigene Freigabe des Agenten wird zur Anfrage").toContain("zur-freigabe");
+      expect(selfFrontmatter).not.toContain('"freigegeben"');
+
+      // K3: der Owner gibt die Startseite in /freigabe frei.
+      await page.context().addCookies([{ name: "bloommd_workspace", value: workspaceId, url: API_ORIGIN }]);
+      await page.goto("/freigabe");
+      const item = page.getByTestId("release-item").filter({ hasText: "Übersicht" });
+      await expect(item).toHaveCount(1, { timeout: 120_000 });
+      await expect(item.getByTestId("release-approve")).toBeEnabled();
+      await item.getByTestId("release-approve").click();
+      await expect(page.getByTestId("release-notice")).toBeVisible();
+      await expect(page.getByTestId("release-item").filter({ hasText: "Übersicht" })).toHaveCount(0);
+      const half = agentContext(issuedBody.token, workspaceId);
+      expect(half.code, half.stdout + half.stderr).toBe(0);
+      expect(paths(half.json.karten), "nur die freigegebene Startseite wird geladen").toEqual([START_FILE]);
+      expect(paths(half.json.hinweise)).toEqual(expect.arrayContaining([SKILL_FILE, SELF_FILE]));
+
+      // K4: der Owner gibt die Skill-Karte ohne Wissens-Frontmatter an der Karte frei.
+      await page.goto("/app");
+      await expect(page.locator("#mindmap-canvas")).toBeVisible();
+      await page.getByTitle(/Open file browser|Datei-Browser/).click();
+      await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${SKILL_FILE}"]`).press("Enter");
+      await expect(page.locator(`[data-testid="mindmap-tab"][data-filename="${SKILL_FILE}"]`)).toBeVisible();
+      const banner = page.getByTestId("knowledge-release-banner");
+      await expect(banner).toBeVisible({ timeout: 60_000 });
+      await banner.getByTestId("knowledge-release-approve").click();
+      await expect(page.getByTestId("knowledge-release-state")).toContainText("Stand: freigegeben");
+      await expect(page.getByTestId("knowledge-release-error")).toHaveCount(0);
+      await expect(page.getByText("keine Wissens-Map")).toHaveCount(0);
+      const stored = await owner.get(`/api/mindmaps/${encodeURIComponent(SKILL_FILE)}?workspace=${workspaceId}`);
+      expect(stored.status()).toBe(200);
+      const written = JSON.stringify(((await stored.json()) as { frontmatter: unknown }).frontmatter);
+      expect(written).toContain("stable");
+      expect(written).toContain("verified");
+      expect(written).toContain("T1596 Owner");
+      expect(written).toContain("freigegeben");
+
+      // K5: agent context liefert beide Karten; die selbst verifizierte bleibt Hinweis.
+      const after = agentContext(issuedBody.token, workspaceId);
+      expect(after.code, after.stdout + after.stderr).toBe(0);
+      expect(paths(after.json.karten)).toEqual([START_FILE, SKILL_FILE]);
+      expect(paths(after.json.hinweise)).toEqual([SELF_FILE]);
+    } finally {
+      await agentApi.dispose().catch(() => undefined);
+      if (tokenId) await owner.delete("/api/account/access-tokens", { ...json, data: { tokenId }, timeout: 20_000 }).catch(() => undefined);
+      const removed = await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN, ...from }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+      // Soft: a leftover account on the test system must be visible, without hiding the error of the case itself.
+      expect.soft(decodeURIComponent(removed?.headers().location ?? ""), `Aufräumen: Konto gelöscht (Status ${removed?.status() ?? "keine Antwort"}; Limit: 5 Löschungen je Stunde und IP)`).toContain("account=deleted");
+    }
+  });
+});

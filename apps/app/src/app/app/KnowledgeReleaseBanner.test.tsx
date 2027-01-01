@@ -18,7 +18,7 @@ if (!hadWindow) {
 const GLOBALS = ["window", "document", "navigator", "HTMLElement", "Node", "Event", "fetch", "IS_REACT_ACT_ENVIRONMENT"] as const;
 const FILE = "Team › ops – Karte.md";
 
-const waiting: ReleaseStatusView = { filename: FILE, wissens: true, freigabe: "zur-freigabe", verifiziert: false, darfFreigeben: true };
+const waiting: ReleaseStatusView = { filename: FILE, wissens: true, karte: true, freigabe: "zur-freigabe", verifiziert: false, darfFreigeben: true };
 const released: ReleaseStatusView = { ...waiting, freigabe: "freigegeben", verifiziert: true };
 
 let window: Window;
@@ -93,7 +93,7 @@ describe("KnowledgeReleaseBanner (#1596)", () => {
     state = { ...waiting, darfFreigeben: false, grund: "selbstfreigabe" };
     await show();
     expect(document.body.textContent).toBe("");
-    state = { ...waiting, wissens: false };
+    state = { ...waiting, wissens: false, karte: false };
     await show("Andere.md");
     expect(document.body.textContent).toBe("");
     state = released;

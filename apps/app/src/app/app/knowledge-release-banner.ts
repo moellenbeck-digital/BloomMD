@@ -4,6 +4,7 @@ import type { AppLocale } from "../../lib/locale";
 export interface ReleaseStatusView {
   filename: string;
   wissens: boolean;
+  karte: boolean;
   freigabe: "entwurf" | "zur-freigabe" | "freigegeben" | "abgelehnt";
   verifiziert: boolean;
   darfFreigeben: boolean;
@@ -18,16 +19,16 @@ export function releaseStatusUrl(filename: string, workspaceId: string | null): 
 
 /** A card that agents cannot load yet: waiting or still a draft, or released before people signed it off (no `verified` for this text). */
 export function needsPersonRelease(status: ReleaseStatusView): boolean {
-  if (!status.wissens) return false;
+  if (!status.karte) return false;
   return status.freigabe === "zur-freigabe" || status.freigabe === "entwurf" || (status.freigabe === "freigegeben" && !status.verifiziert);
 }
 
 /**
  * What the map shows: the button for a person who may release it, or the state "released" right after that person did.
- * Nothing else: most maps are plain notes, and someone who may not release sees nothing to press.
+ * Nothing else: most maps are plain notes (no `karte`), and someone who may not release sees nothing to press.
  */
 export function releaseBannerMode(status: ReleaseStatusView | null, releasedHere: boolean): ReleaseBannerMode | null {
-  if (!status || !status.wissens) return null;
+  if (!status || !status.karte) return null;
   if (needsPersonRelease(status)) return status.darfFreigeben ? "freigeben" : null;
   return releasedHere && status.freigabe === "freigegeben" ? "freigegeben" : null;
 }
@@ -35,6 +36,7 @@ export function releaseBannerMode(status: ReleaseStatusView | null, releasedHere
 export const releaseBannerCopy = {
   de: {
     waiting: "Diese Karte wartet auf Freigabe.",
+    draft: "Diese Karte ist noch nicht freigegeben. Agenten laden sie erst nach der Freigabe.",
     unverified: "Diese Karte ist freigegeben, aber noch nicht von einem Menschen geprüft. Agenten laden sie erst danach.",
     approve: "Freigeben",
     approving: "Wird gespeichert …",
@@ -49,6 +51,7 @@ export const releaseBannerCopy = {
   },
   en: {
     waiting: "This card is waiting for release.",
+    draft: "This card is not released yet. Agents load it only after the release.",
     unverified: "This card is released, but no person has checked it yet. Agents load it only after that.",
     approve: "Release",
     approving: "Saving …",

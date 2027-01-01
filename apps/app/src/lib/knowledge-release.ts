@@ -107,8 +107,13 @@ export async function releaseQueue(files: ReleaseFiles, area: string, human: Rel
 
 export interface ReleaseStatus {
   filename: string;
-  /** False for a plain map without knowledge fields: nothing is shown on it. */
+  /** The map has knowledge fields (`isKnowledgeMap`). */
   wissens: boolean;
+  /**
+   * A card that agents can load: a knowledge map, or a plain map in a Team area (agent context reads `Team/<name>`). Only for a card the
+   * map offers the release; the plain notes of a workspace do not.
+   */
+  karte: boolean;
   freigabe: KnowledgeReleaseState;
   /** The newest `verified` entry matches the text as it stands (what agent context asks for). */
   verifiziert: boolean;
@@ -129,11 +134,13 @@ export async function releaseStatus(files: ReleaseFiles, filename: string, human
   } catch {
     verifiziert = false;
   }
-  const base = { filename, wissens, freigabe, verifiziert };
-  if (!wissens) return { ...base, darfFreigeben: false };
+  const area = releaseAreaOf(filename);
+  const karte = wissens || area.split("/")[0]?.trim().toLowerCase() === "team";
+  const base = { filename, wissens, karte, freigabe, verifiziert };
+  if (!karte) return { ...base, darfFreigeben: false };
   let reviewers: string[] | null;
   try {
-    reviewers = await reviewersOf(files, await files.list(), releaseAreaOf(filename));
+    reviewers = await reviewersOf(files, await files.list(), area);
   } catch (error) {
     // An invalid list switches nobody on.
     if (!(error instanceof KnowledgeReviewersError)) throw error;

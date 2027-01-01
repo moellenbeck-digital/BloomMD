@@ -85,7 +85,7 @@ function BannerOfMap({ filename, workspaceId, revision, locale }: KnowledgeRelea
   if (mode !== "freigeben" || !status) return null;
   return (
     <div data-testid="knowledge-release-banner" data-state={status.freigabe} className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--color-border)] bg-[var(--color-surface-raised)] px-4 py-1.5 text-xs text-[var(--color-ink-muted)]">
-      <span data-testid="knowledge-release-text">{status.freigabe === "freigegeben" ? copy.unverified : copy.waiting}</span>
+      <span data-testid="knowledge-release-text">{status.freigabe === "freigegeben" ? copy.unverified : status.freigabe === "entwurf" ? copy.draft : copy.waiting}</span>
       <button
         type="button"
         data-testid="knowledge-release-approve"

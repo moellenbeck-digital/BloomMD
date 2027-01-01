@@ -4,7 +4,7 @@ import { firstFailureTrace, nextServerCommand } from "./playwright-server";
 
 /**
  * `agent gate start` and `agent gate finish` in the cloud (#599 K6, #600 K7), local stage: real database, real auth (no auth bypass), a real agent token.
- * Only `agent-gate-start-cloud-t599.spec.ts`, `agent-gate-finish-cloud-t600.spec.ts` `team-init-cloud-t743.spec.ts` (`agent team init` in the cloud, #743) `palette-inhaltssuche-cloud-t835.spec.ts` (read boundary of the command palette, #835) `knoten-kommentare-t469.spec.ts` (comments on nodes, #469) and `cross-map-save-target-t882.spec.ts` (save target after switching maps, #882; also in the default suite) and `remote-mcp-t1301.spec.ts` (remote MCP at `/mcp`, #1301) run here. It reads the app from `PLAYWRIGHT_BASE_URL`, which this config
+ * Only `agent-gate-start-cloud-t599.spec.ts`, `agent-gate-finish-cloud-t600.spec.ts` `team-init-cloud-t743.spec.ts` (`agent team init` in the cloud, #743) `palette-inhaltssuche-cloud-t835.spec.ts` (read boundary of the command palette, #835) `knoten-kommentare-t469.spec.ts` (comments on nodes, #469) and `cross-map-save-target-t882.spec.ts` (save target after switching maps, #882; also in the default suite) `freigabe-verifiziert-cloud-t1596.spec.ts` (release by the owner signs the card off, #1596) and `remote-mcp-t1301.spec.ts` (remote MCP at `/mcp`, #1301) run here. It reads the app from `PLAYWRIGHT_BASE_URL`, which this config
  * sets to its own local server.
  *
  * Needs a migrated throwaway Postgres: `PLAYWRIGHT_AGENT_GATE_DATABASE_URL` (or `DATABASE_URL`), after `bun run db:migrate`
@@ -41,7 +41,7 @@ process.env.PLAYWRIGHT_NODE_HEAP_MB = process.env.PLAYWRIGHT_NODE_HEAP_MB ?? "92
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /(agent-gate-(start-cloud-t599|finish-cloud-t600)|agent-bereich-unbekannt-t1297|agent-vorschlaege-sichtbar-t1298|agent-karte-doppelt-409-t1310|team-init-cloud-t743|palette-inhaltssuche-cloud-t835|knoten-kommentare-t469|cross-map-save-target-t882|remote-mcp-t1301)\.spec\.ts/,
+  testMatch: /(agent-gate-(start-cloud-t599|finish-cloud-t600)|agent-bereich-unbekannt-t1297|agent-vorschlaege-sichtbar-t1298|agent-karte-doppelt-409-t1310|team-init-cloud-t743|palette-inhaltssuche-cloud-t835|knoten-kommentare-t469|cross-map-save-target-t882|remote-mcp-t1301|freigabe-verifiziert-cloud-t1596)\.spec\.ts/,
   // Generous waits: they were set for `next dev`, which compiles a route on its first request (CI run of #662).
   timeout: 300_000,
   expect: { timeout: 60_000 },

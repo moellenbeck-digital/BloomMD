@@ -157,7 +157,7 @@ describe("releaseStatus (#1596)", () => {
   const signed = (markdown: string) => applyKnowledgeRelease(markdown, { kind: "freigeben", by: "Max", at: "2026-12-08", verify: true });
 
   test("a card that waits: the person may release it, and it is not signed off", async () => {
-    expect(await releaseStatus(filesOf({ [name]: waiting("Karte") }), name, max)).toEqual({ filename: name, wissens: true, freigabe: "zur-freigabe", verifiziert: false, darfFreigeben: true });
+    expect(await releaseStatus(filesOf({ [name]: waiting("Karte") }), name, max)).toEqual({ filename: name, wissens: true, karte: true, freigabe: "zur-freigabe", verifiziert: false, darfFreigeben: true });
   });
 
   test("released by a person: freigegeben and verified; after a text change it waits again and the sign-off does not match", async () => {
@@ -180,9 +180,11 @@ describe("releaseStatus (#1596)", () => {
     expect(await releaseStatus(filesOf(broken), name, max)).toMatchObject({ darfFreigeben: false });
   });
 
-  test("a plain map is no knowledge card and a missing map is null", async () => {
+  test("a plain map in a Team area is a card the person may release; a plain note elsewhere is none; a missing map is null", async () => {
+    const card = "Team › ops – Übersicht.md";
+    expect(await releaseStatus(filesOf({ [card]: "# Übersicht\n\nText.\n" }), card, max)).toEqual({ filename: card, wissens: false, karte: true, freigabe: "entwurf", verifiziert: false, darfFreigeben: true });
     const note = "Notiz.md";
-    expect(await releaseStatus(filesOf({ [note]: "# Notiz\n\nText.\n" }), note, max)).toMatchObject({ wissens: false, darfFreigeben: false });
+    expect(await releaseStatus(filesOf({ [note]: "# Notiz\n\nText.\n" }), note, max)).toMatchObject({ wissens: false, karte: false, darfFreigeben: false });
     expect(await releaseStatus(filesOf({}), "Gibt es nicht.md", max)).toBeNull();
   });
 });

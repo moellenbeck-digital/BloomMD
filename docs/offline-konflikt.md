@@ -44,6 +44,19 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
   (`yRepairTree`). Der CRDT-Merge nimmt jeden Knoteneintrag samt Kinderliste von nur einer Seite;
   die Einträge passen dann nicht immer zusammen. Ein neu angelegter Knoten, der so in keiner Liste
   steht, wird wieder eingetragen. Gelöschte Knoten werden nicht wieder eingetragen.
+- Ein nicht gelöschter Knoten, dessen Elternknoten die andere Seite gelöscht hat (verschoben oder neu
+  angelegt darunter), bleibt samt Unterbaum sichtbar (Ticket 1582). Er steht unter dem ersten noch
+  sichtbaren Vorfahren, gesucht im zusammengeführten Stand, dann im Stand des Raums, dann in dem des
+  Geräts, sonst unter der Wurzel. Wurde er auf dem Gerät verschoben, ist das meist nahe seinem alten
+  Platz. Hat ein Geschwister eine tiefere Überschriftsebene, steht er dahinter, damit die
+  gespeicherte Datei es nicht als sein Kind liest.
+- Vor #1582 ging ein solcher Knoten über den Server nicht verloren: Die Baum-Prüfung des Raums
+  (`yEnsureTree`) hängte ihn ans Ende unter die Wurzel. Er fehlte nur dort, wo ohne diese Prüfung
+  zusammengeführt wird (ungesendete Änderungen im Web, `merge-unsent.ts`), bis der Server
+  abgeglichen hatte. Damit die Prüfung den Zwischenstand nicht sieht, gibt der Merge dem Raum
+  Übernahme und Reparatur als ein Update, auf einer Kopie gebaut. Nicht `applyUpdate` in eine eigene
+  Transaktion schachteln: Yjs verwirft dann seine Listenpositionen nicht und löscht an falscher
+  Stelle.
 - Der Merge bricht nicht am Platz für eine Kopie oder einen Knoten ab. Markdown hat nur sechs
   Überschriftsebenen: Was tiefer läge, steht stattdessen weiter oben, hinter dem Zweig, zu dem es
   gehört (Konfliktkopien wie neu angelegte Knoten). Ist der Elternknoten eines Knotens im Konflikt
@@ -51,8 +64,8 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
   unter der Wurzel.
 - Bekannte Grenze: Verschieben, Umsortieren und Löschen einer Seite können weiterhin verloren gehen. Beispiel:
   Eine neue „Gruppe“ bleibt dann leer, der hineingeschobene Knoten steht noch am alten Platz.
-  Unsichtbar bleibt auch ein Knoten ohne Konflikt, dessen Elternknoten nicht angezeigt wird. Ohne
-  gemeinsame Basis wird sonst nur wieder eingetragen, was der Raum zeigte; ein nur auf dem Gerät
+  Wurde die Notiz getrennt doppelt aufgebaut (zwei Bäume) und liegt zugleich ein Knoten unter einem
+  gelöschten, hängt der Raum ihn weiter ans Ende unter die Wurzel. Ohne gemeinsame Basis wird sonst nur wieder eingetragen, was der Raum zeigte; ein nur auf dem Gerät
   angelegter Knoten kann dann fehlen. Ist die Wurzel selbst eine Überschrift der Ebene 6, liest die
   gespeicherte Datei ihre Kopie als Knoten neben der Wurzel.
 - Grenzen bei gelöschten Knoten: Eine Eingabe, die schon beim Raum angekommen ist (live oder
@@ -61,8 +74,7 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
   wieder. Die Kopie einer reinen Löschung kann bei jeder erneuten Zustellung wieder entstehen, auch
   nach dem Verwerfen. War die reine Löschung schon angekommen, kann eine überflüssige Kopie
   entstehen. Hat das Gerät einen gelöschten Knoten nur verschoben oder umsortiert, entsteht keine
-  Kopie; der neue Platz geht verloren. Ein offline unter einen gelöschten Knoten verschobener,
-  nicht gelöschter Knoten verschwindet aus der Karte und der Datei, ohne Kopie (Ticket 1582).
+  Kopie; der neue Platz geht verloren.
 - Auflösung: der Benutzer übernimmt eine Fassung oder löscht die Kopie. Was die Konfliktkopie erfasst, wird nicht still verworfen; die Grenzen davor gelten für die Fälle, die sie nicht erfasst. Gibt es den ursprünglichen Knoten nicht mehr, behält „Übernehmen“ die Kopie als normalen Knoten.
 
 ## Bausteine

@@ -368,7 +368,9 @@ function shownNodes({ nodes, rootId }: MindMapDocument): Map<string, string | nu
  *
  * 1. What the merge shows stays shown, in one place: the parent the node's entry names, if it lists it.
  * 2. A node `sources` (both sides before the merge) showed and the merge does not is listed under
- *    the parent its entry names. One that was deleted since `base` stays gone.
+ *    the parent its entry names. One that was deleted since `base` stays gone. If that parent is not
+ *    shown (deleted by the other side), the node goes below the closest shown ancestor, with its
+ *    subtree (#1582).
  * 3. Every other listing is removed.
  *
  * A node that would be deeper than heading level six goes further up instead (see `slotBelow`).
@@ -406,7 +408,7 @@ function yRepairTree(
       missing.set(named, [...(missing.get(named) ?? []), { source, id }]);
     }
   }
-  const added: { source: MindMapDocument; id: string; parent: string; level: number; after?: string }[] = [];
+  const added: { source: MindMapDocument; id: string; parent: string; after?: string }[] = [];
   const levels = new Map([...nodes].map(([id, node]) => [id, node.level]));
   const place = (source: MindMapDocument, id: string, below: string) => {
     // Keep a skipped heading level the side had; never go deeper than Markdown allows.
@@ -417,7 +419,7 @@ function yRepairTree(
     const level = Math.min(after ? levels.get(after)! : levels.get(host)! + step, MAX_HEADING_LEVEL);
     parents.set(id, host);
     levels.set(id, level);
-    added.push({ source, id, parent: host, level, after });
+    added.push({ source, id, parent: host, after });
   };
   // Nodes pushed while the queue is iterated are visited too, so added nodes get their children.
   const grow = (queue: string[]) => {
@@ -430,7 +432,9 @@ function yRepairTree(
     }
   };
   grow([...parents.keys()]);
-  const pending = new Set(keep.filter((id) => nodes.has(id)));
+  // What is still missing hangs below a node that is not shown, such as one the other side deleted (#1582).
+  const stranded = [...missing.values()].flat().map(({ id }) => id);
+  const pending = new Set([...keep, ...stranded].filter((id) => nodes.has(id)));
   // Whether a branch above the node is still to be listed.
   const waits = (id: string): boolean => {
     const seen = new Set([id]);
@@ -440,9 +444,19 @@ function yRepairTree(
     }
     return false;
   };
+  // A node of the circle the entries above `id` run into: what only hangs below it comes along with it.
+  const inCircle = (id: string): string => {
+    const path = [id];
+    for (let up = nodes.get(id)!.parentId; up && nodes.has(up); up = nodes.get(up)!.parentId) {
+      const at = path.indexOf(up);
+      if (at >= 0) return path.slice(at).find((member) => pending.has(member)) ?? id;
+      path.push(up);
+    }
+    return id;
+  };
   while (pending.size > 0) {
     // The upper branch first; if all wait for each other, their entries form a circle.
-    const id = [...pending].find((candidate) => !waits(candidate)) ?? [...pending][0]!;
+    const id = [...pending].find((candidate) => !waits(candidate)) ?? inCircle([...pending][0]!);
     pending.delete(id);
     const source = sources.find((side) => side.nodes.has(id));
     if (!source || parents.has(id)) continue;
@@ -483,22 +497,41 @@ function yRepairTree(
     }
     // Nodes that moved up go behind the branch they came from, in the order they were found.
     const lastBehind = new Map<string, string>();
-    for (const { source, id, parent, level, after } of added) {
-      if (nodes.get(id)!.level !== level) yNodes.get(id)!.set("level", level);
+    const fresh = new Set(added.map(({ id }) => id));
+    for (const { source, id, parent, after } of added) {
       const children = childrenOf(parent);
       const current = children.toArray();
       if (current.includes(id)) continue;
+      let index: number;
       if (after) {
-        const index = current.indexOf(lastBehind.get(after) ?? after);
+        const behind = current.indexOf(lastBehind.get(after) ?? after);
         lastBehind.set(after, id);
-        children.insert(index < 0 ? current.length : index + 1, [id]);
-        continue;
+        index = behind < 0 ? current.length : behind + 1;
+      } else {
+        const siblings = source.nodes.get(parent)?.children ?? [];
+        const before = siblings.slice(0, Math.max(siblings.indexOf(id), 0)).reverse().find((sibling) => current.includes(sibling));
+        index = before ? current.indexOf(before) + 1 : 0;
       }
-      const siblings = source.nodes.get(parent)?.children ?? [];
-      const before = siblings.slice(0, Math.max(siblings.indexOf(id), 0)).reverse().find((sibling) => current.includes(sibling));
-      children.insert(before ? current.indexOf(before) + 1 : 0, [id]);
+      // The file only has heading levels: a deeper sibling behind the node would be read as its child.
+      while (index < current.length && !fresh.has(current[index]!) && levels.get(current[index]!)! > levels.get(id)!) index++;
+      children.insert(index, [id]);
+    }
+    for (const { id } of added) {
+      if (nodes.get(id)!.level !== levels.get(id)) yNodes.get(id)!.set("level", levels.get(id)!);
     }
   }, origin);
+}
+
+/** Whether an entry names a parent that is gone, in a doc whose only root is `rootId`. */
+function belowDeletedNode(yDoc: Y.Doc, rootId: string): boolean {
+  const yNodes = yDoc.getMap<Y.Map<unknown>>("nodes");
+  let below = false;
+  for (const [id, node] of yNodes) {
+    const parent = node.get("parentId") as string | null | undefined;
+    if (!parent && id !== rootId) return false;
+    below ||= !!parent && !yNodes.has(parent);
+  }
+  return below;
 }
 
 export interface OfflineMergeInput {
@@ -1036,9 +1069,24 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       // Both versions of a conflict stay in the map, so its node has to be shown, even if neither side showed it.
       const keep = [...conflictIds, ...added];
 
-      Y.applyUpdate(server, input.local, origin);
-      // Without a base a node only the client has may as well be one the room deleted: not listed.
-      yRepairTree(server, baseDocument ? [serverDocument, localDocument] : [serverDocument], baseDocument, keep, origin);
+      const repair = (doc: Y.Doc) =>
+        // Without a base a node only the client has may as well be one the room deleted: not listed.
+        yRepairTree(doc, baseDocument ? [serverDocument, localDocument] : [serverDocument], baseDocument, keep, origin);
+      // A room checks its tree after each transaction (`yEnsureTree`) and would hang a node below a
+      // deleted one under the root before the repair could place it (#1582). So the room gets both as one
+      // update, built on a copy: inside a local transaction an applied update leaves Yjs' list positions stale.
+      const draft = new Y.Doc();
+      Y.applyUpdate(draft, Y.encodeStateAsUpdate(server));
+      Y.applyUpdate(draft, input.local);
+      let update = input.local;
+      if (belowDeletedNode(draft, serverDocument.rootId)) {
+        repair(draft);
+        update = Y.encodeStateAsUpdate(draft, Y.encodeStateVector(server));
+      }
+      draft.destroy();
+      Y.applyUpdate(server, update, origin);
+      // Everything else the room's check sees first: only it drops a tree seeded twice (#996).
+      repair(server);
       /**
        * #551, #861: the CRDT merge takes the whole node entry, or the whole metadata set, of one
        * side. The node shows the metadata merged field by field instead. `stamp` is the `updatedAt`

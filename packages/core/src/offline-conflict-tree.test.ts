@@ -352,6 +352,11 @@ describe("offline merge, random move/add/delete sequences (#492)", () => {
           ? baseDocument.nodes.has(id) && before.some((side) => !side.nodes.has(id))
           : plainDocument.nodes.has(id) && !shown(before[0]!).has(id)));
         expect(revived).toEqual([]);
+        // A node nobody deleted is not lost because the node above it was (#1582).
+        const lost = [...new Set(used ? [...shown(before[0]!), ...shown(before[1]!)] : shown(before[0]!))]
+          .filter((id) => plainDocument.nodes.has(id) && !result.has(id)
+            && !(used && baseDocument.nodes.has(id) && before.some((side) => !side.nodes.has(id))));
+        expect(lost).toEqual([]);
         // What is listed again goes below the parent its entry names, unless that one is not shown,
         // has no heading level left below it, or hangs below the node itself (crossed moves).
         for (const id of result) {

@@ -325,7 +325,20 @@ describe("offline merge, random move/add/delete sequences (#492)", () => {
         const result = shown(document);
         // Every conflict whose node is still there: the node shows the device's text, a copy the room's.
         const conflicts = plan.conflicts.filter((conflict) => plainDocument.nodes.has(conflict.nodeId));
-        expect(plan.conflictCopyIds).toHaveLength(conflicts.length);
+        // A node the room deleted and the device changed keeps that change in a copy only (#1418).
+        const targetOf = (copyId: string) => document.nodes.get(copyId)!.metadata!.relations![0]!.target;
+        expect(plan.conflictCopyIds.filter((id) => plainDocument.nodes.has(targetOf(id)))).toHaveLength(conflicts.length);
+        // Exactly one copy per node of the base that the room deleted and the device renamed, none without a base.
+        const renamedThenDeleted = used ? [...baseDocument.nodes].filter(([id, node]) => {
+          const mine = before[1]!.nodes.get(id);
+          return !before[0]!.nodes.has(id) && !plainDocument.nodes.has(id) && !!mine && mine.title !== node.title;
+        }).map(([id]) => id) : [];
+        const orphanCopies = plan.conflictCopyIds.filter((id) => !plainDocument.nodes.has(targetOf(id)));
+        expect(orphanCopies.map(targetOf).sort()).toEqual(renamedThenDeleted.sort());
+        for (const id of orphanCopies) {
+          expect(result.has(targetOf(id))).toBe(false);
+          expect(document.nodes.get(id)!.title).toStartWith(`Konflikt: ${before[1]!.nodes.get(targetOf(id))!.title} (`);
+        }
         for (const conflict of conflicts) {
           expect(result.has(conflict.nodeId)).toBe(true);
           expect(document.nodes.get(conflict.nodeId)!.title).toBe(conflict.local.title);

@@ -40,7 +40,7 @@ function SyncConflicts() {
           {copies.map((copy) => (
             <li key={copy.id} data-testid="sync-conflict" data-conflict-copy-id={copy.id} className="flex flex-col gap-1">
               <span>
-                {t.syncConflictItem
+                {(document?.nodes.has(copy.originalId) ? t.syncConflictItem : t.syncConflictDeletedItem)
                   .replace("%node%", document?.nodes.get(copy.originalId)?.title ?? "")
                   .replace("%copy%", copy.title)
                   .replace("%device%", copy.device)

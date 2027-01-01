@@ -11,6 +11,11 @@ interface KnowledgeReleaseBannerProps {
   /** Changes when the stored map changes (version), so the state is read again after an edit or an agent's write. */
   revision: string | number | null;
   locale: AppLocale;
+  /**
+   * Runs `send` while this client does not occupy the map's sync room (the sync server refuses to store a map that is open in a session)
+   * and shows the stored map afterwards. Without it (tests, no live session) `send` runs as it is.
+   */
+  withClosedSession?: (send: () => Promise<Response>) => Promise<Response>;
 }
 
 /**
@@ -18,12 +23,12 @@ interface KnowledgeReleaseBannerProps {
  * with `freigeben`; the server applies the rule (reviewers, never the author) and signs the card off for agent context.
  * Shown only for a person who may release the open map; right after the release it shows the new state.
  */
-export function KnowledgeReleaseBanner({ filename, workspaceId, revision, locale }: KnowledgeReleaseBannerProps) {
+export function KnowledgeReleaseBanner({ filename, workspaceId, revision, locale, withClosedSession }: KnowledgeReleaseBannerProps) {
   // One instance per map: the state of the map left behind cannot show on the next one.
-  return filename ? <BannerOfMap key={JSON.stringify([workspaceId, filename])} filename={filename} workspaceId={workspaceId} revision={revision} locale={locale} /> : null;
+  return filename ? <BannerOfMap key={JSON.stringify([workspaceId, filename])} filename={filename} workspaceId={workspaceId} revision={revision} locale={locale} withClosedSession={withClosedSession} /> : null;
 }
 
-function BannerOfMap({ filename, workspaceId, revision, locale }: KnowledgeReleaseBannerProps & { filename: string }) {
+function BannerOfMap({ filename, workspaceId, revision, locale, withClosedSession }: KnowledgeReleaseBannerProps & { filename: string }) {
   const copy = releaseBannerCopy[locale];
   const [status, setStatus] = useState<ReleaseStatusView | null>(null);
   const [releasedHere, setReleasedHere] = useState(false);
@@ -54,11 +59,13 @@ function BannerOfMap({ filename, workspaceId, revision, locale }: KnowledgeRelea
     setBusy(true);
     setError(null);
     try {
-      const response = await fetch(`/api/knowledge-release${workspaceId ? `?workspace=${encodeURIComponent(workspaceId)}` : ""}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename, action: "freigeben" }),
-      });
+      const send = () =>
+        fetch(`/api/knowledge-release${workspaceId ? `?workspace=${encodeURIComponent(workspaceId)}` : ""}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filename, action: "freigeben" }),
+        });
+      const response = await (withClosedSession ? withClosedSession(send) : send());
       const body = (await response.json().catch(() => ({}))) as { code?: string };
       if (response.ok) setReleasedHere(true);
       else if (response.status === 401) setError(copy.errUnauthorized);

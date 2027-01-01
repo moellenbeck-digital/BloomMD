@@ -2564,6 +2564,50 @@ function HomeContent({
     [cloudWorkspace?.id, connectDocumentSync, historyUrl, isStillOpen, refusedForUnstoredInput, rejoinSession, setDocument, syncUrl],
   );
 
+  // The release button on the open card (#1596): the sync server refuses to store a map that this client still occupies, so the
+  // session is left for the call, the stored map is shown afterwards and the session is joined again (as for a restore).
+  const sendWithClosedSession = useCallback(
+    async (send: () => Promise<Response>): Promise<Response> => {
+      const store = useMindMapStore.getState();
+      const activeDocument = store.document;
+      const filename = currentFileRef.current;
+      if (!activeDocument || !filename) return send();
+      if (refusedForUnstoredInput()) throw new Error("RELEASE_BLOCKED");
+      const activeStorage = activeDocument.storage?.mode === "database" ? activeDocument.storage : null;
+      const reconnect = Boolean(syncUrl && (activeStorage || store.syncProvider !== null || store.syncStatus !== "disconnected"));
+      const stillCurrent = () => isStillOpen(filename, activeDocument.storage?.workspaceId);
+      const rejoin = async (current: MindMapDocument, failure: string) => {
+        if (!reconnect || !stillCurrent()) return;
+        await rejoinSession(current, stillCurrent, failure);
+      };
+      let response: Response;
+      try {
+        if (reconnect) await store.disconnectSync();
+        response = await send();
+      } catch (error) {
+        await rejoin(activeDocument, "[BloomMD] Failed to reconnect after a failed release:");
+        throw error;
+      }
+      if (!response.ok) {
+        await rejoin(activeDocument, "[BloomMD] Failed to reconnect after a refused release:");
+        return response;
+      }
+      if (!stillCurrent()) return response;
+      let stored: MindMapDocument;
+      try {
+        stored = await loadMindmap(filename, activeStorage?.workspaceId ?? cloudWorkspace?.id);
+      } catch {
+        await rejoin(activeDocument, "[BloomMD] Failed to reconnect after a release:");
+        return response;
+      }
+      if (!stillCurrent()) return response;
+      setDocument(stored);
+      await rejoin(stored, "[BloomMD] Failed to reconnect after a release:");
+      return response;
+    },
+    [cloudWorkspace?.id, isStillOpen, refusedForUnstoredInput, rejoinSession, setDocument, syncUrl],
+  );
+
   // Conflict copies point to their original, when it still exists.
   useEffect(() => {
     const filename = currentFileRef.current;
@@ -3591,6 +3635,7 @@ function HomeContent({
         workspaceId={document?.storage?.mode === "database" ? document.storage.workspaceId ?? null : null}
         revision={document?.storage?.version ?? null}
         locale={locale}
+        withClosedSession={sendWithClosedSession}
       />
       <UnsentNotesBanner
         workspaceId={cloudWorkspace?.id ?? null}

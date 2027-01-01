@@ -68,7 +68,8 @@ afterEach(async () => {
   }
 });
 
-const show = (filename: string | null = FILE) => act(async () => root.render(<KnowledgeReleaseBanner filename={filename} workspaceId="w1" revision={1} locale="de" />));
+const show = (filename: string | null = FILE, withClosedSession?: (send: () => Promise<Response>) => Promise<Response>) =>
+  act(async () => root.render(<KnowledgeReleaseBanner filename={filename} workspaceId="w1" revision={1} locale="de" withClosedSession={withClosedSession} />));
 const byId = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
 
 describe("KnowledgeReleaseBanner (#1596)", () => {
@@ -79,6 +80,20 @@ describe("KnowledgeReleaseBanner (#1596)", () => {
     await act(async () => byId("knowledge-release-approve")!.click());
     expect(calls[1]).toEqual({ method: "POST", url: "/api/knowledge-release?workspace=w1", body: { filename: FILE, action: "freigeben" } });
     expect(byId("knowledge-release-approve")).toBeNull();
+    expect(byId("knowledge-release-state")?.textContent).toContain("Stand: freigegeben");
+  });
+
+  test("the release runs inside the wrapper that leaves the sync session, and the answer of the call is what the banner reads", async () => {
+    const order: string[] = [];
+    await show(FILE, async (send) => {
+      order.push("session closed");
+      const response = await send();
+      order.push("session joined again");
+      return response;
+    });
+    await act(async () => byId("knowledge-release-approve")!.click());
+    expect(order).toEqual(["session closed", "session joined again"]);
+    expect(calls[1]?.method).toBe("POST");
     expect(byId("knowledge-release-state")?.textContent).toContain("Stand: freigegeben");
   });
 

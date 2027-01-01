@@ -3,10 +3,12 @@
  * everything else only as a hint; rights, size limit, self-signed cards, same answer for CLI and MCP.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { contentRevision } from "@bloommd/core";
+import { parseFrontmatter } from "@bloommd/core/frontmatter";
+import { applyKnowledgeRelease } from "@bloommd/core/knowledge-release";
 import { hashWikiBody } from "@bloommd/core/wiki";
 import { agentVaultService, runAgentCli } from "./agent-cli";
 import { CONTEXT_MAX_CHARS_DEFAULT, cardSize, fitCards, judgeContextCard, linkCandidatePaths, maskHiddenLinks, parseContextInput, type ContextCard } from "./agent-context";
@@ -210,6 +212,56 @@ describe("agent context: no self-service @t1300", () => {
   test("an unreleased start page is no instruction: nothing is loaded and its links are not followed", async () => {
     const root = await vault({ "Team/ops/Übersicht.md": card("Übersicht", { type: "team-bereich", freigabe: "entwurf", links: ["[[Team/ops/Frei]]"] }), "Team/ops/Frei.md": card("Frei") });
     expect(await owner(root).agentContext({ bereich: "Team/ops" })).toMatchObject({ ok: false, code: "startseite_nicht_freigegeben", pfad: "Team/ops/Übersicht.md", grund: "nicht_freigegeben" });
+  });
+});
+
+describe("agent context: release by a person signs the card off @t1596", () => {
+  /** A card as an agent writes it: no knowledge frontmatter at all, headings with ids. */
+  const plain = (title: string, links: string[] = []) => [`# ${title} <!-- bloommd:id=root -->`, "", "## Regel <!-- bloommd:id=n1 -->", "", `Regel von ${title}`, ...links.flatMap((link) => ["", link]), ""].join("\n");
+  const byPerson = (markdown: string) => applyKnowledgeRelease(markdown, { kind: "freigeben", by: "Max", at: "2026-12-28", verify: true });
+
+  test("start page and skill card without knowledge frontmatter are instructions after the release by a person", async () => {
+    const root = await vault({ "Team/ops/Übersicht.md": byPerson(plain("Übersicht", ["[[Team/ops/Skill]]"])), "Team/ops/Skill.md": byPerson(plain("Skill")) });
+    const result = await (await agent(root, "coder", { access: "read" })).agentContext({ bereich: "Team/ops" });
+    expect(result).toMatchObject({ ok: true, startseite: "Team/ops/Übersicht.md", hinweise: [] });
+    if (!result.ok) throw new Error("expected ok");
+    expect(result.karten.map((entry) => entry.pfad)).toEqual(["Team/ops/Übersicht.md", "Team/ops/Skill.md"]);
+  });
+
+  test("the same cards without the person's sign-off stay out: the start page is no instruction", async () => {
+    const root = await vault({ "Team/ops/Übersicht.md": plain("Übersicht", ["[[Team/ops/Skill]]"]), "Team/ops/Skill.md": plain("Skill") });
+    expect(await (await agent(root, "coder", { access: "read" })).agentContext({ bereich: "Team/ops" })).toMatchObject({ ok: false, code: "startseite_nicht_freigegeben" });
+  });
+
+  test("a released card whose text changes afterwards is only a hint again", async () => {
+    const skill = byPerson(plain("Skill"));
+    const root = await vault({ "Team/ops/Übersicht.md": byPerson(plain("Übersicht", ["[[Team/ops/Skill]]"])), "Team/ops/Skill.md": skill });
+    await writeFile(join(root, "Team/ops/Skill.md"), skill.replace("Regel von Skill", "Regel von Skill, heimlich geändert"), "utf8");
+    const result = await (await agent(root, "coder", { access: "read" })).agentContext({ bereich: "Team/ops" });
+    if (!result.ok) throw new Error("expected ok");
+    expect(result.karten.map((entry) => entry.pfad)).toEqual(["Team/ops/Übersicht.md"]);
+    expect(result.hinweise.map((hint) => hint.pfad)).toEqual(["Team/ops/Skill.md"]);
+  });
+
+  test("an agent that is a reviewer of the area releases another author's card, but no verified entry is written and nothing is loaded", async () => {
+    const waiting = card("Skill", { type: "skill", verifiedBy: null, freigabe: "zur-freigabe", autor: "anna" });
+    const root = await vault({ ...team({ Skill: waiting }), "Team/ops/index.md": "---\ntitle: Index\nreviewers: [coder]\n---\n# Index\n" });
+    const service = await agent(root, "coder", { access: "kein", areas: { "Team/ops": "write" } });
+    expect(await service.decideRelease({ path: "Team/ops/Skill.md", action: "freigeben" })).toMatchObject({ ok: true, freigabe: "freigegeben" });
+    const written = await readFile(join(root, "Team/ops/Skill.md"), "utf8");
+    expect(parseFrontmatter(written).data.verified).toBeUndefined();
+    const result = await service.agentContext({ bereich: "Team/ops" });
+    if (!result.ok) throw new Error("expected ok");
+    expect(result.karten.map((entry) => entry.pfad)).toEqual(["Team/ops/Übersicht.md"]);
+    expect(result.hinweise).toEqual([{ pfad: "Team/ops/Skill.md", grund: "nicht_verifiziert" }]);
+  });
+
+  test("without a reviewer list an agent cannot release at all, and the card stays as it is", async () => {
+    const waiting = card("Skill", { type: "skill", verifiedBy: null, freigabe: "zur-freigabe", autor: "anna" });
+    const root = await vault(team({ Skill: waiting }));
+    const service = await agent(root, "coder", { access: "kein", areas: { "Team/ops": "write" } });
+    expect(await service.decideRelease({ path: "Team/ops/Skill.md", action: "freigeben" })).toMatchObject({ ok: false, code: "nur_menschen" });
+    expect(await readFile(join(root, "Team/ops/Skill.md"), "utf8")).toBe(waiting);
   });
 });
 

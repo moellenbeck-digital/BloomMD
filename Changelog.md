@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Geändert (Test-Infrastruktur): Die E2E-Sichtprüfung `theme-custom-t74` (Kriterium 11, Referenz Standard-Theme hell/dunkel und alle Vorlagen) hing an der gemeinsamen Beispielkarte `typescript-basics.md`. Fehlte sie im Datenverzeichnis des Testsystems, fand die Befehlspalette die Karte nicht und der Nachtlauf war rot, obwohl die Oberfläche lesbar ist. Die Spec legt jetzt einmal je Lauf eine eigene Testkarte mit eindeutigem Namen an, öffnet sie über die Dateiliste, sucht sie in der Befehlspalette über ihren Titel und löscht sie am Ende, auch bei einem Fehlschlag. Die Lesbarkeitsprüfung und ihre Schwellen bleiben unverändert; kein Produktcode (Ticket 1555). / Changed (test infrastructure): the E2E visual check `theme-custom-t74` (criterion 11, reference default theme light/dark and all presets) depended on the shared sample map `typescript-basics.md`. When it was missing from the test system's data folder the command palette did not find the map and the nightly run went red although the UI is readable. The spec now creates its own uniquely named test map once per run, opens it through the file list, finds it in the command palette by its title and deletes it at the end, also when the run fails. The readability check and its thresholds are unchanged; no product code (ticket 1555).
 
 ## [Web-App 0.8.0-develop.92, Marketing 0.8.0-develop.92, Sync 0.8.0-develop.92] - 01.01.2027
 - Keine Änderungen für Anwender (Ticket 1539: nur CI und Tests). / No user-facing changes (ticket 1539: CI and tests only).

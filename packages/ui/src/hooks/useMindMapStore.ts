@@ -859,7 +859,10 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         });
       },
       onFailure: (failure) => set({ syncFailure: failure, remoteUsers: [] }),
-      onForeignQueued: () => warnUnstored(yDoc, get().savedRevision),
+      // The last write of a note already left must not replace what is reported for the open one (#1564).
+      onForeignQueued: () => {
+        if (get().yDoc === yDoc) warnUnstored(yDoc, get().savedRevision);
+      },
       onAwarenessChange: (states) => {
         const localClientID = yDoc.clientID;
         const users: RemoteUser[] = [];
@@ -950,7 +953,10 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         emitSyncE2EEvent("failure", { ...failure });
         set({ syncFailure: failure, remoteUsers: [] });
       },
-      onForeignQueued: () => warnUnstored(yDoc, get().savedRevision),
+      // The last write of a note already left must not replace what is reported for the open one (#1564).
+      onForeignQueued: () => {
+        if (get().yDoc === yDoc) warnUnstored(yDoc, get().savedRevision);
+      },
       onAwarenessChange: (states) => {
         const localClientID = yDoc.clientID;
         const users: RemoteUser[] = [];

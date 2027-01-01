@@ -6,6 +6,8 @@ import {
   parseFile,
   yDocToDocument,
   yUpdateContentDiff,
+  yDeleteNode,
+  yRenameNode,
 } from "@bloommd/core/browser";
 import { mergeUnsentWithQueue } from "./merge-unsent";
 
@@ -42,5 +44,28 @@ describe("mergeUnsentWithQueue after the room wrote the note anew (#1567)", () =
     const result = yDocToDocument(merged!);
     expect(result.nodes.get("alpha")!.content).toBe("vom Raum");
     expect(listConflictCopies(result).map((copy) => copy.content)).toEqual(["al"]);
+  });
+});
+
+describe("mergeUnsentWithQueue for a node someone else deleted (#1418)", () => {
+  test("a queued change becomes a conflict copy next to the loaded note, the node stays deleted", () => {
+    const room = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const base = Y.encodeStateAsUpdate(room);
+    const device = new Y.Doc();
+    Y.applyUpdate(device, base);
+    yRenameNode(device, "alpha", "Alpha neu");
+    yDeleteNode(room, "alpha");
+    const loaded = Y.encodeStateAsUpdate(room);
+
+    const merged = mergeUnsentWithQueue({
+      screen: loaded,
+      loaded,
+      queue: { state: Y.encodeStateAsUpdate(device), base, savedAt: Date.UTC(2026, 11, 31), lineageId: "room-1" },
+      device: "Gerät A",
+    });
+
+    const result = yDocToDocument(merged!);
+    expect(result.nodes.has("alpha")).toBe(false);
+    expect(listConflictCopies(result)).toMatchObject([{ originalId: "alpha", title: "Alpha neu", device: "Gerät A" }]);
   });
 });

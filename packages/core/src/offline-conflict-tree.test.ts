@@ -325,7 +325,14 @@ describe("offline merge, random move/add/delete sequences (#492)", () => {
         const result = shown(document);
         // Every conflict whose node is still there: the node shows the device's text, a copy the room's.
         const conflicts = plan.conflicts.filter((conflict) => plainDocument.nodes.has(conflict.nodeId));
-        expect(plan.conflictCopyIds).toHaveLength(conflicts.length);
+        // A node the room deleted and the device changed keeps that change in a copy only (#1418).
+        const targetOf = (copyId: string) => document.nodes.get(copyId)!.metadata!.relations![0]!.target;
+        expect(plan.conflictCopyIds.filter((id) => plainDocument.nodes.has(targetOf(id)))).toHaveLength(conflicts.length);
+        for (const target of plan.conflictCopyIds.map(targetOf).filter((id) => !plainDocument.nodes.has(id))) {
+          expect(result.has(target)).toBe(false);
+          expect(before[0]!.nodes.has(target)).toBe(false);
+          expect(before[1]!.nodes.get(target)!.title).not.toBe(baseDocument.nodes.get(target)!.title);
+        }
         for (const conflict of conflicts) {
           expect(result.has(conflict.nodeId)).toBe(true);
           expect(document.nodes.get(conflict.nodeId)!.title).toBe(conflict.local.title);

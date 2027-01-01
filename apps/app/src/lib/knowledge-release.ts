@@ -9,6 +9,7 @@ import {
   type KnowledgeReleaseState,
 } from "@bloommd/core/knowledge-release";
 import { KnowledgeReviewersError, resolveKnowledgeReviewers } from "@bloommd/core/knowledge-reviewers";
+import { parseWikiPage } from "@bloommd/core/wiki";
 import type { ApiRequestIdentity } from "./auth";
 
 /**
@@ -102,6 +103,44 @@ export async function releaseQueue(files: ReleaseFiles, area: string, human: Rel
   }
   maps.sort((a, b) => a.filename.localeCompare(b.filename));
   return { area: wanted, reviewer: human.display, total: maps.length, maps };
+}
+
+export interface ReleaseStatus {
+  filename: string;
+  /** False for a plain map without knowledge fields: nothing is shown on it. */
+  wissens: boolean;
+  freigabe: KnowledgeReleaseState;
+  /** The newest `verified` entry matches the text as it stands (what agent context asks for). */
+  verifiziert: boolean;
+  /** This person may release the map now (`decideKnowledgeRelease`), the same answer as in the list. */
+  darfFreigeben: boolean;
+  grund?: KnowledgeReleaseRefusal;
+}
+
+/** The release state of one map for the person who has it open; null when the map cannot be read. `/freigabe` asks the same rule per map. */
+export async function releaseStatus(files: ReleaseFiles, filename: string, human: ReleaseHuman): Promise<ReleaseStatus | null> {
+  const markdown = await files.read(filename);
+  if (markdown === null) return null;
+  const wissens = isKnowledgeMap(markdown);
+  const freigabe = effectiveKnowledgeRelease(markdown);
+  let verifiziert = false;
+  try {
+    verifiziert = parseWikiPage(filename, markdown).trustTier === "verified";
+  } catch {
+    verifiziert = false;
+  }
+  const base = { filename, wissens, freigabe, verifiziert };
+  if (!wissens) return { ...base, darfFreigeben: false };
+  let reviewers: string[] | null;
+  try {
+    reviewers = await reviewersOf(files, await files.list(), releaseAreaOf(filename));
+  } catch (error) {
+    // An invalid list switches nobody on.
+    if (!(error instanceof KnowledgeReviewersError)) throw error;
+    return { ...base, darfFreigeben: false, grund: "kein_pruefer" };
+  }
+  const decision = decideKnowledgeRelease({ actor: { kind: "human", names: human.names }, reviewers, author: readKnowledgeRelease(markdown).autor ?? null });
+  return { ...base, darfFreigeben: decision.ok, ...(decision.ok ? {} : { grund: decision.code }) };
 }
 
 export type ReleaseDecision =

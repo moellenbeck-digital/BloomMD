@@ -123,6 +123,7 @@ import { badgeCount } from "./agent-proposal-batch";
 import { useOpenProposalCount } from "./useOpenProposalCount";
 import { ShareLinksDialog } from "./ShareLinksDialog";
 import { NodeComments } from "./NodeComments";
+import { KnowledgeReleaseBanner } from "./KnowledgeReleaseBanner";
 import {
   backTarget,
   closeTab,
@@ -3580,6 +3581,16 @@ function HomeContent({
             showNotice(String(openError), null);
           });
         }}
+      />
+      <KnowledgeReleaseBanner
+        filename={
+          mapView === "document" && !localWorkspaceActive && document?.storage?.mode === "database" && !isWorkspaceMindMap(document)
+            ? document.filePath.split("/").pop() || document.filePath
+            : null
+        }
+        workspaceId={document?.storage?.mode === "database" ? document.storage.workspaceId ?? null : null}
+        revision={document?.storage?.version ?? null}
+        locale={locale}
       />
       <UnsentNotesBanner
         workspaceId={cloudWorkspace?.id ?? null}

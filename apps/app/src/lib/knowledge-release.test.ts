@@ -3,7 +3,7 @@ import { parseFrontmatter } from "@bloommd/core/frontmatter";
 import { applyKnowledgeFrontmatter } from "@bloommd/core/knowledge";
 import { hashWikiBody, parseWikiPage } from "@bloommd/core/wiki";
 import { applyKnowledgeRelease, effectiveKnowledgeRelease, readKnowledgeRelease, stampKnowledgeAuthor } from "@bloommd/core/knowledge-release";
-import { decideHumanRelease, releaseAreaOf, releaseHuman, releaseQueue, type ReleaseFiles } from "./knowledge-release";
+import { decideHumanRelease, releaseAreaOf, releaseHuman, releaseQueue, releaseStatus, type ReleaseFiles } from "./knowledge-release";
 
 const learning = (title: string, extra: string[] = []) => ["---", `title: ${title}`, "status: neu", "owner: team", "review_by: 2099-01-01", "source: Test", ...extra, "---", `# ${title}`, "", "Text.", ""].join("\n");
 const index = (reviewers: string[] | null) => ["---", "title: Index", ...(reviewers ? [`reviewers: [${reviewers.join(", ")}]`] : []), "---", "# Index", ""].join("\n");
@@ -149,5 +149,40 @@ describe("decideHumanRelease (#636)", () => {
     expect(result.ok && result.freigabe).toBe("zur-freigabe");
     const again = await decideHumanRelease(filesOf(maps), name, "beantragen", max, "2026-12-08");
     expect(again).toMatchObject({ ok: true, unchanged: true });
+  });
+});
+
+describe("releaseStatus (#1596)", () => {
+  const name = "Learnings › dev-team – Karte.md";
+  const signed = (markdown: string) => applyKnowledgeRelease(markdown, { kind: "freigeben", by: "Max", at: "2026-12-08", verify: true });
+
+  test("a card that waits: the person may release it, and it is not signed off", async () => {
+    expect(await releaseStatus(filesOf({ [name]: waiting("Karte") }), name, max)).toEqual({ filename: name, wissens: true, freigabe: "zur-freigabe", verifiziert: false, darfFreigeben: true });
+  });
+
+  test("released by a person: freigegeben and verified; after a text change it waits again and the sign-off does not match", async () => {
+    const released = signed(waiting("Karte"));
+    expect(await releaseStatus(filesOf({ [name]: released }), name, max)).toMatchObject({ freigabe: "freigegeben", verifiziert: true });
+    const changed = released.replace("Text.", "Anderer Text.");
+    expect(await releaseStatus(filesOf({ [name]: changed }), name, max)).toMatchObject({ freigabe: "zur-freigabe", verifiziert: false });
+  });
+
+  test("freigegeben without a sign-off (released by an agent or before this change) is not verified", async () => {
+    const byAgent = applyKnowledgeRelease(waiting("Karte"), { kind: "freigeben", by: "ada", at: "2026-12-08" });
+    expect(await releaseStatus(filesOf({ [name]: byAgent }), name, max)).toMatchObject({ freigabe: "freigegeben", verifiziert: false, darfFreigeben: true });
+  });
+
+  test("the answer on who may release is the one of the list: author, reviewer list", async () => {
+    expect(await releaseStatus(filesOf({ [name]: waiting("Karte", "Max") }), name, max)).toMatchObject({ darfFreigeben: false, grund: "selbstfreigabe" });
+    const listed = { [name]: waiting("Karte"), "Learnings › dev-team – index.md": index(["ada"]) };
+    expect(await releaseStatus(filesOf(listed), name, max)).toMatchObject({ darfFreigeben: false, grund: "kein_pruefer" });
+    const broken = { [name]: waiting("Karte"), "Learnings › dev-team – index.md": "---\nreviewers: 5\n---\n# Index\n" };
+    expect(await releaseStatus(filesOf(broken), name, max)).toMatchObject({ darfFreigeben: false });
+  });
+
+  test("a plain map is no knowledge card and a missing map is null", async () => {
+    const note = "Notiz.md";
+    expect(await releaseStatus(filesOf({ [note]: "# Notiz\n\nText.\n" }), note, max)).toMatchObject({ wissens: false, darfFreigeben: false });
+    expect(await releaseStatus(filesOf({}), "Gibt es nicht.md", max)).toBeNull();
   });
 });

@@ -1,7 +1,7 @@
 import { parseFile, serializeForTransport } from "@bloommd/core/parser";
 import { NextResponse } from "next/server";
 import { getApiRequestIdentity, type ApiRequestIdentity } from "../../../lib/auth";
-import { decideHumanRelease, releaseHuman, releaseQueue, type ReleaseAction, type ReleaseFiles } from "../../../lib/knowledge-release";
+import { decideHumanRelease, releaseHuman, releaseQueue, releaseStatus, type ReleaseAction, type ReleaseFiles } from "../../../lib/knowledge-release";
 import { getMindmapStorage, type MindmapStorage } from "../../../lib/mindmap-storage";
 import { assertSameOriginForIdentity, readJsonBody, RequestSecurityError } from "../../../lib/request-security";
 import { SyncMutationError, writeThroughSyncServer } from "../../../lib/sync-room-status";
@@ -43,13 +43,23 @@ async function open(request: Request): Promise<{ identity: ApiRequestIdentity; s
   }
 }
 
-/** GET ?area=Learnings/dev-team → the maps that wait for their release in the area and below, each with whether the signed-in person may release it. */
+/**
+ * GET ?area=Learnings/dev-team → the maps that wait for their release in the area and below, each with whether the signed-in person may release it.
+ * GET ?filename=<map> → the release state of that one map (for the button on the map itself) with the same answer on who may release.
+ */
 export async function GET(request: Request) {
   const opened = await open(request);
   if (opened instanceof Response) return opened;
   const human = releaseHuman(opened.identity)!;
   try {
-    const area = new URL(request.url).searchParams.get("area") ?? "";
+    const params = new URL(request.url).searchParams;
+    const filename = params.get("filename");
+    if (filename) {
+      const status = await releaseStatus(filesOf(opened.storage), filename, human);
+      if (!status) return NextResponse.json({ error: "Map not found." }, { status: 404, headers: NO_STORE });
+      return NextResponse.json(status, { headers: NO_STORE });
+    }
+    const area = params.get("area") ?? "";
     return NextResponse.json(await releaseQueue(filesOf(opened.storage), area, human), { headers: NO_STORE });
   } catch (error) {
     console.error("[BloomMD] Release queue could not be read:", error instanceof Error ? error.message : "unknown");

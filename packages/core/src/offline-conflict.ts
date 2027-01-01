@@ -963,7 +963,8 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
    * Nodes someone else deleted (#1418). A copy keeps what the device changed and the room never got:
    * new entries tell that, so a delivery the room had already, or a copy the user threw away, does
    * not come back. A pure text deletion creates no entry; there only an existing copy stops a second one.
-   * Known limit: such a copy can come back once if the same state is delivered again after it is gone.
+   * Known limits: such a copy comes back on every new delivery of the same state after it is gone.
+   * A text the room only cut, which the device received but does not have in its base, gets a copy too.
    */
   const orphaned: NodeConflict[] = [];
   /** Nodes the device added that the room never got; below a deleted node they would be listed nowhere. */

@@ -37,7 +37,8 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
   angekommene Wert; dafür entsteht keine Kopie. Die Verbindungen eines Knotens zählen als ein Feld.
 - Ein von jemand anderem gelöschter Knoten bleibt gelöscht. Was das Gerät daran geändert hat und
   nicht beim Raum ankam (Titel, Text, Angaben), bleibt als Kopie unter dem nächsten sichtbaren
-  Vorfahren erhalten (Ticket 1418). Ohne Änderung des Geräts entsteht keine Kopie. Ein vom Gerät
+  Vorfahren erhalten (Ticket 1418). Ohne Änderung des Geräts entsteht keine Kopie, außer der Raum hat
+  den Text nur gekürzt und das Gerät hat das noch nicht als gemeinsamen Stand. Ein vom Gerät
   neu angelegter Knoten unter einem gelöschten Zweig bleibt sichtbar.
 - Nach dem Merge ist die Karte ein Baum: jeder Knoten steht höchstens einmal, ohne Kreise
   (`yRepairTree`). Der CRDT-Merge nimmt jeden Knoteneintrag samt Kinderliste von nur einer Seite;
@@ -57,9 +58,11 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
 - Grenzen bei gelöschten Knoten: Eine Eingabe, die schon beim Raum angekommen ist (live oder
   unbeantwortet), erhält keine Kopie; nach einem Wiederherstellen im lokalen Ordner-Modus kann sie
   so verloren gehen. Ein offline gelöschter Knoten erscheint nach einem solchen Wiederherstellen
-  wieder. Die Kopie einer reinen Löschung kann bei erneuter Zustellung noch einmal entstehen, auch
+  wieder. Die Kopie einer reinen Löschung kann bei jeder erneuten Zustellung wieder entstehen, auch
   nach dem Verwerfen. War die reine Löschung schon angekommen, kann eine überflüssige Kopie
-  entstehen.
+  entstehen. Hat das Gerät einen gelöschten Knoten nur verschoben oder umsortiert, entsteht keine
+  Kopie; der neue Platz geht verloren. Ein offline unter einen gelöschten Knoten verschobener,
+  nicht gelöschter Knoten verschwindet aus der Karte und der Datei, ohne Kopie (Ticket 1582).
 - Auflösung: der Benutzer übernimmt eine Fassung oder löscht die Kopie. Was die Konfliktkopie erfasst, wird nicht still verworfen; die Grenzen davor gelten für die Fälle, die sie nicht erfasst. Gibt es den ursprünglichen Knoten nicht mehr, behält „Übernehmen“ die Kopie als normalen Knoten.
 
 ## Bausteine

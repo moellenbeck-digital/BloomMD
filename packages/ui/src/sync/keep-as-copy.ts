@@ -37,6 +37,34 @@ export interface KeepCopyDeps {
   connect: (document: MindMapDocument) => Promise<void>;
   /** An input that is not in the note yet. */
   inputOpen: () => boolean;
+  /** How long `loadShared` may take before the action gives up; default `REQUEST_TIMEOUT_MS`. */
+  timeoutMs?: number;
+}
+
+/** A request without an answer would keep saving and leaving the note locked (#1564). */
+const REQUEST_TIMEOUT_MS = 30_000;
+
+/** Gives up after `ms`. */
+function within<T>(request: Promise<T>, ms = REQUEST_TIMEOUT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("REQUEST_TIMEOUT")), ms);
+  });
+  return Promise.race([request, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Writes a copy and reads it back, each request with its own limit (#1564): a read-back without an
+ * answer still names the copy that was made (`stored: null`). A write that arrives after its limit is
+ * one file too many, never one too few. What `KeepCopyDeps.writeCopy` is to be built with.
+ */
+export async function writeAndReadBack(
+  write: () => Promise<string>,
+  read: (filename: string) => Promise<MindMapDocument>,
+  timeoutMs?: number,
+): Promise<{ filename: string; stored: MindMapDocument | null }> {
+  const filename = await within(write(), timeoutMs);
+  return { filename, stored: await within(read(filename), timeoutMs).catch(() => null) };
 }
 
 export { useKeepCopyStore };
@@ -190,7 +218,7 @@ async function run(deps: KeepCopyDeps, copies: string[], yDoc: unknown): Promise
       copiedRevision = revision;
       // What the queue holds can differ from the screen; then it gets a copy of its own.
       if (record) await copy(fromRecord(record));
-      const shared = await deps.loadShared().catch(() => {
+      const shared = await within(deps.loadShared(), deps.timeoutMs).catch(() => {
         throw new Abort("load-failed");
       });
       if (changed()) continue;

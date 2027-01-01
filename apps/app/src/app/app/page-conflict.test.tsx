@@ -140,6 +140,8 @@ let previous: [string, PropertyDescriptor | undefined][];
 let statuses: number[];
 /** Set: what the next saves are answered with instead of the save route (#1424). */
 let refusal: { status: number; body: string } | null;
+/** Set: runs after a save was refused as a conflict, before the app gets that answer (#1564). */
+let whileSaving: (() => void) | null;
 /** Note reads the server has answered. */
 let reads = 0;
 
@@ -158,6 +160,7 @@ async function answer(url: string, init?: { method?: string; body?: string }): P
     }
     const response = refusal ? new Response(refusal.body, { status: refusal.status }) : await route.PUT(request, params);
     statuses.push(response.status);
+    if (response.status === 409) whileSaving?.();
     return response;
   }
   if (path === "/api/mindmaps" && init?.method === "POST") return listRoute.POST(new Request(`http://localhost${url}`, { method: "POST", body: init.body, headers: { "Content-Type": "application/json", Origin: "http://localhost" } }));
@@ -230,6 +233,7 @@ beforeEach(async () => {
   window = new Window({ url: "http://localhost/app" });
   statuses = [];
   refusal = null;
+  whileSaving = null;
   reads = 0;
   await writeFile(join(root_, "a.md"), note("Kind"));
   cloud = { markdown: note("Kind"), version: 1 };
@@ -284,6 +288,19 @@ for (const storageMode of ["file", "database"] as const) {
       expect(statuses).toEqual([200]);
       expect(await stored()).toContain("Meine Eingabe");
       expect(shown("conflict-theirs")).toBeNull();
+    });
+
+    test("typed while the refused save was under way: it is part of mine (#1564)", async () => {
+      whileSaving = () => {
+        whileSaving = null;
+        // A new node replaces the document object, unlike text typed into an existing one.
+        const { document: doc, addChildNode } = useMindMapStore.getState();
+        addChildNode(doc!.rootId, "Danach getippt");
+      };
+      await conflictingSave();
+      expect(shown("conflict-mine")).toContain("Danach getippt");
+      await keepMine();
+      expect(await stored()).toContain("Danach getippt");
     });
 
     test("a later change is asked about again, then mine replaces exactly that one", async () => {

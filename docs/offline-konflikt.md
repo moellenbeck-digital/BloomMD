@@ -63,8 +63,7 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
   wieder. Die Kopie einer reinen Löschung kann bei jeder erneuten Zustellung wieder entstehen, auch
   nach dem Verwerfen. War die reine Löschung schon angekommen, kann eine überflüssige Kopie
   entstehen. Hat das Gerät einen gelöschten Knoten nur verschoben oder umsortiert, entsteht keine
-  Kopie; der neue Platz geht verloren. Ein offline unter einen gelöschten Knoten verschobener,
-  nicht gelöschter Knoten verschwindet aus der Karte und der Datei, ohne Kopie (Ticket 1582).
+  Kopie; der neue Platz geht verloren.
 - Auflösung: der Benutzer übernimmt eine Fassung oder löscht die Kopie. Was die Konfliktkopie erfasst, wird nicht still verworfen; die Grenzen davor gelten für die Fälle, die sie nicht erfasst. Gibt es den ursprünglichen Knoten nicht mehr, behält „Übernehmen“ die Kopie als normalen Knoten.
 
 ## Bausteine

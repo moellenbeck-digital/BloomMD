@@ -366,6 +366,32 @@ describe("#1564: input right before the tab closes", () => {
     expect([...pages.data.keys()]).toEqual(["k"]);
   });
 
+  test("of two writes in the same millisecond the one made first stays, the later writer is told", async () => {
+    const pages = closablePages();
+    const first = pages.page();
+    const second = pages.page().storage;
+    await first.storage.load("k");
+    await second.load("k");
+    const { now } = Date;
+    const { random } = Math;
+    // The suffix of the later write sorts before the one of the earlier write.
+    const suffixes = [0.9, 0.1];
+    Date.now = () => 1_000;
+    Math.random = () => suffixes.shift() ?? 0.5;
+    try {
+      void first.storage.saveIfContained("k", recordWith("alpha", "First"));
+      await microtasks();
+      first.close();
+
+      expect(await second.saveIfContained("k", recordWith("beta", "Second"))).toBe(false);
+    } finally {
+      Date.now = now;
+      Math.random = random;
+    }
+    expect(titleIn(await second.load("k"), "alpha")).toBe("First");
+    expect([...pages.data.keys()]).toEqual(["k"]);
+  });
+
   test("clearIfUnchanged keeps a record that a write left waiting has changed", async () => {
     const pages = closablePages();
     const read = recordWith("alpha", "Read", false);

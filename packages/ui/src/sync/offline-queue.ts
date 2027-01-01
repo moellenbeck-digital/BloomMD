@@ -200,7 +200,12 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
       let failure: unknown;
       const listing = documents.getAllKeys();
       listing.onsuccess = () => {
-        const entries = (listing.result as string[]).filter((entry) => entry !== key && keyOfEntry(entry) === key).sort();
+        // By the millisecond of the write. Within one, the suffix says nothing about the order of two
+        // tabs: what another tab left there was asked for before `own`, so `own` goes last.
+        const at = (entry: string): string => entry.slice(0, key.length + PENDING.length + 15);
+        const entries = (listing.result as string[])
+          .filter((entry) => entry !== key && keyOfEntry(entry) === key)
+          .sort((a, b) => (at(a) === at(b) && (a === own?.entry || b === own?.entry) ? (a === own.entry ? 1 : -1) : a < b ? -1 : 1));
         const stored = documents.get(key);
         const waiting = entries.map((entry) => ({ entry, reading: documents.get(entry) }));
         // Answers come in the order asked for: with this one, all of the above are there.

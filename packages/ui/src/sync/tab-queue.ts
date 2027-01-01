@@ -66,11 +66,17 @@ export function currentTabId(locks: LockManager): Promise<string> {
   return pageTabId;
 }
 
-/** Holds the entry as its writer; resolves once granted. Call the result to let go. */
-const holdEntry = (locks: LockManager, entry: string): Promise<() => void> =>
+/**
+ * Holds the entry as its writer. Call the result to let go. `null` at once while another tab delivers
+ * the entry: opening a note must not wait for that.
+ */
+const holdEntry = (locks: LockManager, entry: string): Promise<(() => void) | null> =>
   new Promise((resolve) => {
     void locks
-      .request(entryLockName(entry), { mode: "shared" }, () => new Promise<void>((release) => resolve(release)))
+      .request(entryLockName(entry), { mode: "shared", ifAvailable: true }, (lock) => {
+        if (!lock) return resolve(null);
+        return new Promise<void>((release) => resolve(release));
+      })
       .catch(() => resolve(() => undefined));
   });
 
@@ -110,8 +116,13 @@ async function otherEntries(storage: OfflineStorage, noteKey: string, own: strin
  */
 export async function openTabQueue(input: { storage: OfflineStorage; noteKey: string; tabId: string; locks: LockManager }): Promise<{ key: string; release: () => void }> {
   const { storage, noteKey, tabId, locks } = input;
-  const key = tabEntryKey(noteKey, tabId);
-  const release = await holdEntry(locks, key);
+  let key = tabEntryKey(noteKey, tabId);
+  let release = await holdEntry(locks, key);
+  if (!release) {
+    // Another tab is delivering this entry: write a new one. The old one stays until the server has it.
+    key = tabEntryKey(noteKey, `${tabId}-${Math.random().toString(36).slice(2, 10)}`);
+    release = (await holdEntry(locks, key)) ?? (() => undefined);
+  }
   try {
     // An own entry that cannot be read is not replaced: the failed load ends this.
     if (!hasQueuedEdits(await storage.load(key))) {
@@ -134,6 +145,21 @@ export interface DeliveryConnection {
 }
 
 const DELIVERY_TIMEOUT_MS = 30_000;
+
+/**
+ * Whether the server takes edits over this connection. A ticket names the right; one that cannot be
+ * read proves nothing. A room without tickets (local files) is always writable.
+ */
+function mayWrite(url: string): boolean {
+  try {
+    const ticket = new URL(url).searchParams.get("ticket");
+    if (ticket === null) return true;
+    const payload = ticket.split(".")[0]!.replace(/-/g, "+").replace(/_/g, "/");
+    return (JSON.parse(atob(payload)) as { permission?: unknown }).permission === "write";
+  } catch {
+    return false;
+  }
+}
 
 /** Sends one record through a session of its own, the way a reload of that tab would. Writes nothing. */
 function send(key: string, record: OfflineRecord, doc: Y.Doc, connection: DeliveryConnection, device: string, storage: OfflineStorage, timeoutMs: number): Promise<Delivery> {
@@ -175,7 +201,8 @@ function send(key: string, record: OfflineRecord, doc: Y.Doc, connection: Delive
 
 /**
  * Delivers the entries of closed tabs one by one over the offline merge of the server (#1580). An entry
- * is removed only after the server answered for it, and only while it is unchanged. A refused one stays;
+ * is removed only after the server answered for it, only while it is unchanged, and only with the right
+ * to write: a server answers a reader as well, but drops what the reader sends. A refused one stays;
  * the next tab that opens the note takes it over and is asked what to do.
  */
 export async function deliverClosedTabs(input: {
@@ -185,28 +212,46 @@ export async function deliverClosedTabs(input: {
   locks: LockManager;
   device: string;
   connection: () => Promise<DeliveryConnection>;
-  /** Adjusts the restored document to the open file before it is sent. */
-  prepare?: (doc: Y.Doc) => void;
+  /**
+   * Called before anything is awaited for the entry; the result adjusts the restored document to the
+   * file that is open at that moment.
+   */
+  prepare?: () => (doc: Y.Doc) => void;
   /** Entries not to try again. */
   skip?: Set<string>;
   onRefused?: () => void;
+  /** An entry was not sent, or not removed, because the right to write is not there. */
+  onReadOnly?: () => void;
   isStale?: () => boolean;
   timeoutMs?: number;
 }): Promise<void> {
-  const { storage, noteKey, ownKey, locks, device, connection, prepare, skip, onRefused, isStale, timeoutMs } = input;
+  const { storage, noteKey, ownKey, locks, device, connection, prepare, skip, onRefused, onReadOnly, isStale, timeoutMs } = input;
   for (const { key } of await otherEntries(storage, noteKey, ownKey, locks)) {
     if (isStale?.()) return;
     if (skip?.has(key)) continue;
     try {
       await whileClosed(locks, key, async () => {
         const record = await storage.load(key);
-        if (!hasQueuedEdits(record)) return false;
+        if (!hasQueuedEdits(record) || isStale?.()) return false;
+        // Read now: while the connection is prepared, another note can be opened.
+        const adjust = prepare?.();
         const target = await connection();
+        if (isStale?.()) return false;
+        const readOnly = () => {
+          skip?.add(key);
+          onReadOnly?.();
+          return false;
+        };
+        if (!mayWrite(target.url)) return readOnly();
         const doc = docFromRecord(record);
         try {
-          prepare?.(doc);
+          adjust?.(doc);
           const outcome = await send(key, record, doc, target, device, storage, timeoutMs ?? DELIVERY_TIMEOUT_MS);
-          if (outcome === "delivered") return storage.clearIfUnchanged(key, record);
+          if (outcome === "delivered") {
+            // The right can have been withdrawn since the ticket was issued: ask again before removing.
+            if (new URL(target.url).searchParams.has("ticket") && !mayWrite((await connection()).url)) return readOnly();
+            return storage.clearIfUnchanged(key, record);
+          }
           if (outcome === "refused") {
             skip?.add(key);
             onRefused?.();

@@ -406,6 +406,8 @@ const CLOSED_TAB_EVERY_MS = 5_000;
 
 const CLOSED_TAB_REFUSED = "Ungesendete Änderungen eines geschlossenen Tabs konnten nicht eingearbeitet werden. Sie bleiben auf diesem Gerät gespeichert; beim erneuten Öffnen der Notiz werden sie angezeigt.";
 
+const CLOSED_TAB_READ_ONLY = "Ungesendete Änderungen eines geschlossenen Tabs wurden nicht übertragen, weil für diese Notiz derzeit kein Schreibrecht besteht. Sie bleiben auf diesem Gerät gespeichert.";
+
 /** While `isCurrent`, sends what closed tabs of this note left queued, one by one (#1580). */
 function watchClosedTabs(input: Omit<Parameters<typeof deliverClosedTabs>[0], "skip" | "isStale"> & { isSynced: () => boolean; isCurrent: () => boolean }): void {
   const { isSynced, isCurrent, ...delivery } = input;
@@ -998,6 +1000,13 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       },
     });
 
+    // Without the right to write the server answers but keeps nothing: the queued edits must not count
+    // as delivered. They are written down once and then left as they are.
+    if ((offline?.base || base) && (roomState?.permission === "read" || get().document?.storage?.permission === "read")) {
+      provider.releaseQueue(); // writes the queue now
+      provider.holdQueue();
+    }
+
     // A session set up while a discard is under way writes nothing either.
     if (pendingDiscard?.doc === yDoc) {
       provider.holdQueue();
@@ -1016,16 +1025,19 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         device: offline.device,
         connection: async () => ({ url: refreshUrl ? await refreshUrl() : websocketUrl, refreshUrl }),
         // As for a restored queue: which file is open stays as it is (#798).
-        prepare: (closed) => {
-          const meta = closed.getMap("meta");
+        prepare: () => {
           const open = get().document;
-          if (!open) return;
-          if (JSON.stringify(meta.get("storage") ?? null) !== JSON.stringify(open.storage ?? null)) {
-            meta.set("storage", open.storage ? structuredClone(open.storage) : null);
-          }
-          if (meta.get("filePath") !== open.filePath) meta.set("filePath", open.filePath);
+          return (closed) => {
+            const meta = closed.getMap("meta");
+            if (!open) return;
+            if (JSON.stringify(meta.get("storage") ?? null) !== JSON.stringify(open.storage ?? null)) {
+              meta.set("storage", open.storage ? structuredClone(open.storage) : null);
+            }
+            if (meta.get("filePath") !== open.filePath) meta.set("filePath", open.filePath);
+          };
         },
         onRefused: () => set({ statusMessage: CLOSED_TAB_REFUSED }),
+        onReadOnly: () => set({ statusMessage: CLOSED_TAB_READ_ONLY }),
         isSynced: () => provider.isSynced(),
         isCurrent: () => get().syncProvider === provider && get().yDoc === yDoc,
       });

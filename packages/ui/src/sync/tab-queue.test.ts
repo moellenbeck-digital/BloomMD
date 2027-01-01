@@ -311,6 +311,100 @@ describe("#1580: one offline queue per tab", () => {
     expect(browser.held.map((entry) => entry.name)).not.toContain(entryLockName(open.key));
   });
 
+  const ticketUrl = (permission: string) => `ws://test/ws/tabs.md?ticket=${btoa(JSON.stringify({ permission }))}.sig`;
+
+  for (const [what, url] of [["a reader", ticketUrl("read")], ["an unreadable ticket", "ws://test/ws/tabs.md?ticket=nonsense"]] as const) {
+    test(`without the right to write nothing is sent or removed (${what})`, async () => {
+      const record = queued("alpha", "Unsent");
+      await storage.save(tabEntryKey(NOTE, "gone"), record);
+      const skip = new Set<string>();
+      let told = 0;
+      let asked = 0;
+      const options = { skip, onReadOnly: () => void told++, connection: async () => (asked++, { url }) };
+      await deliver(tabEntryKey(NOTE, "own"), options);
+      await deliver(tabEntryKey(NOTE, "own"), options);
+      expect(reconciles).toBe(0);
+      expect(storage.records.get(tabEntryKey(NOTE, "gone"))).toEqual(record);
+      // Said once, and no ticket is asked for again.
+      expect([told, asked]).toEqual([1, 1]);
+    });
+  }
+
+  test("with a ticket for writing the entry is delivered and removed", async () => {
+    await storage.save(tabEntryKey(NOTE, "gone"), queued("alpha", "Unsent"));
+    await deliver(tabEntryKey(NOTE, "own"), { connection: async () => ({ url: ticketUrl("write") }) });
+    expect(title(Y.encodeStateAsUpdate(server), "alpha")).toBe("Unsent");
+    expect(storage.records.size).toBe(0);
+  });
+
+  test("a right withdrawn since the ticket was issued keeps the entry", async () => {
+    const record = queued("alpha", "Unsent");
+    await storage.save(tabEntryKey(NOTE, "gone"), record);
+    const rights = ["write", "read"];
+    let told = 0;
+    await deliver(tabEntryKey(NOTE, "own"), { connection: async () => ({ url: ticketUrl(rights.shift()!) }), onReadOnly: () => void told++ });
+    expect(storage.records.get(tabEntryKey(NOTE, "gone"))).toEqual(record);
+    expect(told).toBe(1);
+  });
+
+  test("the open file is read before the connection is awaited", async () => {
+    await storage.save(tabEntryKey(NOTE, "gone"), queued("alpha", "Unsent"));
+    const order: string[] = [];
+    await deliver(tabEntryKey(NOTE, "own"), {
+      prepare: () => (order.push("read"), () => void order.push("adjust")),
+      connection: async () => (order.push("connect"), { url: "ws://test" }),
+    });
+    expect(order).toEqual(["read", "connect", "adjust"]);
+  });
+
+  test("another note opened while the connection is prepared: nothing is sent", async () => {
+    const record = queued("alpha", "Unsent");
+    await storage.save(tabEntryKey(NOTE, "gone"), record);
+    let stale = false;
+    await deliver(tabEntryKey(NOTE, "own"), { isStale: () => stale, connection: async () => ((stale = true), { url: "ws://test" }) });
+    expect(reconciles).toBe(0);
+    expect(storage.records.get(tabEntryKey(NOTE, "gone"))).toEqual(record);
+  });
+
+  test("opening a note does not wait for another tab that delivers the entry", async () => {
+    // Locks that queue a request, as the browser does.
+    const held: { name: string; mode: string; done: Promise<unknown> }[] = [];
+    const waiting = {
+      async request(name: string, options: { mode?: string; ifAvailable?: boolean }, callback: (lock: unknown) => unknown) {
+        const mode = options.mode ?? "exclusive";
+        const blocker = () => held.find((entry) => entry.name === name && (mode === "exclusive" || entry.mode === "exclusive"));
+        while (blocker()) {
+          if (options.ifAvailable) return callback(null);
+          await blocker()!.done.catch(() => undefined);
+        }
+        let end = () => {};
+        const entry = { name, mode, done: new Promise<void>((resolve) => (end = resolve)) };
+        held.push(entry);
+        try {
+          return await callback(entry);
+        } finally {
+          held.splice(held.indexOf(entry), 1);
+          end();
+        }
+      },
+    } as unknown as LockManager;
+
+    const own = tabEntryKey(NOTE, "one");
+    const record = queued("alpha", "Unsent");
+    await storage.save(own, record);
+    let finish = () => {};
+    const delivery = waiting.request(entryLockName(own), {}, () => new Promise<void>((resolve) => (finish = resolve)));
+
+    const opened = await Promise.race([openTabQueue({ storage, noteKey: NOTE, tabId: "one", locks: waiting }), pause(200).then(() => null)]);
+    finish();
+    await delivery;
+    expect(opened).not.toBeNull();
+    expect(opened!.key).not.toBe(own);
+    // The entry under delivery is left to the one delivering it.
+    expect(storage.records.get(own)).toEqual(record);
+    opened!.release();
+  });
+
   test("the hint names a note once, however many tabs queued it", async () => {
     await storage.save(tabEntryKey(NOTE, "one"), queued("alpha", "One"));
     await storage.save(tabEntryKey(NOTE, "two"), queued("beta", "Two"));

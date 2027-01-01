@@ -495,8 +495,11 @@ describe("keep my version as a copy (#1378)", () => {
 
   test("A6: an open session holds the lock of its queue", async () => {
     await stuck();
-    expect(locks.held).toContainEqual({ name: `bloommd-queue:${KEY}`, clientId: "this-tab" });
-    expect(locks.held).toContainEqual({ name: `bloommd-entry:${QUEUE}`, clientId: "this-tab" });
+    // The lock of the tab id lives as long as the page does.
+    expect(locks.held.filter((lock) => !lock.name.startsWith("bloommd-tab:"))).toEqual([
+      { name: `bloommd-queue:${KEY}`, clientId: "this-tab" },
+      { name: `bloommd-entry:${QUEUE}`, clientId: "this-tab" },
+    ]);
   });
 
   test("A6: a second click while the action runs does nothing", async () => {

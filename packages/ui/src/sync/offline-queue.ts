@@ -37,10 +37,26 @@ export interface OfflineRecord {
 export interface OfflineStorage {
   load(key: string): Promise<OfflineRecord | null>;
   save(key: string, record: OfflineRecord): Promise<void>;
+  /**
+   * Stores `record` unless the stored one holds queued edits `record` does not contain: false then, and
+   * the stored one stays (#1564). Safe to call while the page is closing: see the IndexedDB storage.
+   */
+  saveIfContained(key: string, record: OfflineRecord): Promise<boolean>;
   clear(key: string): Promise<void>;
+  /** Drops the record only while it is still `record`: false when it changed or is gone (#1378). */
+  clearIfUnchanged(key: string, record: OfflineRecord): Promise<boolean>;
   /** The keys of all stored records; absent where a storage cannot list them. */
   keys?(): Promise<string[]>;
 }
+
+const sameBytes = (a: ArrayBuffer | Uint8Array | null | undefined, b: Uint8Array | null): boolean => {
+  if (!a || !b) return !a && !b;
+  const bytes = new Uint8Array(a);
+  return bytes.length === b.length && bytes.every((value, index) => value === b[index]);
+};
+
+const sameRecord = (stored: OfflineRecord | undefined, record: OfflineRecord): boolean =>
+  Boolean(stored) && stored!.savedAt === record.savedAt && sameBytes(stored!.state, record.state) && sameBytes(stored!.base, record.base);
 
 function docFromState(state: Uint8Array): Y.Doc {
   const doc = new Y.Doc();
@@ -72,6 +88,10 @@ export function hasQueuedEdits(record: OfflineRecord | null): record is OfflineR
   return Boolean(record && record.base && hasPendingChanges(record.state, record.base));
 }
 
+/** Queued edits of another session that writing `record` over them would lose (#1564). */
+const holdsForeignEdits = (stored: OfflineRecord | null, record: OfflineRecord): boolean =>
+  hasQueuedEdits(stored) && !isContainedIn(stored.state, record.state);
+
 /** Rebuilds the local document from a record. The returned doc has a fresh client id. */
 export function docFromRecord(record: OfflineRecord): Y.Doc {
   return docFromState(record.state);
@@ -87,8 +107,18 @@ export function createMemoryOfflineStorage(): OfflineStorage & { records: Map<st
     async save(key, record) {
       records.set(key, { ...record });
     },
+    async saveIfContained(key, record) {
+      if (holdsForeignEdits(records.get(key) ?? null, record)) return false;
+      records.set(key, { ...record });
+      return true;
+    },
     async clear(key) {
       records.delete(key);
+    },
+    async clearIfUnchanged(key, record) {
+      if (!sameRecord(records.get(key), record)) return false;
+      records.delete(key);
+      return true;
     },
     async keys() {
       return [...records.keys()];
@@ -98,6 +128,25 @@ export function createMemoryOfflineStorage(): OfflineStorage & { records: Map<st
 
 const DB_NAME = "bloommd-offline";
 const STORE_NAME = "documents";
+
+/**
+ * Where a conditional write waits until it is compared with the stored record: one entry per write,
+ * beside the record of `key`.
+ */
+const PENDING = "\u0000pending\u0000";
+const keyOfEntry = (entry: string): string => entry.split(PENDING)[0]!;
+
+const storedRecord = (value: OfflineRecord | undefined): OfflineRecord | null =>
+  value?.state
+    ? {
+        state: new Uint8Array(value.state),
+        base: value.base ? new Uint8Array(value.base) : null,
+        savedAt: value.savedAt,
+        ...(typeof value.lineageId === "string" ? { lineageId: value.lineageId } : {}),
+        ...restoredLog(value),
+        ...(typeof value.savedRevision === "string" ? { savedRevision: value.savedRevision } : {}),
+      }
+    : null;
 
 function request<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -127,27 +176,136 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
   };
   const store = async (mode: IDBTransactionMode) => (await open()).transaction(STORE_NAME, mode).objectStore(STORE_NAME);
 
+  /**
+   * A closing page only gets through what it asked for without waiting for an answer: the request has
+   * to be committed by hand, or it is dropped with the page (#1564).
+   */
+  const write = (database: IDBDatabase, value: unknown, key: string): Promise<void> => {
+    const documents = database.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME);
+    const written = request(documents.put(value, key)).then(() => undefined);
+    documents.transaction?.commit?.();
+    return written;
+  };
+
+  /**
+   * Moves the waiting writes of `key` to its record, oldest first, and drops those the record has
+   * edits against that they do not contain. Read and write in one transaction: no other tab can
+   * write in between. `own` is the write whose outcome is asked for: false when it was dropped.
+   * A write that cannot be read stays where it is and holds up nothing else (#1564).
+   */
+  const settle = (database: IDBDatabase, key: string, own?: { entry: string; record: OfflineRecord }): Promise<boolean> => {
+    const documents = database.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME);
+    return new Promise<boolean>((resolve, reject) => {
+      let kept = true;
+      let failure: unknown;
+      const listing = documents.getAllKeys();
+      listing.onsuccess = () => {
+        // By the millisecond of the write. Within one, the suffix says nothing about the order of two
+        // tabs: what another tab left there was asked for before `own`, so `own` goes last.
+        const at = (entry: string): string => entry.slice(0, key.length + PENDING.length + 15);
+        const entries = (listing.result as string[])
+          .filter((entry) => entry !== key && keyOfEntry(entry) === key)
+          .sort((a, b) => (at(a) === at(b) && (a === own?.entry || b === own?.entry) ? (a === own.entry ? 1 : -1) : a < b ? -1 : 1));
+        const stored = documents.get(key);
+        const waiting = entries.map((entry) => ({ entry, reading: documents.get(entry) }));
+        // Answers come in the order asked for: with this one, all of the above are there.
+        const last = documents.get(key);
+        last.onsuccess = () => {
+          let current = stored.result as OfflineRecord | undefined;
+          let ownSeen = false;
+          for (const { entry, reading } of waiting) {
+            const value = reading.result as OfflineRecord | undefined;
+            const isOwn = entry === own?.entry;
+            ownSeen ||= isOwn;
+            try {
+              const record = storedRecord(value);
+              if (!record) continue;
+              if (holdsForeignEdits(storedRecord(current), record)) {
+                if (isOwn) kept = false;
+              } else {
+                documents.put(value, key);
+                current = value;
+              }
+              documents.delete(entry);
+            } catch (error) {
+              if (isOwn) failure = error;
+              else console.warn("[bloommd] A waiting offline write could not be settled:", { error: error instanceof Error ? error.name : "unknown" });
+            }
+          }
+          // Gone: another tab has settled it already. The record says what came of it.
+          if (own && !ownSeen) {
+            try {
+              kept = !holdsForeignEdits(storedRecord(current), own.record);
+            } catch (error) {
+              failure = error;
+            }
+          }
+        };
+      };
+      documents.transaction.oncomplete = () => (failure ? reject(failure) : resolve(kept));
+      documents.transaction.onabort = () => reject(documents.transaction.error);
+    });
+  };
+
+  /** Writes a closing page left waiting. A failure leaves them waiting and never blocks the caller. */
+  const settleLeftovers = async (key: string): Promise<void> => {
+    const entries = (await request((await store("readonly")).getAllKeys())) as string[];
+    if (!entries.some((entry) => entry !== key && keyOfEntry(entry) === key)) return;
+    await settle(await open(), key).catch((error: unknown) => {
+      console.warn("[bloommd] Waiting offline writes could not be settled:", { error: error instanceof Error ? error.name : "unknown" });
+    });
+  };
+
+  let writes = 0;
+
   return {
     async load(key) {
-      const value = (await request((await store("readonly")).get(key))) as OfflineRecord | undefined;
-      if (!value?.state) return null;
-      return {
-        state: new Uint8Array(value.state),
-        base: value.base ? new Uint8Array(value.base) : null,
-        savedAt: value.savedAt,
-        ...(typeof value.lineageId === "string" ? { lineageId: value.lineageId } : {}),
-        ...restoredLog(value),
-        ...(typeof value.savedRevision === "string" ? { savedRevision: value.savedRevision } : {}),
-      };
+      await settleLeftovers(key);
+      return storedRecord((await request((await store("readonly")).get(key))) as OfflineRecord | undefined);
     },
     async save(key, record) {
-      await request((await store("readwrite")).put(record, key));
+      await write(await open(), record, key);
+    },
+    async saveIfContained(key, record) {
+      const database = await open();
+      // Sorts by time, and no two sessions share an entry.
+      const entry = `${key}${PENDING}${Date.now().toString().padStart(15, "0")}-${String(++writes).padStart(6, "0")}-${Math.random().toString(36).slice(2, 8)}`;
+      // Both transactions are asked for before anything is awaited, so whatever reads next sees the
+      // outcome. A closing page gets the first one through; `load` settles it later.
+      const [, kept] = await Promise.all([write(database, record, entry), settle(database, key, { entry, record })]);
+      return kept;
     },
     async clear(key) {
-      await request((await store("readwrite")).delete(key));
+      // The waiting writes go with the record, unread: none may bring it back.
+      const documents = await store("readwrite");
+      return new Promise<void>((resolve, reject) => {
+        const listing = documents.getAllKeys();
+        listing.onsuccess = () => {
+          for (const entry of listing.result as string[]) if (keyOfEntry(entry) === key) documents.delete(entry);
+        };
+        documents.transaction.oncomplete = () => resolve();
+        documents.transaction.onabort = () => reject(documents.transaction.error);
+      });
+    },
+    async clearIfUnchanged(key, record) {
+      await settleLeftovers(key);
+      // Read and delete in one transaction: no other tab can write in between.
+      const documents = await store("readwrite");
+      return new Promise<boolean>((resolve, reject) => {
+        let dropped = false;
+        const reading = documents.get(key);
+        reading.onsuccess = () => {
+          if (!sameRecord(reading.result as OfflineRecord | undefined, record)) return;
+          documents.delete(key);
+          dropped = true;
+        };
+        documents.transaction.oncomplete = () => resolve(dropped);
+        documents.transaction.onabort = () => reject(documents.transaction.error);
+      });
     },
     async keys() {
-      return (await request((await store("readonly")).getAllKeys())) as string[];
+      const entries = (await request((await store("readonly")).getAllKeys())) as string[];
+      return [...new Set(entries.map(keyOfEntry))];
     },
   };
 }
@@ -178,6 +336,9 @@ export function resolveDeviceLabel(storage: Pick<Storage, "getItem" | "setItem">
     return "Gerät";
   }
 }
+
+/** Web Lock every open session of a queue shares (#1378). */
+export const queueLockName = (key: string): string => `bloommd-queue:${key}`;
 
 /** Key of a document's record: the same file in another workspace must not share a queue. */
 export function offlineKey(parts: { workspaceId?: string | null; documentId?: string | null; filename: string }): string {

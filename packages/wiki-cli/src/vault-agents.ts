@@ -27,7 +27,7 @@ import { dirname, join } from "node:path";
 import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
 import { accessFor, checkAccessConfig, foldName, isUnfinishedArea, normalizeAreaPath, stricter, strictVaultAccessConfig, vaultAreaPath, type AgentStateFiles, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import { VaultFileNotDownloadedError } from "./icloud-files";
-import { nodeStateFiles, safeVaultPath, type KnowledgeDocument, type KnowledgeFileTimes, type KnowledgeMapEntry, type KnowledgeStore, type KnowledgeWriteResult, type VaultKnowledgeStore } from "./knowledge-store";
+import { nodeStateFiles, safeVaultPath, type KnowledgeDocument, type KnowledgeFileTimes, type KnowledgeMapEntry, type KnowledgeStore, type KnowledgeWriteResult, type VaultKnowledgeStore, type ListOptions } from "./knowledge-store";
 
 export const AGENTS_FILE = "agents.json";
 export const ACCESS_LOG_FILE = "access-log.jsonl";
@@ -423,6 +423,13 @@ function notFound(path: string): Error {
   return new Error(`Map "${path}" not found.`);
 }
 
+/** A folder that did not load is named only to a caller who may know its area (#1291). */
+function visibleFolders(options: ListOptions, rights: VaultAccessConfig): ListOptions {
+  const report = options.onUnavailableFolder;
+  if (!report) return options;
+  return { ...options, onUnavailableFolder: (folder) => { if (accessFor(rights, folder) !== "kein") report(folder); } };
+}
+
 /**
  * A vault store seen for another agent: what `limit` hides looks missing, everything else is left to `inner` and its
  * own rights, so the result is the intersection of both. Read only.
@@ -443,9 +450,9 @@ export class NarrowedVaultStore implements KnowledgeStore {
     return accessFor(await this.limit(), vaultAreaPath(path)) === "kein";
   }
 
-  async list(): Promise<KnowledgeMapEntry[]> {
+  async list(options: ListOptions = {}): Promise<KnowledgeMapEntry[]> {
     const rights = await this.limit();
-    return (await this.inner.list()).filter((entry) => accessFor(rights, entry.area) !== "kein");
+    return (await this.inner.list(visibleFolders(options, rights))).filter((entry) => accessFor(rights, entry.area) !== "kein");
   }
 
   async read(path: string): Promise<KnowledgeDocument> {
@@ -505,10 +512,10 @@ export class GuardedVaultStore implements KnowledgeStore {
     return { access: accessFor(rights, area), area, safe };
   }
 
-  async list(): Promise<KnowledgeMapEntry[]> {
+  async list(options: ListOptions = {}): Promise<KnowledgeMapEntry[]> {
     const { agent, rights } = await this.identity();
     const decided = new Map<string, boolean>();
-    const visible = (await this.inner.list()).filter((entry) => {
+    const visible = (await this.inner.list(visibleFolders(options, rights))).filter((entry) => {
       const allowed = accessFor(rights, entry.area) !== "kein";
       decided.set(entry.area, allowed);
       return allowed;

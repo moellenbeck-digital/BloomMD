@@ -570,6 +570,13 @@ function trustFields(lifecycle: ReturnType<typeof knowledgeLifecycle>, frontmatt
   };
 }
 
+/** What an answer says when folders are missing from it (#1291); `existing` is the hint it has already. */
+function unavailableFolderNote(folders: string[], existing?: string): { unavailableFolders?: string[]; hint?: string } {
+  if (folders.length === 0) return {};
+  const note = `${folders.length} folder(s) could not be loaded (probably only in iCloud): ${folders.join(", ")}. Their maps are missing from this answer.`;
+  return { unavailableFolders: folders, hint: existing ? `${existing} · ${note}` : note };
+}
+
 /** The map's area is `filter` or lies below it ("Learnings" also finds "Learnings/dev-team"). */
 function inArea(area: string, filter: string): boolean {
   return areaCovers(filter, area);
@@ -755,7 +762,7 @@ export class KnowledgeService {
   }
 
   async overview() {
-    const maps = await this.store.list();
+    const { maps, folders } = await this.listWithFolders();
     const config = await this.rights();
     const limit = await this.options.readLimit?.();
     const areas = [...new Set(maps.map((map) => map.area))].sort().map((area) => ({
@@ -764,14 +771,25 @@ export class KnowledgeService {
       access: limit ? stricter(accessFor(config, area), accessFor(limit, area)) : accessFor(config, area),
     }));
     const unavailable = maps.filter((map) => map.available === false).length;
+    const unreadHint = `${unavailable} file(s) could not be read (probably only in iCloud); search skips them.`;
     return {
       target: this.store.kind,
       defaultAccess: limit ? stricter(config.access, limit.access) : config.access,
       areas,
       maps: maps.slice(0, 300),
       truncated: maps.length > 300,
-      ...(unavailable ? { unavailable, hint: `${unavailable} file(s) could not be read (probably only in iCloud); search skips them.` } : {}),
+      ...(unavailable ? { unavailable, hint: unreadHint } : {}),
+      ...unavailableFolderNote(folders, unavailable ? unreadHint : undefined),
     };
+  }
+
+  /** The listing, and the folders that could not be loaded (#1291), limited to `area` and what lies around it. */
+  private async listWithFolders(options: { area?: string } = {}): Promise<{ maps: KnowledgeMapEntry[]; folders: string[] }> {
+    const folders: string[] = [];
+    const maps = await this.store.list({ onUnavailableFolder: (folder) => {
+      if (options.area === undefined || inArea(folder, options.area) || inArea(options.area, folder)) folders.push(folder);
+    } });
+    return { maps, folders: folders.sort() };
   }
 
   /**
@@ -1025,7 +1043,7 @@ export class KnowledgeService {
   }
 
   /** `similar` only where nothing was found: maps that cover most of the query in other word forms. Never mixed into `hits`. */
-  private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[]; similar?: SimilarSuggestion[]; hint?: string }> {
+  private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[]; similar?: SimilarSuggestion[]; hint?: string; unavailableFolders?: string[] }> {
     const limit = options.limit ?? 40;
     const filter: KnowledgeFilter = { status: options.status, tag: options.tag, scope: options.scope };
     const moreTags = options.tags ?? [];
@@ -1036,7 +1054,8 @@ export class KnowledgeService {
     const boundary = await this.readBoundary(options.now);
     // Z2 judges as of the same moment as the rights (#666): `boundary.now`, never a second clock read.
     const day = knowledgeValidityDay(boundary.now);
-    const maps = (await this.store.list({ all: true })).filter((map) => boundary.canRead(map.path) && map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
+    const listing = await this.listWithFolders({ area: options.area });
+    const maps = listing.maps.filter((map) => boundary.canRead(map.path) && map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
     const hits: SearchHit[] = [];
     // #1367: readable maps that fit the query and the filters and are left out only because they are expired or retired.
     let retired = 0;
@@ -1099,7 +1118,7 @@ export class KnowledgeService {
     // Only path and title leave: `matched` would repeat words of the query, which the actor typed but a measurement of leaks cannot tell from a forbidden text.
     const similar: SimilarSuggestion[] = hits.length === 0 ? similarMaps(query, candidates).map(({ path, title }) => ({ path, title })) : [];
     const hint = retiredSearchHint(retired);
-    return { query, hits: hits.slice(0, limit), ...(similar.length > 0 ? { similar } : {}), ...(hint ? { hint } : {}) };
+    return { query, hits: hits.slice(0, limit), ...(similar.length > 0 ? { similar } : {}), ...(hint ? { hint } : {}), ...unavailableFolderNote(listing.folders, hint) };
   }
 
   /**
@@ -1127,7 +1146,7 @@ export class KnowledgeService {
     if (unavailable) {
       // Keyword hits only, as the keyword search gives them, and the hint that the other half is missing.
       const keyword = await this.keywordSearch(query, { ...options, limit: options.fallbackLimit ?? options.limit });
-      return { query, mode, hits: await this.stillReadable(keyword.hits), ...(keyword.similar ? { similar: keyword.similar } : {}), hint: SEMANTIC_NOT_AVAILABLE_HINT };
+      return { query, mode, hits: await this.stillReadable(keyword.hits), ...(keyword.similar ? { similar: keyword.similar } : {}), hint: SEMANTIC_NOT_AVAILABLE_HINT, ...unavailableFolderNote(keyword.unavailableFolders ?? [], SEMANTIC_NOT_AVAILABLE_HINT) };
     }
 
     const limit = Math.min(Math.max(1, Math.trunc(options.limit ?? HYBRID_DEFAULT_LIMIT)), HYBRID_LIST_LIMIT);
@@ -1253,7 +1272,8 @@ export class KnowledgeService {
     const nodes: StaleNode[] = [];
     const unreadable: StaleUnreadable[] = [];
     let nodesWithoutUpdatedAt = 0;
-    const listed = (await this.store.list()).filter((entry) => options.area === undefined || inArea(entry.area, options.area));
+    const listing = await this.listWithFolders({ area: options.area });
+    const listed = listing.maps.filter((entry) => options.area === undefined || inArea(entry.area, options.area));
     const available = listed.filter((entry) => entry.available !== false);
     let mapsNotRead = listed.length - available.length;
     for await (const { map, document } of this.readListed(available)) {
@@ -1308,6 +1328,7 @@ export class KnowledgeService {
             ...(mapsNotRead ? { mapsNotRead } : {}),
           }
         : {}),
+      ...unavailableFolderNote(listing.folders),
     };
   }
 
@@ -1344,7 +1365,8 @@ export class KnowledgeService {
     })()).get(path)!;
     let boundary: Promise<ReadBoundary> | undefined;
     let undatedHidden = 0;
-    for await (const { map, document } of this.readListed((await this.store.list()).filter((entry) => entry.available !== false && (options.area === undefined || inArea(entry.area, options.area))))) {
+    const listing = await this.listWithFolders({ area: options.area });
+    for await (const { map, document } of this.readListed(listing.maps.filter((entry) => entry.available !== false && (options.area === undefined || inArea(entry.area, options.area))))) {
       if (!document) continue;
       documents.set(map.path, document);
       for (const task of knowledgeTasks(document.markdown, includeDone, options.now)) {
@@ -1376,19 +1398,20 @@ export class KnowledgeService {
     const listed: ListedTask[] = await Promise.all(result.map(async (task): Promise<ListedTask> => (task.relations ? { ...task, relations: await resolveRelations(task) } : (task as ListedTask))));
     // Array.prototype.sort is stable, so equal due and path keep document order.
     const tasks = listed.sort((a, b) => compareTaskDue(a, b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    return { tasks, ...(options.dueBefore && !options.includeUndated ? { undatedHidden } : {}) };
+    return { tasks, ...(options.dueBefore && !options.includeUndated ? { undatedHidden } : {}), ...unavailableFolderNote(listing.folders) };
   }
 
   /** Decisions across maps; `state` keeps only those (a decision without a stored state is `proposed`). */
   async decisions(area?: string, state?: KnowledgeDecision["decision"]) {
     const result = [];
-    for await (const { map, document } of this.readListed((await this.store.list()).filter((entry) => entry.available !== false && (area === undefined || inArea(entry.area, area))))) {
+    const listing = await this.listWithFolders({ area });
+    for await (const { map, document } of this.readListed(listing.maps.filter((entry) => entry.available !== false && (area === undefined || inArea(entry.area, area))))) {
       if (!document) continue;
       for (const decision of knowledgeDecisions(document.markdown)) {
         if (!state || decision.decision === state) result.push({ path: map.path, mapTitle: map.title, ...decision });
       }
     }
-    return { decisions: result };
+    return { decisions: result, ...unavailableFolderNote(listing.folders) };
   }
 
   /**

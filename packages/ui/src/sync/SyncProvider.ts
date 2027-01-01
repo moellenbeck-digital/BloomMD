@@ -23,7 +23,7 @@ import {
 } from "./types";
 import { QUOTA_EXCEEDED_CLOSE_CODE, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE, yDocToDocument } from "@bloommd/core/browser";
 import { getAwarenessColor } from "./presence";
-import { hasPendingChanges, isContainedIn, type OfflineStorage } from "./offline-queue";
+import { hasPendingChanges, isContainedIn, queueLockName, type OfflineStorage } from "./offline-queue";
 
 /** Local queue for offline edits (#261). Without it the provider behaves as before. */
 export interface OfflineQueueOptions {
@@ -61,6 +61,8 @@ export interface SyncProviderOptions {
    */
   onUnsentLargeChange?: (unsent: boolean) => void;
   onFailure?: (failure: SyncFailure) => void;
+  /** The queue was put on hold: it holds input of another tab that this session would replace (#1564). */
+  onForeignQueued?: () => void;
   /** Called when the server revokes the current workspace/document access. */
   onAccessRevoked?: () => void;
   onAwarenessChange?: (states: Map<number, AwarenessUserState>) => void;
@@ -135,6 +137,9 @@ export class SyncProvider {
   /** The SyncStep2 with this number proves it arrived; 0 until a SyncStep1 has gone out behind it. */
   private unsentStep = 0;
   private onFailure: ((failure: SyncFailure) => void) | null;
+  private onForeignQueued: (() => void) | null;
+  /** The server refused this session's queue as `document-conflict` at least once. */
+  private conflicted = false;
   private onAccessRevoked: (() => void) | null;
   private onAwarenessChange: ((states: Map<number, AwarenessUserState>) => void) | null;
   private awareness: Awareness;
@@ -242,6 +247,8 @@ export class SyncProvider {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   /** Set while a discard is under way: nothing is written to the queue (#1373). */
   private queueHeld = false;
+  /** Set by `destroy`: nothing this session writes after that is a change of its own (#1564). */
+  private destroyed = false;
   private pending = false;
   private persistHandler: (() => void) | null = null;
   private pageHideHandler: (() => void) | null = null;
@@ -253,6 +260,7 @@ export class SyncProvider {
     this.onStatusChange = opts.onStatusChange ?? null;
     this.onUnsentLargeChange = opts.onUnsentLargeChange ?? null;
     this.onFailure = opts.onFailure ?? null;
+    this.onForeignQueued = opts.onForeignQueued ?? null;
     this.onAccessRevoked = opts.onAccessRevoked ?? null;
     this.onAwarenessChange = opts.onAwarenessChange ?? null;
     this.resyncIntervalMs = opts.resyncIntervalMs ?? DEFAULT_RESYNC_INTERVAL_MS;
@@ -295,11 +303,12 @@ export class SyncProvider {
     }
 
     if (this.offline) {
+      this.takeTabLock(this.offline.key);
       this.persistHandler = () => this.scheduleSave();
       this.doc.on("update", this.persistHandler);
       // A reload right after an edit must not lose it: write what is pending when the page goes away.
       if (typeof window !== "undefined") {
-        this.pageHideHandler = () => void this.saveNow();
+        this.pageHideHandler = () => void this.saveNow(true);
         window.addEventListener("pagehide", this.pageHideHandler);
       }
       this.pending = this.base ? hasPendingChanges(Y.encodeStateAsUpdate(this.doc), this.base) : false;
@@ -559,6 +568,8 @@ export class SyncProvider {
         reason: this.closeReasonCategory(event.code, event.reason),
         reconnectAttempt: this.reconnectAttempt,
       });
+      // Before `cleanup`, which writes the queue: from the refusal on, another tab's input stays (#1564).
+      if (terminalFailure?.kind === "document-conflict") this.conflicted = true;
       this.cleanup();
       if (fallbackToPlainSync) {
         // Fixed category, no content and no node ids: the edit is not kept in this case (#861).
@@ -645,17 +656,68 @@ export class SyncProvider {
   }
 
   /** Destroys the session and drops its queued edits: the user chose another version over them (#1251). */
-  async discardAndDestroy(): Promise<void> {
+  async discardAndDestroy(onlyOwn = false): Promise<void> {
     const offline = this.offline;
+    // A record that holds anything this session does not know (a second tab wrote it) is left alone.
+    const own = onlyOwn ? Y.encodeStateAsUpdate(this.doc) : null;
     // Cleared first, so that leaving does not queue the discarded state again.
     this.offline = null;
     this.stopPersisting();
     this.destroy();
-    await offline?.storage.clear(offline.key);
+    if (!offline) return;
+    if (!own) return offline.storage.clear(offline.key);
+    const record = await offline.storage.load(offline.key);
+    // Only the record just judged, and only while it is unchanged: another tab may close after the
+    // read, and `clear` would drop its input unread (#1564).
+    if (record && isContainedIn(record.state, own)) await offline.storage.clearIfUnchanged(offline.key, record);
   }
 
-  holdQueue(): void {
+  /** The queue this session writes; null when it has none. */
+  get queue(): { storage: OfflineStorage; key: string } | null {
+    return this.offline ? { storage: this.offline.storage, key: this.offline.key } : null;
+  }
+
+  /** True when `state` holds nothing this session does not have, so that writing over it loses nothing. */
+  covers(state: Uint8Array): boolean {
+    return isContainedIn(state, Y.encodeStateAsUpdate(this.doc));
+  }
+
+  /**
+   * Destroys the session without writing or deleting its queue: the caller dealt with the record
+   * itself (#1378). Synchronous, so that nothing can be typed between a check and this.
+   */
+  retire(): void {
+    this.offline = null;
+    this.stopPersisting();
+    this.destroy();
+  }
+
+  private releaseTabLock: (() => void) | null = null;
+  private tabLockWanted = false;
+
+  /** Tells other tabs that this one has the queue open (#1378); without Web Locks nobody is told. */
+  private takeTabLock(key: string): void {
+    const locks = globalThis.navigator?.locks;
+    if (!locks) return;
+    this.tabLockWanted = true;
+    void locks
+      .request(queueLockName(key), { mode: "shared" }, () =>
+        this.tabLockWanted ? new Promise<void>((resolve) => (this.releaseTabLock = resolve)) : undefined,
+      )
+      .catch(() => undefined);
+  }
+
+  /** The queue was dealt with (#1564): leaving or discarding the session neither writes nor removes it. */
+  forgetQueue(): void {
+    this.offline = null;
+    this.stopPersisting();
+  }
+
+  /** `false` if the queue was on hold already: then whoever held it first releases it. */
+  holdQueue(): boolean {
+    const first = !this.queueHeld;
     this.queueHeld = true;
+    return first;
   }
 
   /** The discard did not happen: what is on screen is queued again. */
@@ -688,6 +750,7 @@ export class SyncProvider {
   }
 
   destroy(): void {
+    this.destroyed = true;
     this.disconnect();
     if (this.logHandler) this.doc.off("update", this.logHandler);
     this.logHandler = null;
@@ -695,6 +758,9 @@ export class SyncProvider {
       void this.saveNow();
       this.stopPersisting();
     }
+    this.tabLockWanted = false;
+    this.releaseTabLock?.();
+    this.releaseTabLock = null;
     this.awareness.destroy();
     this.confirmed.destroy();
     this.onStatusChange = null;
@@ -1214,8 +1280,11 @@ export class SyncProvider {
     }, this.offline.saveDebounceMs ?? 40);
   }
 
-  /** Writes the local state and the base. Failures are logged, never thrown: sync keeps working. */
-  private async saveNow(): Promise<void> {
+  /**
+   * Writes the local state and the base. Failures are logged, never thrown: sync keeps working.
+   * `closing`: the page or the session goes away, also for a tab that did nothing since its last write.
+   */
+  private async saveNow(closing = this.destroyed): Promise<void> {
     const offline = this.offline;
     if (!offline || this.queueHeld) return;
     if (this.saveTimer) {
@@ -1225,14 +1294,25 @@ export class SyncProvider {
     this.refreshBase();
     const state = Y.encodeStateAsUpdate(this.doc);
     const base = this.base;
+    const record = {
+      state,
+      base,
+      savedAt: Date.now(),
+      ...(this.savedRevision ? { savedRevision: this.savedRevision } : {}),
+      ...(this.lineageId ? { lineageId: this.lineageId, ...(this.logGone ? { logGone: true as const } : { log: [...this.log] }) } : {}),
+    };
     try {
-      await offline.storage.save(offline.key, {
-        state,
-        base,
-        savedAt: Date.now(),
-        ...(this.savedRevision ? { savedRevision: this.savedRevision } : {}),
-        ...(this.lineageId ? { lineageId: this.lineageId, ...(this.logGone ? { logGone: true as const } : { log: [...this.log] }) } : {}),
-      });
+      // While the server refuses the queue, and when this session goes away, another tab's queued
+      // input is not written over (#1564). The storage compares and writes by itself: reading first
+      // and writing here would lose the input of a tab that closes right after it.
+      if (!this.conflicted && !closing) await offline.storage.save(offline.key, record);
+      else if (!(await offline.storage.saveIfContained(offline.key, record))) {
+        // Without a conflict nothing is wrong with this tab: it just leaves the other one's input.
+        if (!this.conflicted || this.offline !== offline || this.queueHeld) return;
+        this.holdQueue();
+        this.onForeignQueued?.();
+        return;
+      }
     } catch (error) {
       console.warn("[bloommd] Offline queue could not be saved:", { error: error instanceof Error ? error.name : "unknown" });
       return;

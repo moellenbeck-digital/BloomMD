@@ -339,7 +339,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_update_map",
     title: "Map ergänzen",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    description: "Add nodes to or update nodes of an existing map by id, and/or set frontmatter fields (status, stale_after, owner, review_by, verified, scope, replaced_by): only the fields you pass change, the rest of the map stays as it is; give nodes, frontmatter fields or both. verified appends one sign-off to the list. review_by later than the date in force extends the review period and is refused without a non-empty source (the evidence; it goes into the change log). Pass the version from bloommd_get_map to avoid overwriting edits made meanwhile. The answer is compact: status (applied or proposed), changeId or proposalId, the new version and only the created and changed nodes (ids maps your refs to node ids), never the whole map.",
+    description: "Add nodes to or update nodes of an existing map by id, and/or set frontmatter fields (status, stale_after, owner, review_by, verified, scope, replaced_by): only the fields you pass change, the rest of the map stays as it is; give nodes, frontmatter fields or both. Node ids follow the titles and can change with a write. verified appends one sign-off to the list. review_by later than the date in force extends the review period and is refused without a non-empty source (the evidence; it goes into the change log). Pass the version from bloommd_get_map to avoid overwriting edits made meanwhile. The answer is compact: status (applied or proposed), changeId or proposalId, the new version and only the created and changed nodes (ids maps your refs to node ids), never the whole map.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -635,7 +635,7 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           });
           // Like `agent stale`: nothing to check reads as exactly NO_REPLY, so a routine stays silent.
           // With a node filter, nodes of unknown age and unread maps are something to report too.
-          const quiet = result.stale.length === 0 && !result.withoutOwner?.length && !result.nodeCount && !result.nodesWithoutUpdatedAt && !result.mapsNotRead && !result.unreadable;
+          const quiet = result.stale.length === 0 && !result.withoutOwner?.length && !result.nodeCount && !result.nodesWithoutUpdatedAt && !result.mapsNotRead && !result.unreadable && !result.unavailableFolders;
           return quiet ? new McpTextResult("NO_REPLY", result) : result;
         }
         case "bloommd_gate_start": return service.gateStart({ task: args.task, area: args.area, limit: args.limit });

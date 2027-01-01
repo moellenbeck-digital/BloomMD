@@ -24,6 +24,12 @@ import { MAX_HEADING_LEVEL, type MindMapDocument, type MindMapNode, type MindMap
  *   base (#551, #861): a field only one side changed takes that change; a field both changed takes
  *   the value that reached the server last. No copy is made for metadata.
  * - Changes that do not overlap are merged by the CRDT without any notice.
+ * - Where the room has written an entry anew, the CRDT cannot show what the device did in the old
+ *   one. If the merge would not write it either, the room's state stays and the device's becomes the
+ *   copy (#1567, #1568).
+ * - A node someone else deleted stays deleted. What the device changed in it and the room never got
+ *   becomes a copy below the closest node that is still shown (#1418). A node the device added below
+ *   a deleted one stays visible there.
  * - The user resolves a conflict by adopting one version or by deleting the copy.
  *
  * Browser-safe: no Node imports.
@@ -58,9 +64,12 @@ export interface NodeText {
 
 export interface NodeConflict {
   nodeId: string;
-  /** The state the client brought (it arrived last and stays in the node). */
+  /**
+   * The state that stays in the node: the one the client brought (it arrived last). The room's where
+   * the room's entry has replaced the client's and the client has nothing newer under its own (#1324).
+   */
   local: NodeText;
-  /** The state the server had before the merge (becomes the copy). */
+  /** The other state, which becomes the copy: the server's before the merge, or the client's (#1324). */
   server: NodeText & { metadata?: MindMapNodeMetadata };
 }
 
@@ -106,6 +115,22 @@ function withoutEmptyRelations(metadata: MindMapNodeMetadata | undefined): MindM
   return rest;
 }
 
+/**
+ * Whether `node` shows everything the device changed since `before`; a field the device left alone is
+ * not its own, whatever the room made of it. Without `before` all of the device's node counts.
+ */
+function nodeShows(node: MindMapNode, device: MindMapNode, before: MindMapNode | undefined): boolean {
+  const shows = (wanted: unknown, held: unknown, start: unknown) =>
+    deepEqual(wanted, held) || (before !== undefined && deepEqual(wanted, start));
+  const fields = ({ metadata }: Pick<MindMapNode, "metadata">) => metadataWithoutStamp(withoutEmptyRelations(metadata));
+  const own = fields(device);
+  const held = fields(node);
+  const start = before ? fields(before) : {};
+  return shows(device.title, node.title, before?.title)
+    && shows(device.content, node.content, before?.content)
+    && Object.keys({ ...own, ...held }).every((key) => shows(own[key], held[key], start[key]));
+}
+
 /** The room's metadata with every field the client changed against the base; without `updatedAt`. */
 function mergeMetadata(
   base: MindMapNodeMetadata | undefined,
@@ -127,6 +152,26 @@ function mergeMetadata(
 function yWriteMetadata(yDoc: Y.Doc, nodeId: string, metadata: MindMapNodeMetadata | undefined): void {
   const bare = !metadata || (metadata.kind === "topic" && Object.keys(metadata).length === 1);
   yUpdateNodeMetadata(yDoc, nodeId, bare ? undefined : metadata);
+}
+
+/**
+ * The node's metadata after adopting its conflict copy (#1325): every field the copy has wins, also
+ * its relations (without the link to the node itself). A field only the node has stays: the copy
+ * cannot say whether the other side removed it or never saw it. `updatedAt` is set separately.
+ */
+function adoptedMetadata(node: MindMapNodeMetadata | undefined, copy: MindMapNodeMetadata): MindMapNodeMetadata {
+  const { kind, relations = [], updatedAt: _stamp, ...values } = copy;
+  const link = relations.findIndex((relation) => relation.label === CONFLICT_RELATION_LABEL);
+  const own = relations.filter((_relation, index) => index !== link);
+  const next: MindMapNodeMetadata = {
+    ...node,
+    ...values,
+    // A copy of a node without metadata says "topic" only because it needs metadata for its link.
+    kind: kind === "topic" ? (node?.kind ?? kind) : kind,
+    ...(own.length ? { relations: own } : {}),
+  };
+  if (next.status !== "blocked") delete next.blockedBy;
+  return next;
 }
 
 /** Moves a node where the tree allows it; else it stays where it is. */
@@ -221,13 +266,15 @@ function slotBelow(
 /**
  * Adds the copy as the next sibling of the original; below the root for a conflict on the root.
  * It never fails for want of a place (#492): below a node at heading level six it goes further up,
- * and below the root if the original's parent is gone.
+ * and below the root if the original's parent is gone. If the original itself is gone, the copy goes
+ * below `below` (else the root).
  */
 export function yCreateConflictCopy(
   yDoc: Y.Doc,
   conflict: Pick<NodeConflict, "nodeId" | "server">,
   author: ConflictAuthor,
   origin?: unknown,
+  below?: string,
 ): string {
   const copyId = shortId();
   yDoc.transact(() => {
@@ -239,8 +286,9 @@ export function yCreateConflictCopy(
     };
     const parent = parentOf(conflict.nodeId);
     const isTop = yNodes.has(conflict.nodeId) && !yNodes.get(conflict.nodeId)!.get("parentId");
-    const slot = parent
-      ? slotBelow(parent, levelOf, parentOf)
+    const anchor = parent ?? (!yNodes.has(conflict.nodeId) && below && yNodes.has(below) ? below : null);
+    const slot = anchor
+      ? slotBelow(anchor, levelOf, parentOf)
       : { host: isTop ? conflict.nodeId : (yDoc.getMap("meta").get("rootId") as string), after: undefined };
     const after = slot.after ?? (parent ? conflict.nodeId : undefined);
     // A sibling takes the level of the node before it, so the file reads it as a sibling too.
@@ -267,19 +315,33 @@ export function yCreateConflictCopy(
  * Resolves a conflict copy. `adopt` moves the copied version into the original node and removes
  * the copy; `discard` keeps the node as it is and removes the copy. Both leave no copy behind and
  * are the same CRDT operations on every client, so A and B end up with the same result.
+ * If the original is gone, the copy is the only place the version is in: `adopt` keeps it as an
+ * ordinary node without the title frame and the link.
  */
 export function yResolveConflict(yDoc: Y.Doc, copyId: string, resolution: "adopt" | "discard"): boolean {
   const document = yDocToDocument(yDoc);
   const copy = listConflictCopies(document).find((entry) => entry.id === copyId);
   if (!copy) return false;
-  const updatedAt = document.nodes.get(copyId)?.metadata?.updatedAt;
+  const copied = document.nodes.get(copyId)!.metadata!;
   yDoc.transact(() => {
     const original = yDoc.getMap<Y.Map<unknown>>("nodes").get(copy.originalId);
     if (resolution === "adopt" && original) {
       const currentContent = yDoc.getMap<Y.Text>("nodeContents").get(copy.originalId)?.toString() ?? "";
       yRenameNode(yDoc, copy.originalId, copy.title);
       yUpdateContentDiff(yDoc, copy.originalId, currentContent, copy.content);
-      ySetUpdatedAt(yDoc, copy.originalId, updatedAt);
+      const metadata = document.nodes.get(copy.originalId)!.metadata;
+      const adopted = adoptedMetadata(metadata, copied);
+      // Metadata is one value in the CRDT: writing it unchanged would still drop a concurrent change.
+      if (!sameMetadata(metadata, adopted)) yWriteMetadata(yDoc, copy.originalId, adopted);
+      ySetUpdatedAt(yDoc, copy.originalId, copied.updatedAt);
+    }
+    if (resolution === "adopt" && !original) {
+      const { relations = [], ...values } = copied;
+      const link = relations.findIndex((relation) => relation.label === CONFLICT_RELATION_LABEL);
+      const own = relations.filter((_relation, index) => index !== link);
+      yRenameNode(yDoc, copyId, copy.title);
+      yWriteMetadata(yDoc, copyId, { ...values, ...(own.length ? { relations: own } : {}) });
+      return;
     }
     yDeleteNode(yDoc, copyId);
   });
@@ -306,7 +368,9 @@ function shownNodes({ nodes, rootId }: MindMapDocument): Map<string, string | nu
  *
  * 1. What the merge shows stays shown, in one place: the parent the node's entry names, if it lists it.
  * 2. A node `sources` (both sides before the merge) showed and the merge does not is listed under
- *    the parent its entry names. One that was deleted since `base` stays gone.
+ *    the parent its entry names. One that was deleted since `base` stays gone. If that parent is not
+ *    shown (deleted by the other side), the node goes below the closest shown ancestor, with its
+ *    subtree (#1582).
  * 3. Every other listing is removed.
  *
  * A node that would be deeper than heading level six goes further up instead (see `slotBelow`).
@@ -319,7 +383,8 @@ function yRepairTree(
   keep: readonly string[],
   origin?: unknown,
 ): void {
-  const document = yDocToDocument(yDoc);
+  // Raw lists: the positions removed below are positions in the Y.Arrays.
+  const document = yDocToDocument(yDoc, { rawChildren: true });
   const { nodes, rootId } = document;
   if (!nodes.has(rootId)) return;
 
@@ -343,7 +408,7 @@ function yRepairTree(
       missing.set(named, [...(missing.get(named) ?? []), { source, id }]);
     }
   }
-  const added: { source: MindMapDocument; id: string; parent: string; level: number; after?: string }[] = [];
+  const added: { source: MindMapDocument; id: string; parent: string; after?: string }[] = [];
   const levels = new Map([...nodes].map(([id, node]) => [id, node.level]));
   const place = (source: MindMapDocument, id: string, below: string) => {
     // Keep a skipped heading level the side had; never go deeper than Markdown allows.
@@ -354,7 +419,7 @@ function yRepairTree(
     const level = Math.min(after ? levels.get(after)! : levels.get(host)! + step, MAX_HEADING_LEVEL);
     parents.set(id, host);
     levels.set(id, level);
-    added.push({ source, id, parent: host, level, after });
+    added.push({ source, id, parent: host, after });
   };
   // Nodes pushed while the queue is iterated are visited too, so added nodes get their children.
   const grow = (queue: string[]) => {
@@ -367,7 +432,9 @@ function yRepairTree(
     }
   };
   grow([...parents.keys()]);
-  const pending = new Set(keep.filter((id) => nodes.has(id)));
+  // What is still missing hangs below a node that is not shown, such as one the other side deleted (#1582).
+  const stranded = [...missing.values()].flat().map(({ id }) => id);
+  const pending = new Set([...keep, ...stranded].filter((id) => nodes.has(id)));
   // Whether a branch above the node is still to be listed.
   const waits = (id: string): boolean => {
     const seen = new Set([id]);
@@ -377,9 +444,19 @@ function yRepairTree(
     }
     return false;
   };
+  // A node of the circle the entries above `id` run into: what only hangs below it comes along with it.
+  const inCircle = (id: string): string => {
+    const path = [id];
+    for (let up = nodes.get(id)!.parentId; up && nodes.has(up); up = nodes.get(up)!.parentId) {
+      const at = path.indexOf(up);
+      if (at >= 0) return path.slice(at).find((member) => pending.has(member)) ?? id;
+      path.push(up);
+    }
+    return id;
+  };
   while (pending.size > 0) {
     // The upper branch first; if all wait for each other, their entries form a circle.
-    const id = [...pending].find((candidate) => !waits(candidate)) ?? [...pending][0]!;
+    const id = [...pending].find((candidate) => !waits(candidate)) ?? inCircle([...pending][0]!);
     pending.delete(id);
     const source = sources.find((side) => side.nodes.has(id));
     if (!source || parents.has(id)) continue;
@@ -420,22 +497,41 @@ function yRepairTree(
     }
     // Nodes that moved up go behind the branch they came from, in the order they were found.
     const lastBehind = new Map<string, string>();
-    for (const { source, id, parent, level, after } of added) {
-      if (nodes.get(id)!.level !== level) yNodes.get(id)!.set("level", level);
+    const fresh = new Set(added.map(({ id }) => id));
+    for (const { source, id, parent, after } of added) {
       const children = childrenOf(parent);
       const current = children.toArray();
       if (current.includes(id)) continue;
+      let index: number;
       if (after) {
-        const index = current.indexOf(lastBehind.get(after) ?? after);
+        const behind = current.indexOf(lastBehind.get(after) ?? after);
         lastBehind.set(after, id);
-        children.insert(index < 0 ? current.length : index + 1, [id]);
-        continue;
+        index = behind < 0 ? current.length : behind + 1;
+      } else {
+        const siblings = source.nodes.get(parent)?.children ?? [];
+        const before = siblings.slice(0, Math.max(siblings.indexOf(id), 0)).reverse().find((sibling) => current.includes(sibling));
+        index = before ? current.indexOf(before) + 1 : 0;
       }
-      const siblings = source.nodes.get(parent)?.children ?? [];
-      const before = siblings.slice(0, Math.max(siblings.indexOf(id), 0)).reverse().find((sibling) => current.includes(sibling));
-      children.insert(before ? current.indexOf(before) + 1 : 0, [id]);
+      // The file only has heading levels: a deeper sibling behind the node would be read as its child.
+      while (index < current.length && !fresh.has(current[index]!) && levels.get(current[index]!)! > levels.get(id)!) index++;
+      children.insert(index, [id]);
+    }
+    for (const { id } of added) {
+      if (nodes.get(id)!.level !== levels.get(id)) yNodes.get(id)!.set("level", levels.get(id)!);
     }
   }, origin);
+}
+
+/** Whether an entry names a parent that is gone, in a doc whose only root is `rootId`. */
+function belowDeletedNode(yDoc: Y.Doc, rootId: string): boolean {
+  const yNodes = yDoc.getMap<Y.Map<unknown>>("nodes");
+  let below = false;
+  for (const [id, node] of yNodes) {
+    const parent = node.get("parentId") as string | null | undefined;
+    if (!parent && id !== rootId) return false;
+    below ||= !!parent && !yNodes.has(parent);
+  }
+  return below;
 }
 
 export interface OfflineMergeInput {
@@ -443,6 +539,11 @@ export interface OfflineMergeInput {
   base: Uint8Array | null;
   /** Full Yjs state of the client (base plus the offline changes). */
   local: Uint8Array;
+  /**
+   * The base the device sent, where `base` has been moved on past it (#861): it tells what the
+   * device changed itself, also after those changes have reached the room. Default: `base`.
+   */
+  deviceBase?: Uint8Array;
   device: string;
   /** Arrival time at the server, epoch milliseconds. */
   at: number;
@@ -581,6 +682,76 @@ function builtTwice(left: Y.Doc, right: Y.Doc, nodeId: string): boolean {
 }
 
 /**
+ * Whether the room wrote its entry for a node built twice after it had the device's one (#1324): each
+ * differing entry of the room leads back to the device's through `origin`, the value a map entry
+ * replaced. Entries built side by side never do. It says nothing about later writes into the device's
+ * entry (see `deviceMayBeAhead`), so the other state has to be kept as a copy either way.
+ * Reads Yjs internals (`_map`, `origin`): check this when Yjs is upgraded.
+ */
+function replacedByRoom(room: Y.Doc, device: Y.Doc, nodeId: string): boolean {
+  return ["nodes", "nodeContents"].every((name) => {
+    const own = device.getMap(name)._map.get(nodeId);
+    const current = room.getMap(name)._map.get(nodeId);
+    if (!own || !current || Y.compareIDs(own.id, current.id)) return true;
+    for (let at = current.origin; at; ) {
+      const item: Y.Item | Y.GC = Y.getItem(room.store, at);
+      // Deleted neighbours can be joined into one item: it then covers several values of the chain.
+      if (at.client === own.id.client && item.id.clock <= own.id.clock && own.id.clock <= at.clock) return true;
+      at = item instanceof Y.Item ? item.origin : null;
+    }
+    return false;
+  });
+}
+
+/** An item the room's state vector does not cover. Reads Yjs internals: check this when Yjs is upgraded. */
+const unknownTo = (room: Y.Doc, item: Y.Item) => !item.deleted && Y.getState(room.store, item.id.client) < item.id.clock + item.length;
+
+/** Whether `part` is `whole` with characters taken out. White space aside: a save may write it differently. */
+function isCutFrom(part: string, whole: string): boolean {
+  const rest = [...part.replace(/\s/g, "")];
+  const all = whole.replace(/\s/g, "");
+  if (rest.join("") === all) return false;
+  let found = 0;
+  for (const char of all) if (char === rest[found]) found++;
+  return found === rest.length;
+}
+
+/**
+ * Whether the device wrote a title, metadata or text for the node that never reached the room (#1418).
+ * A move (`parentId`, `level`, `children`) does not count.
+ * Reads Yjs internals (`_map`, `_start`): check this when Yjs is upgraded.
+ */
+function holdsUnsent(room: Y.Doc, device: Y.Doc, nodeId: string): boolean {
+  const fields = device.getMap<Y.Map<unknown>>("nodes").get(nodeId);
+  if (fields && [...fields._map].some(([key, item]) => (key === "title" || key === "metadata") && unknownTo(room, item))) return true;
+  for (let item = device.getMap<Y.Text>("nodeContents").get(nodeId)?._start; item; item = item.right) {
+    if (unknownTo(room, item)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether the device's entry for a node may hold a change the room has not seen (#1324). A full write
+ * of the room creates every entry anew, also an unchanged one, so the room's entry being the newer one
+ * does not say that its state is. Typed text, a title and metadata are items the room's state vector
+ * lacks. A pure text deletion creates none: it is possible when the device's text has deleted
+ * characters and could have been cut from the room's text. Children are not compared: a node the
+ * device added below stays below the node either way.
+ * Reads Yjs internals (`_map`, `_start`): check this when Yjs is upgraded.
+ */
+function deviceMayBeAhead(room: Y.Doc, device: Y.Doc, nodeId: string, deviceText: string, roomText: string): boolean {
+  const unknown = (item: Y.Item) => unknownTo(room, item);
+  const fields = device.getMap<Y.Map<unknown>>("nodes").get(nodeId);
+  if (fields && [...fields._map].some(([key, item]) => key !== "children" && unknown(item))) return true;
+  let deleted = false;
+  for (let item = device.getMap<Y.Text>("nodeContents").get(nodeId)?._start; item; item = item.right) {
+    if (unknown(item)) return true;
+    deleted ||= item.deleted;
+  }
+  return deleted && isCutFrom(deviceText, roomText);
+}
+
+/**
  * The nodes of a doc as saving and reading the note again leaves them (white space, the way Markdown is
  * written …). A text with `\\[` stays as it is: reading removes that backslash in code too. Where a save
  * would not give back the same nodes (a heading inside a text, a line break or a BloomMD comment inside
@@ -674,8 +845,12 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       conflicts.push({ nodeId: id, local: nodeText(local), server: nodeText(current) });
     }
   }
-  /** Nodes built twice whose two entries differ (#1286): the node shows the device's, the copy the room's. */
-  const twice = new Map<string, { local: MindMapNode; room: MindMapNode }>();
+  /**
+   * Nodes built twice whose two entries differ (#1286): the node shows `kept`, the copy `other`. That
+   * is the device's and the room's, the other way round where the room's replaced the device's and the
+   * device has nothing newer (#1324).
+   */
+  const twice = new Map<string, { kept: MindMapNode; other: MindMapNode; replaced: boolean }>();
   let saved: { local: MindMapDocument["nodes"]; room: MindMapDocument["nodes"] } | undefined;
   if (baseDocument) {
     for (const [id, local] of localDocument.nodes) {
@@ -692,8 +867,11 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       if (theirs.title === mine.title && theirs.content === mine.content
         && current.parentId === local.parentId
         && sameMetadata(withoutEmptyRelations(current.metadata), withoutEmptyRelations(local.metadata))) continue;
-      twice.set(id, { local, room: current });
-      conflicts.push({ nodeId: id, local: nodeText(local), server: { ...nodeText(current), metadata: current.metadata } });
+      const replaced = replacedByRoom(server, localY, id)
+        && !deviceMayBeAhead(server, localY, id, mine.content, theirs.content);
+      const [kept, other] = replaced ? [current, local] : [local, current];
+      twice.set(id, { kept, other, replaced });
+      conflicts.push({ nodeId: id, local: nodeText(kept), server: { ...nodeText(other), metadata: other.metadata } });
     }
     for (const [id, base] of baseDocument.nodes) {
       const local = localDocument.nodes.get(id);
@@ -774,24 +952,141 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
     ownY.destroy();
   }
 
+  /**
+   * What the device shows for a node whose entry the room has written anew (a save over the API, a
+   * restore) and what the merge below would not bring into the room (#1567, #1568): a deletion alone
+   * is nothing new to the CRDT, and input that reached the room in the old entry is dead there. The
+   * node keeps the room's state, the device's becomes a copy, unless there is one already.
+   */
+  const unseen: NodeConflict[] = [];
+  const values = (metadata: MindMapNodeMetadata | undefined) => {
+    const { relations: _links, ...rest } = metadataWithoutStamp(metadata);
+    return rest;
+  };
+  const copies = listConflictCopies(serverDocument);
+  /** Whether the room has a copy of exactly this version already. */
+  const hasCopy = (id: string, node: MindMapNode) =>
+    copies.some((copy) => copy.originalId === id && copy.title === node.title && copy.content === node.content
+      && deepEqual(values(serverDocument.nodes.get(copy.id)!.metadata), values(node.metadata)));
+  if (baseDocument) {
+    const startY = input.deviceBase ? docFromUpdate(input.deviceBase) : null;
+    const start = startY ? yDocToDocument(startY) : baseDocument;
+    startY?.destroy();
+    const same = (a: MindMapNode, b: MindMapNode) =>
+      a.title === b.title && a.content === b.content && sameMetadata(withoutEmptyRelations(a.metadata), withoutEmptyRelations(b.metadata));
+    for (const [id, local] of localDocument.nodes) {
+      const current = serverDocument.nodes.get(id);
+      // A merge that runs writes these itself.
+      if (!current || (changed && (localEdits.has(id) || conflicts.some((conflict) => conflict.nodeId === id)))) continue;
+      if (!builtTwice(server, localY, id) || !replacedByRoom(server, localY, id)) continue;
+      const before = start.nodes.get(id);
+      if (before && same(before, local)) continue;
+      saved ??= { local: savedNodes(localDocument), room: savedNodes(serverDocument) };
+      // A running merge writes the metadata the device changed into a node whose text it holds unchanged.
+      const base = baseDocument.nodes.get(id);
+      const metadata = changed && base && localUnchanged.has(id)
+        ? mergeMetadata(base.metadata, local.metadata, current.metadata)
+        : current.metadata;
+      if (nodeShows({ ...saved.room.get(id)!, metadata }, { ...saved.local.get(id)!, metadata: local.metadata }, before)) continue;
+      if (hasCopy(id, local)) continue;
+      unseen.push({ nodeId: id, local: nodeText(current), server: { ...nodeText(local), metadata: local.metadata } });
+    }
+  }
+  /**
+   * Nodes someone else deleted (#1418). A copy keeps what the device changed and the room never got:
+   * new entries tell that, so a delivery the room had already, or a copy the user threw away, does
+   * not come back. A pure text deletion creates no entry; there only an existing copy stops a second one.
+   * Known limits: such a copy comes back on every new delivery of the same state after it is gone.
+   * A text the room only cut, which the device received but does not have in its base, gets a copy too.
+   */
+  const orphaned: NodeConflict[] = [];
+  /** Nodes the device added that the room never got; below a deleted node they would be listed nowhere. */
+  const added: string[] = [];
+  if (baseDocument) {
+    // A node the plain merge shows again (the device wrote its entry anew) carries the change itself.
+    const mergedDocument = yDocToDocument(merged);
+    for (const [id, local] of localDocument.nodes) {
+      if (serverDocument.nodes.has(id)) continue;
+      const base = baseDocument.nodes.get(id);
+      const entry = localY.getMap("nodes")._map.get(id)!;
+      if (!base && unknownTo(server, entry)) {
+        added.push(id);
+        continue;
+      }
+      if (mergedDocument.nodes.has(id)) continue;
+      if (base) {
+        const sameText = local.title === base.title && local.content === base.content;
+        if (sameText && sameMetadata(withoutEmptyRelations(base.metadata), withoutEmptyRelations(local.metadata))) continue;
+      }
+      if (!holdsUnsent(server, localY, id) && !(base && isCutFrom(local.content, base.content))) continue;
+      if (hasCopy(id, local)) continue;
+      orphaned.push({ nodeId: id, local: nodeText(base ?? local), server: { ...nodeText(local), metadata: local.metadata } });
+    }
+  }
+  const apart = [...unseen, ...orphaned];
+  /** False where the CRDT sees nothing to merge: then only the copies of `apart` are made. */
+  const merges = changed;
+
   return {
-    changed,
-    conflicts,
+    changed: merges || apart.length > 0,
+    conflicts: merges ? [...conflicts, ...apart] : apart.length > 0 ? apart : conflicts,
     serverDocument,
     localDocument,
     commit(origin) {
       const conflictCopyIds: string[] = [];
-      if (!changed) return { conflictCopyIds };
+      const copyUnseen = () => {
+        for (const conflict of unseen) {
+          if (!server.getMap("nodes").has(conflict.nodeId)) continue;
+          conflictCopyIds.push(yCreateConflictCopy(server, conflict, { device: input.device, at: input.at }, origin));
+        }
+      };
+      const copyOrphaned = () => {
+        if (orphaned.length === 0) return;
+        const shown = shownNodes(yDocToDocument(server));
+        for (const conflict of orphaned) {
+          if (server.getMap("nodes").has(conflict.nodeId)) continue;
+          // The closest ancestor the device or the base knows that the map still shows.
+          let below: string | undefined;
+          for (const side of [localDocument, baseDocument!]) {
+            const seen = new Set<string>();
+            for (let up = side.nodes.get(conflict.nodeId)?.parentId; up && !below && !seen.has(up); up = side.nodes.get(up)?.parentId) {
+              seen.add(up);
+              if (shown.has(up)) below = up;
+            }
+          }
+          conflictCopyIds.push(yCreateConflictCopy(server, conflict, { device: input.device, at: input.at }, origin, below));
+        }
+      };
+      if (!merges) {
+        copyUnseen();
+        copyOrphaned();
+        return { conflictCopyIds };
+      }
       const authorOf = (id: string): ConflictAuthor =>
         input.authors?.get(id) ?? { device: UNKNOWN_DEVICE, at: input.at };
       const previousAuthors = new Map(conflicts.map((conflict) => [conflict.nodeId, authorOf(conflict.nodeId)]));
       const conflictIds = new Set(conflicts.map((conflict) => conflict.nodeId));
       // Both versions of a conflict stay in the map, so its node has to be shown, even if neither side showed it.
-      const keep = [...conflictIds];
+      const keep = [...conflictIds, ...added];
 
-      Y.applyUpdate(server, input.local, origin);
-      // Without a base a node only the client has may as well be one the room deleted: not listed.
-      yRepairTree(server, baseDocument ? [serverDocument, localDocument] : [serverDocument], baseDocument, keep, origin);
+      const repair = (doc: Y.Doc) =>
+        // Without a base a node only the client has may as well be one the room deleted: not listed.
+        yRepairTree(doc, baseDocument ? [serverDocument, localDocument] : [serverDocument], baseDocument, keep, origin);
+      // A room checks its tree after each transaction (`yEnsureTree`) and would hang a node below a
+      // deleted one under the root before the repair could place it (#1582). So the room gets both as one
+      // update, built on a copy: inside a local transaction an applied update leaves Yjs' list positions stale.
+      const draft = new Y.Doc();
+      Y.applyUpdate(draft, Y.encodeStateAsUpdate(server));
+      Y.applyUpdate(draft, input.local);
+      let update = input.local;
+      if (belowDeletedNode(draft, serverDocument.rootId)) {
+        repair(draft);
+        update = Y.encodeStateAsUpdate(draft, Y.encodeStateVector(server));
+      }
+      draft.destroy();
+      Y.applyUpdate(server, update, origin);
+      // Everything else the room's check sees first: only it drops a tree seeded twice (#996).
+      repair(server);
       /**
        * #551, #861: the CRDT merge takes the whole node entry, or the whole metadata set, of one
        * side. The node shows the metadata merged field by field instead. `stamp` is the `updatedAt`
@@ -816,15 +1111,17 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
           const merged = previous && yDocToDocument(server).nodes.get(conflict.nodeId);
           if (previous && merged) reconcileMetadata(conflict.nodeId, merged, previous, conflict.local.updatedAt);
           const both = twice.get(conflict.nodeId);
-          if (both) yWriteMetadata(server, conflict.nodeId, both.local.metadata);
-          // Both places of a node built twice stay too: the copy is made at the room's, then the node
-          // goes to the device's.
-          const moved = both && both.local.parentId !== both.room.parentId ? both : undefined;
-          if (moved) yTryMove(server, conflict.nodeId, moved.room.parentId);
-          conflictCopyIds.push(
-            yCreateConflictCopy(server, conflict, previousAuthors.get(conflict.nodeId)!),
-          );
-          if (moved) yTryMove(server, conflict.nodeId, moved.local.parentId);
+          if (both) yWriteMetadata(server, conflict.nodeId, both.kept.metadata);
+          // Both places of a node built twice stay too: the copy is made at the other one, then the
+          // node goes back to the kept one.
+          const moved = both && both.kept.parentId !== both.other.parentId ? both : undefined;
+          if (moved) yTryMove(server, conflict.nodeId, moved.other.parentId);
+          conflictCopyIds.push(yCreateConflictCopy(
+            server,
+            conflict,
+            both?.replaced ? { device: input.device, at: input.at } : previousAuthors.get(conflict.nodeId)!,
+          ));
+          if (moved) yTryMove(server, conflict.nodeId, moved.kept.parentId);
         }, origin);
       }
       // The CRDT merge alone can leave an edit hidden when the room and the client built the node
@@ -867,7 +1164,12 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
           reconcileMetadata(id, current, previous, previous.metadata?.updatedAt);
         }, origin);
       }
-      for (const id of localChanged) input.authors?.set(id, { device: input.device, at: input.at });
+      copyUnseen();
+      copyOrphaned();
+      // A node that keeps the room's replacement keeps its author too.
+      for (const id of localChanged) {
+        if (!twice.get(id)?.replaced) input.authors?.set(id, { device: input.device, at: input.at });
+      }
       return { conflictCopyIds };
     },
   };

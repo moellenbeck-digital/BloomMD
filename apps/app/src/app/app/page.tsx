@@ -53,6 +53,7 @@ import {
   KeepCopyBanner,
   keepAsCopy,
   keepQueuedElsewhere,
+  writeAndReadBack,
   keptQueueLeave,
   useKeepOpenFieldOnUnload,
   UnsentNotesBanner,
@@ -956,16 +957,19 @@ function HomeContent({
   /** A copy of a note beside it, read back (#1378). */
   const writeNoteCopy = useCallback(async (filename: string, workspaceId: string | null, markdown: string) => {
     const copyName = filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
-    const response = await fetch(`/api/mindmaps${workspaceQuery(workspaceId)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: copyName, markdown }),
-    });
-    const created = (await response.json().catch(() => ({}))) as { filePath?: string };
-    const name = response.ok ? created.filePath?.split("/").pop() : undefined;
-    if (!name) throw new Error(`Copy refused (${response.status})`);
-    // The copy exists from here on: a failed read-back must still name it.
-    return { filename: name, stored: await loadMindmap(name, workspaceId).catch(() => null) };
+    const post = async () => {
+      const response = await fetch(`/api/mindmaps${workspaceQuery(workspaceId)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: copyName, markdown }),
+      });
+      const created = (await response.json().catch(() => ({}))) as { filePath?: string };
+      const name = response.ok ? created.filePath?.split("/").pop() : undefined;
+      if (!name) throw new Error(`Copy refused (${response.status})`);
+      return name;
+    };
+    // The copy exists once written: a read-back that fails or gets no answer still names it.
+    return writeAndReadBack(post, (name) => loadMindmap(name, workspaceId));
   }, []);
 
   /** A file note starts over from `stored`, without dropping what another tab queued (#1564). */
@@ -1066,9 +1070,11 @@ function HomeContent({
           return "blocked";
         }
         if (payload.conflict) {
+          // Typed while the request was under way: "mine" is the note as it is now (#1564).
+          const latest = onScreen() ? (useMindMapStore.getState().document ?? doc) : doc;
           setConflict({
             filename,
-            mine: serializeToMarkdown(doc),
+            mine: serializeToMarkdown(latest),
             theirs: payload.conflict.markdown,
             theirVersion: payload.conflict.version,
             workspaceId: doc.storage?.mode === "database" ? doc.storage.workspaceId : null,

@@ -1,5 +1,5 @@
 import { yDocToDocument, type MindMapListEntry } from "@bloommd/core/browser";
-import { docFromRecord, hasQueuedEdits, type OfflineRecord, type OfflineStorage } from "./offline-queue";
+import { docFromRecord, hasQueuedEdits, noteKeyOf, type OfflineRecord, type OfflineStorage } from "./offline-queue";
 
 export interface QueuedNote {
   /** Key of the queue record. */
@@ -45,9 +45,11 @@ export async function findQueuedNotes(input: {
   const prefix = `${workspaceId}:`;
   const cache = decodedByStorage.get(storage) ?? new Map<string, Decoded>();
   decodedByStorage.set(storage, cache);
-  const queued = [];
+  const queued = new Map<string, NonNullable<Decoded["note"]>>();
+  // A note has one entry per tab (#1580): any of them names it.
   for (const key of (await storage.keys?.()) ?? []) {
-    if (!key.startsWith(prefix) || key === openKey) continue;
+    const noteKey = noteKeyOf(key);
+    if (!noteKey.startsWith(prefix) || noteKey === openKey || queued.has(noteKey)) continue;
     // One unreadable record must not hide the notices for the others.
     try {
       const record = await storage.load(key);
@@ -57,14 +59,14 @@ export async function findQueuedNotes(input: {
         decoded = { savedAt: record.savedAt, note: decode(record) };
         cache.set(key, decoded);
       }
-      if (decoded.note) queued.push({ key, ...decoded.note });
+      if (decoded.note) queued.set(noteKey, decoded.note);
     } catch (error) {
       console.warn("[BloomMD] An unreadable offline queue was skipped:", { error: error instanceof Error ? error.name : "unknown" });
     }
   }
-  if (queued.length === 0) return [];
+  if (queued.size === 0) return [];
   const files = await list();
-  return queued.flatMap(({ key, id, filePath }) => {
+  return [...queued].flatMap(([key, { id, filePath }]) => {
     // By id first: it survives a rename. The file name only counts where one side has no id, so that a new
     // note under the name of a deleted one is not mistaken for it.
     const entry = files.find((file) => id && file.frontmatter?.id === id)

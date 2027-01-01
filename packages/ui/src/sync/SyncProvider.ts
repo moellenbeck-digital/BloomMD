@@ -23,7 +23,7 @@ import {
 } from "./types";
 import { QUOTA_EXCEEDED_CLOSE_CODE, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE, yDocToDocument } from "@bloommd/core/browser";
 import { getAwarenessColor } from "./presence";
-import { hasPendingChanges, isContainedIn, queueLockName, type OfflineStorage } from "./offline-queue";
+import { entryLockName, hasPendingChanges, isContainedIn, queueLockName, type OfflineStorage } from "./offline-queue";
 
 /** Local queue for offline edits (#261). Without it the provider behaves as before. */
 export interface OfflineQueueOptions {
@@ -31,6 +31,11 @@ export interface OfflineQueueOptions {
   savedRevision?: string;
   /** Record key of this document in the storage. */
   key: string;
+  /**
+   * The note's key when `key` is the entry of one tab (#1580): what other tabs are told about, while
+   * the entry's own lock says that a session writes it. Absent where the note has one shared entry.
+   */
+  lockKey?: string;
   storage: OfflineStorage;
   /** Label of this device, shown in conflict copies. */
   device: string;
@@ -63,6 +68,8 @@ export interface SyncProviderOptions {
   onFailure?: (failure: SyncFailure) => void;
   /** The queue was put on hold: it holds input of another tab that this session would replace (#1564). */
   onForeignQueued?: () => void;
+  /** Joins without showing a user to the others: a delivery for a closed tab (#1580). */
+  silent?: boolean;
   /** Called when the server revokes the current workspace/document access. */
   onAccessRevoked?: () => void;
   onAwarenessChange?: (states: Map<number, AwarenessUserState>) => void;
@@ -303,7 +310,7 @@ export class SyncProvider {
     }
 
     if (this.offline) {
-      this.takeTabLock(this.offline.key);
+      this.takeLocks(this.offline);
       this.persistHandler = () => this.scheduleSave();
       this.doc.on("update", this.persistHandler);
       // A reload right after an edit must not lose it: write what is pending when the page goes away.
@@ -329,7 +336,8 @@ export class SyncProvider {
       color: getAwarenessColor(opts.awarenessIdentity, clientID),
       selectedNodeId: null,
     };
-    this.awareness.setLocalState({ ...this.localAwarenessState });
+    this.silent = opts.silent === true;
+    this.awareness.setLocalState(this.silent ? null : { ...this.localAwarenessState });
   }
 
   /**
@@ -454,18 +462,20 @@ export class SyncProvider {
       this.awareness.on("change", this.awarenessChangeHandler);
 
       // A reconnect starts from a cleared awareness state, so this user has to re-announce itself.
-      if (this.awareness.getLocalState() === null) {
+      if (this.awareness.getLocalState() === null && !this.silent) {
         this.awareness.setLocalState({ ...this.localAwarenessState });
       }
 
       // Send initial awareness state
-      const awarenessEnc = encoding.createEncoder();
-      encoding.writeVarUint(awarenessEnc, MSG_AWARENESS);
-      encoding.writeVarUint8Array(
-        awarenessEnc,
-        encodeAwarenessUpdate(this.awareness, [this.doc.clientID]),
-      );
-      this.transmit(ws, encoding.toUint8Array(awarenessEnc));
+      if (!this.silent) {
+        const awarenessEnc = encoding.createEncoder();
+        encoding.writeVarUint(awarenessEnc, MSG_AWARENESS);
+        encoding.writeVarUint8Array(
+          awarenessEnc,
+          encodeAwarenessUpdate(this.awareness, [this.doc.clientID]),
+        );
+        this.transmit(ws, encoding.toUint8Array(awarenessEnc));
+      }
 
       this.setStatus("connected");
       this.lastMessageAt = Date.now();
@@ -673,8 +683,8 @@ export class SyncProvider {
   }
 
   /** The queue this session writes; null when it has none. */
-  get queue(): { storage: OfflineStorage; key: string } | null {
-    return this.offline ? { storage: this.offline.storage, key: this.offline.key } : null;
+  get queue(): { storage: OfflineStorage; key: string; lockKey: string } | null {
+    return this.offline ? { storage: this.offline.storage, key: this.offline.key, lockKey: this.offline.lockKey ?? this.offline.key } : null;
   }
 
   /** True when `state` holds nothing this session does not have, so that writing over it loses nothing. */
@@ -693,18 +703,31 @@ export class SyncProvider {
   }
 
   private releaseTabLock: (() => void) | null = null;
-  private tabLockWanted = false;
+  private releaseEntryLock: (() => void) | null = null;
+  private readonly silent: boolean;
 
-  /** Tells other tabs that this one has the queue open (#1378); without Web Locks nobody is told. */
-  private takeTabLock(key: string): void {
+  /**
+   * Tells other tabs that this one has the queue open (#1378), and for the entry of a tab that it is
+   * being written (#1580); without Web Locks nobody is told.
+   */
+  private takeLocks(offline: OfflineQueueOptions): void {
+    this.releaseTabLock = this.sharedLock(queueLockName(offline.lockKey ?? offline.key));
+    if (offline.lockKey) this.releaseEntryLock = this.sharedLock(entryLockName(offline.key));
+  }
+
+  /** The release also works before the lock is granted. */
+  private sharedLock(name: string): (() => void) | null {
     const locks = globalThis.navigator?.locks;
-    if (!locks) return;
-    this.tabLockWanted = true;
+    if (!locks) return null;
+    let wanted = true;
+    let release: (() => void) | undefined;
     void locks
-      .request(queueLockName(key), { mode: "shared" }, () =>
-        this.tabLockWanted ? new Promise<void>((resolve) => (this.releaseTabLock = resolve)) : undefined,
-      )
+      .request(name, { mode: "shared" }, () => (wanted ? new Promise<void>((resolve) => (release = resolve)) : undefined))
       .catch(() => undefined);
+    return () => {
+      wanted = false;
+      release?.();
+    };
   }
 
   /** The queue was dealt with (#1564): leaving or discarding the session neither writes nor removes it. */
@@ -754,13 +777,14 @@ export class SyncProvider {
     this.disconnect();
     if (this.logHandler) this.doc.off("update", this.logHandler);
     this.logHandler = null;
-    if (this.offline) {
-      void this.saveNow();
-      this.stopPersisting();
-    }
-    this.tabLockWanted = false;
+    const lastWrite = this.offline ? this.saveNow() : Promise.resolve();
+    if (this.offline) this.stopPersisting();
     this.releaseTabLock?.();
     this.releaseTabLock = null;
+    // The entry is another tab's to take over only once its last state is written (#1580).
+    const releaseEntry = this.releaseEntryLock;
+    this.releaseEntryLock = null;
+    void lastWrite.finally(() => releaseEntry?.());
     this.awareness.destroy();
     this.confirmed.destroy();
     this.onStatusChange = null;

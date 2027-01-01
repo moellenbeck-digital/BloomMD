@@ -39,6 +39,7 @@ import {
 } from "../sync/offline-queue";
 import { isTypingFocused, requestRoomState, watchForInput, type RoomStateRequest } from "../sync/room-state";
 import { mergeUnsentWithQueue } from "../sync/merge-unsent";
+import { currentTabId, deliverClosedTabs, openTabQueue } from "../sync/tab-queue";
 import { SYNC_ORIGIN, type AwarenessIdentity, type SyncFailure, type SyncStatus } from "../sync/types";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
 import { beginPendingNodeInput, dropPendingNodeInput } from "../utils/pendingNodeInput";
@@ -400,6 +401,28 @@ let heldApart: { doc: Y.Doc; base: Uint8Array } | null = null;
 /** The open cloud note as it was before its first unsaved edit without a connection (#1373). */
 let cleanState: { doc: Y.Doc; state: Uint8Array; revision: number } | null = null;
 let pendingDiscard: { doc: Y.Doc; provider: SyncProvider; kept: Uint8Array; release: boolean } | null = null;
+const CLOSED_TAB_FIRST_MS = 500;
+const CLOSED_TAB_EVERY_MS = 5_000;
+
+const CLOSED_TAB_REFUSED = "Ungesendete Änderungen eines geschlossenen Tabs konnten nicht eingearbeitet werden. Sie bleiben auf diesem Gerät gespeichert; beim erneuten Öffnen der Notiz werden sie angezeigt.";
+
+/** While `isCurrent`, sends what closed tabs of this note left queued, one by one (#1580). */
+function watchClosedTabs(input: Omit<Parameters<typeof deliverClosedTabs>[0], "skip" | "isStale"> & { isSynced: () => boolean; isCurrent: () => boolean }): void {
+  const { isSynced, isCurrent, ...delivery } = input;
+  const skip = new Set<string>();
+  const round = async () => {
+    if (!isCurrent()) return;
+    // Only behind this session's own queue, and only while the server answers.
+    if (isSynced()) {
+      await deliverClosedTabs({ ...delivery, skip, isStale: () => !isCurrent() }).catch((error: unknown) => {
+        console.warn("[BloomMD] Queued edits of closed tabs could not be delivered:", { error: error instanceof Error ? error.name : "unknown" });
+      });
+    }
+    setTimeout(() => void round(), CLOSED_TAB_EVERY_MS);
+  };
+  setTimeout(() => void round(), CLOSED_TAB_FIRST_MS);
+}
+
 /** A session put its queue on hold by itself (#1564): the page warns about input that is stored nowhere. */
 function warnUnstored(yDoc: unknown, savedRevision: number): void {
   if (useKeepCopyStore.getState().kept?.yDoc !== yDoc) useKeepCopyStore.setState({ kept: { yDoc, copiedRevision: savedRevision } });
@@ -983,6 +1006,31 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     set({ syncProvider: provider, syncStatus: "connecting" });
     provider.connect();
 
+    const locks = globalThis.navigator?.locks;
+    if (offline?.lockKey && locks) {
+      watchClosedTabs({
+        storage: offline.storage,
+        noteKey: offline.lockKey,
+        ownKey: offline.key,
+        locks,
+        device: offline.device,
+        connection: async () => ({ url: refreshUrl ? await refreshUrl() : websocketUrl, refreshUrl }),
+        // As for a restored queue: which file is open stays as it is (#798).
+        prepare: (closed) => {
+          const meta = closed.getMap("meta");
+          const open = get().document;
+          if (!open) return;
+          if (JSON.stringify(meta.get("storage") ?? null) !== JSON.stringify(open.storage ?? null)) {
+            meta.set("storage", open.storage ? structuredClone(open.storage) : null);
+          }
+          if (meta.get("filePath") !== open.filePath) meta.set("filePath", open.filePath);
+        },
+        onRefused: () => set({ statusMessage: CLOSED_TAB_REFUSED }),
+        isSynced: () => provider.isSynced(),
+        isCurrent: () => get().syncProvider === provider && get().yDoc === yDoc,
+      });
+    }
+
     // Broadcast current selection if any
     const sel = get().selectedNodeId;
     if (sel) {
@@ -1084,28 +1132,33 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // Offline edits queued by an earlier session replace the freshly loaded document before the
     // connection starts, so the server can merge them (conflict rule A) instead of losing them.
     const filename = doc.filePath.split("/").pop() ?? doc.filePath;
-    const key = offlineKey({
+    const noteKey = offlineKey({
       workspaceId: doc.storage?.workspaceId,
       documentId: doc.storage?.documentId ?? doc.frontmatter.id,
       filename,
     });
     set({ syncStatus: "connecting" });
-    void storage.load(key).catch(() => null).then((record) => {
+    const shared = async () => ({ key: noteKey, release: undefined, record: await storage.load(noteKey).catch(() => null) });
+    // With Web Locks this tab has an entry of its own (#1580).
+    const locks = globalThis.navigator?.locks;
+    const queued = !locks ? shared() : currentTabId(locks)
+      .then((tabId) => openTabQueue({ storage, noteKey, tabId, locks }))
+      .then(async ({ key, release }) => ({ key, release, record: await storage.load(key).catch(() => null) }))
+      .catch(shared);
+    const restore = ({ key, record }: { key: string; record: Awaited<ReturnType<OfflineStorage["load"]>> }): Promise<void> | void => {
       if (isStale()) {
         input?.stop();
         return;
       }
       const offline: OfflineQueueOptions = {
         key,
+        ...(key !== noteKey ? { lockKey: noteKey } : {}),
         storage,
         device: resolveDeviceLabel(),
         base: null,
         onQueueChange: (pending) => set({ offlinePending: pending }),
       };
-      if (!hasQueuedEdits(record)) {
-        void start(offline);
-        return;
-      }
+      if (!hasQueuedEdits(record)) return start(offline);
       input?.stop();
       const loaded = typedSince();
       if (loaded) {
@@ -1161,7 +1214,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       if (fileBase) set({ fileBase: { path: fileBase.path, saved: record.savedRevision ?? (record.base ? revisionOfState(record.base) : "") } });
       set({ offlinePending: true });
       launch(restored, { ...offline, base: record.base, log: record.log, logGone: record.logGone, savedRevision: record.savedRevision }, undefined, record.lineageId);
-    });
+    };
+    // The hold on the entry ends once the session has its own.
+    void queued.then((found) => Promise.resolve(restore(found)).finally(() => found.release?.()));
   },
 
   retrySync: () => {

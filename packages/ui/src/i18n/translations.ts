@@ -269,6 +269,7 @@ export interface Translations {
   syncOfflinePendingTitle: string;
   syncConflictsLabel: string;
   syncConflictItem: string;
+  syncConflictDeletedItem: string;
   syncConflictAdopt: string;
   syncConflictDiscard: string;
   syncConnected: string;
@@ -928,6 +929,7 @@ export const translations: Record<Locale, Translations> = {
     syncOfflinePendingTitle: "Änderungen aus dem Offline-Betrieb sind lokal gespeichert und werden bei der nächsten Verbindung übertragen.",
     syncConflictsLabel: "Konflikte (%count%)",
     syncConflictItem: "„%node%“ wurde auf zwei Geräten geändert. Kopie: „%copy%“ (%device%, %time%)",
+    syncConflictDeletedItem: "Der Knoten wurde gelöscht. Die Änderung ist als Kopie erhalten: „%copy%“ (%device%, %time%)",
     syncConflictAdopt: "Fassung übernehmen",
     syncConflictDiscard: "Kopie löschen",
     syncConnected: "Synchronisiert",
@@ -1581,6 +1583,7 @@ export const translations: Record<Locale, Translations> = {
     syncOfflinePendingTitle: "Changes made offline are saved on this device and will be sent on the next connection.",
     syncConflictsLabel: "Conflicts (%count%)",
     syncConflictItem: "\"%node%\" was changed on two devices. Copy: \"%copy%\" (%device%, %time%)",
+    syncConflictDeletedItem: "The node was deleted. The change is kept as a copy: \"%copy%\" (%device%, %time%)",
     syncConflictAdopt: "Use this version",
     syncConflictDiscard: "Delete copy",
     syncConnected: "Synced",

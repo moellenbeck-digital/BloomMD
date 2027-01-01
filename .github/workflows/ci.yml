@@ -43,7 +43,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          # A PR checkout is a merge commit. Its first parent is the exact base for the diff.
+          # Pushes can span multiple commits and still need the full history.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+          # The path filter compares Git trees. Only the audit needs files in the working tree.
+          sparse-checkout: |
+            /scripts/qa/ci-preflight.ts
+            /bun.lock
+            bunfig.toml
+            package.json
+            /patches/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Classify changed paths
         id: filter
         shell: bash
@@ -56,21 +67,23 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Include both sides of moves. Keep NUL delimiters so quoted paths cannot hide a critical change.
+          changed_files="$RUNNER_TEMP/changed-paths"
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            changed_files="$(git diff --name-only "$PR_BASE_SHA" "$GITHUB_SHA")"
+            git diff --no-renames --name-only -z "$PR_BASE_SHA" "$GITHUB_SHA" > "$changed_files"
           elif [[ "$EVENT_NAME" == "push" && "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]]; then
-            changed_files="$(git diff --name-only "$EVENT_BEFORE" "$GITHUB_SHA")"
+            git diff --no-renames --name-only -z "$EVENT_BEFORE" "$GITHUB_SHA" > "$changed_files"
           elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            changed_files=""
+            : > "$changed_files"
           else
-            changed_files="$(git ls-files)"
+            git ls-files -z > "$changed_files"
           fi
 
           critical=false
           release=false
           embedding=false
 
-          while IFS= read -r path; do
+          while IFS= read -r -d '' path; do
             [[ -z "$path" ]] && continue
             case "$path" in
               apps/app/**|apps/app/e2e/**|apps/marketing/**|apps/marketing/e2e/**|packages/core/**|packages/ui/**|packages/agent-runtime/**|packages/wiki-cli/**|packages/sync/**|plugins/openclaw/**|deploy/openclaw/**|scripts/**|.github/workflows/ci.yml|.github/workflows/desktop.yml|.github/actions/**|Dockerfile|package.json|bun.lock|tsconfig.base.json)
@@ -87,7 +100,7 @@ jobs:
                 embedding=true
                 ;;
             esac
-          done <<< "$changed_files"
+          done < "$changed_files"
 
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             [[ "$RUN_FULL_E2E" == "true" ]] && critical=true
@@ -99,6 +112,29 @@ jobs:
           echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "embedding=$embedding" >> "$GITHUB_OUTPUT"
           echo "critical=$critical release=$release embedding=$embedding"
+
+      # #1539: no extra runner. Only a confirmed advisory prevents the dependent PR jobs
+      # from starting. verify keeps both original audits and full-e2e rejects failed changes.
+      - name: Set up Bun for the optional PR preflight
+        id: preflight-bun
+        if: github.event_name == 'pull_request' && steps.filter.outputs.critical == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Record E2E prediction and check workspace advisories
+        if: steps.preflight-bun.outcome == 'success'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          status=0
+          bun scripts/qa/ci-preflight.ts "$PR_BASE_SHA" "$GITHUB_SHA" || status=$?
+          case "$status" in
+            0) ;;
+            42) echo "::error::Workspace advisory found. See the independent verify audit."; exit 1 ;;
+            *) echo "::warning::Preflight unavailable, running all selected checks." ;;
+          esac
 
   verify:
     runs-on: ubuntu-latest
@@ -1215,6 +1251,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci-require-success.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Require success of every part
         run: >-
           scripts/ci-require-success.sh

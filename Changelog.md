@@ -2,6 +2,7 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.91, Marketing 0.8.0-develop.91, Sync 0.8.0-develop.91] - 01.01.2027
 - Behoben (Sync): Wurde ein Knoten offline unter einen Knoten verschoben, den die andere Seite inzwischen gelöscht hat, steht er nach dem Abgleich über den Server samt Unterbaum beim nächsten noch sichtbaren Vorfahren, meist nahe seinem alten Platz, statt am Ende unter der Wurzel. In der Web-App fehlte er außerdem in Karte und Markdown, wenn vorgemerkte und neu getippte Änderungen zusammengeführt wurden, bis der Server abgeglichen hatte; er steht jetzt sofort da. Der gelöschte Knoten bleibt gelöscht (Ticket 1582). / Fixed (sync): a node moved while offline below a node the other side had deleted now goes, with its subtree, below the closest ancestor still shown, usually near its old place, instead of to the end below the root after the server merge. In the web app it was also missing from the map and the Markdown when queued and newly typed changes were brought together, until the server had merged; it now shows right away. The deleted node stays deleted (ticket 1582).
 
 ## [Web-App 0.8.0-develop.90, Marketing 0.8.0-develop.90, Sync 0.8.0-develop.90, Wiki-CLI 0.8.0-develop.90, Desktop 0.8.0-develop.90] - 01.01.2027

@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { parseFrontmatter } from "@bloommd/core/frontmatter";
+import { applyKnowledgeFrontmatter } from "@bloommd/core/knowledge";
+import { hashWikiBody, parseWikiPage } from "@bloommd/core/wiki";
 import { applyKnowledgeRelease, effectiveKnowledgeRelease, readKnowledgeRelease, stampKnowledgeAuthor } from "@bloommd/core/knowledge-release";
 import { decideHumanRelease, releaseAreaOf, releaseHuman, releaseQueue, type ReleaseFiles } from "./knowledge-release";
 
@@ -86,6 +89,40 @@ describe("decideHumanRelease (#636)", () => {
     expect(effectiveKnowledgeRelease(result.markdown)).toBe("freigegeben");
   });
 
+  test("freigeben also signs the card off: verified {by, at, content_hash} over the text, earlier entries stay (#1596)", async () => {
+    const earlier = applyKnowledgeFrontmatter(waiting("Wartet"), { verified: { by: "Anna", at: "2026-11-01" } }).markdown;
+    const result = await decideHumanRelease(filesOf({ [name]: earlier }), name, "freigeben", max, "2026-12-08");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const signOffs = parseFrontmatter(result.markdown).data.verified as Array<Record<string, string>>;
+    expect(signOffs).toEqual([
+      { by: "Anna", at: "2026-11-01", content_hash: hashWikiBody(earlier) },
+      { by: "Max", at: "2026-12-08", content_hash: hashWikiBody(earlier) },
+    ]);
+  });
+
+  test("a card without knowledge frontmatter is released by a person, without keine_wissens_map (#1596)", async () => {
+    const note = "Learnings › dev-team – Notiz.md";
+    const result = await decideHumanRelease(filesOf(maps), note, "freigeben", max, "2026-12-08");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(parseFrontmatter(result.markdown).data.status).toBe("stable");
+    expect(effectiveKnowledgeRelease(result.markdown)).toBe("freigegeben");
+    expect(parseWikiPage(note, result.markdown).trustTier).toBe("verified");
+  });
+
+  test("a person on the list is not enough when the map is refused: nothing is signed (#1596)", async () => {
+    const own = { [name]: waiting("Wartet", "Max") };
+    const result = await decideHumanRelease(filesOf(own), name, "freigeben", max, "2026-12-08");
+    expect(result).toMatchObject({ ok: false, code: "selbstfreigabe" });
+    expect("markdown" in result).toBe(false);
+  });
+
+  test("a broken verified field is refused instead of overwritten (#1596)", async () => {
+    const broken = { [name]: waiting("Wartet").replace("status: neu", "status: neu\nverified: kaputt") };
+    expect(await decideHumanRelease(filesOf(broken), name, "freigeben", max, "2026-12-08")).toMatchObject({ ok: false, status: 409, code: "frontmatter_ungueltig" });
+  });
+
   test("ablehnen sets abgelehnt", async () => {
     const result = await decideHumanRelease(filesOf(maps), name, "ablehnen", max, "2026-12-08");
     expect(result.ok && readKnowledgeRelease(result.markdown).freigabe).toBe("abgelehnt");
@@ -100,7 +137,8 @@ describe("decideHumanRelease (#636)", () => {
 
   test("a missing map, a plain note and an invalid list", async () => {
     expect(await decideHumanRelease(filesOf(maps), "Gibt es nicht.md", "freigeben", max, "2026-12-08")).toMatchObject({ ok: false, status: 404 });
-    expect(await decideHumanRelease(filesOf(maps), "Learnings › dev-team – Notiz.md", "freigeben", max, "2026-12-08")).toMatchObject({ ok: false, status: 400, code: "keine_wissens_map" });
+    expect(await decideHumanRelease(filesOf(maps), "Learnings › dev-team – Notiz.md", "ablehnen", max, "2026-12-08")).toMatchObject({ ok: false, status: 400, code: "keine_wissens_map" });
+    expect(await decideHumanRelease(filesOf(maps), "Learnings › dev-team – Notiz.md", "beantragen", max, "2026-12-08")).toMatchObject({ ok: false, status: 400, code: "keine_wissens_map" });
     const broken = { ...maps, "Learnings › dev-team – index.md": "---\nreviewers: 5\n---\n# Index\n" };
     expect(await decideHumanRelease(filesOf(broken), name, "freigeben", max, "2026-12-08")).toMatchObject({ ok: false, status: 409, code: "ungueltige_liste" });
   });

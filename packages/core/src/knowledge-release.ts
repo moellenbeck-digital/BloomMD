@@ -11,7 +11,7 @@
  * - `decideKnowledgeRelease` says who may release or reject: only reviewers (`reviewers` in the `index.md` of the area),
  *   never the author of the map; without a list only people (app session), never agents.
  */
-import { applyFrontmatterEdits, isKnowledgeMap } from "./knowledge";
+import { applyFrontmatterEdits, applyKnowledgeFrontmatter, isKnowledgeMap } from "./knowledge";
 import { parseFrontmatter } from "./frontmatter";
 import { hashWikiBody } from "./wiki-verification";
 
@@ -127,20 +127,37 @@ function clear(): Array<{ key: string; lines: string[]; removeOnly: true }> {
 
 export type KnowledgeReleaseChange =
   | { kind: "beantragen" }
-  | { kind: "freigeben"; by: string; at: string }
+  /**
+   * `verify` (only the release by a person, never an agent): also appends a `verified` entry `{by, at, content_hash}` for the text
+   * as it stands and adds `status: stable` when `status` is missing, so the map counts as a reviewed knowledge map (agent context).
+   */
+  | { kind: "freigeben"; by: string; at: string; verify?: boolean }
   | { kind: "ablehnen" };
+
+/**
+ * The sign-off of a person: a new `verified` entry bound to the text (`hashWikiBody`), earlier entries stay; `status: stable` only
+ * when there is no `status` (an existing status, also `draft`, is the owner's word and stays). Throws `KnowledgeInputError` when the
+ * existing frontmatter or `verified` cannot be extended safely.
+ */
+function signOffByPerson(markdown: string, by: string, at: string): string {
+  const signed = applyKnowledgeFrontmatter(markdown, { verified: { by: oneLine(by), at } }).markdown;
+  if (text(frontmatterData(signed).status) !== undefined) return signed;
+  return applyFrontmatterEdits(signed, [{ key: "status", lines: ["status: stable"] }]).markdown;
+}
 
 /** Writes the release fields of `change` into the frontmatter; everything else stays as it is. A release is bound to the text of `markdown`. */
 export function applyKnowledgeRelease(markdown: string, change: KnowledgeReleaseChange): string {
   const state = change.kind === "freigeben" ? "freigegeben" : change.kind === "ablehnen" ? "abgelehnt" : "zur-freigabe";
   const edits = [{ key: "freigabe", lines: [`freigabe: ${quote(state)}`] }];
   if (change.kind === "freigeben") {
+    // The hash is taken over the text without frontmatter, so it is the same before and after the sign-off is written.
+    const signed = change.verify ? signOffByPerson(markdown, change.by, change.at) : markdown;
     edits.push(
       { key: "freigegeben_von", lines: [`freigegeben_von: ${quote(oneLine(change.by))}`] },
       { key: "freigegeben_am", lines: [`freigegeben_am: ${quote(change.at)}`] },
       { key: "freigegeben_hash", lines: [`freigegeben_hash: ${quote(hashWikiBody(markdown))}`] },
     );
-    return applyFrontmatterEdits(markdown, edits).markdown;
+    return applyFrontmatterEdits(signed, edits).markdown;
   }
   return applyFrontmatterEdits(markdown, [...edits, ...clear()]).markdown;
 }

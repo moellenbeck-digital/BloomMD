@@ -1,5 +1,5 @@
 import { cloudAreaOf, vaultAreaPath } from "@bloommd/core/agent-ledger";
-import { isKnowledgeMap, readKnowledgeFrontmatter } from "@bloommd/core/knowledge";
+import { isKnowledgeMap, KnowledgeInputError, readKnowledgeFrontmatter } from "@bloommd/core/knowledge";
 import {
   applyKnowledgeRelease,
   decideKnowledgeRelease,
@@ -106,7 +106,7 @@ export async function releaseQueue(files: ReleaseFiles, area: string, human: Rel
 
 export type ReleaseDecision =
   | { ok: true; markdown: string; freigabe: KnowledgeReleaseState; unchanged?: true }
-  | { ok: false; status: number; code: KnowledgeReleaseRefusal | "nicht_gefunden" | "ungueltige_liste"; message: string };
+  | { ok: false; status: number; code: KnowledgeReleaseRefusal | "nicht_gefunden" | "ungueltige_liste" | "frontmatter_ungueltig"; message: string };
 
 /**
  * The new Markdown of a map after a person released, rejected or requested it, or the refusal. `current` is the map as the agents
@@ -115,7 +115,8 @@ export type ReleaseDecision =
 export async function decideHumanRelease(files: ReleaseFiles, filename: string, action: ReleaseAction, human: ReleaseHuman, today: string): Promise<ReleaseDecision> {
   const current = await files.read(filename);
   if (current === null) return { ok: false, status: 404, code: "nicht_gefunden", message: "Map not found." };
-  if (!isKnowledgeMap(current)) return { ok: false, status: 400, code: "keine_wissens_map", message: "Die Map ist keine Wissens-Map." };
+  // A release by a person also makes a map without knowledge frontmatter a knowledge map (`status`, `verified`), so only the other actions need one.
+  if (action !== "freigeben" && !isKnowledgeMap(current)) return { ok: false, status: 400, code: "keine_wissens_map", message: "Die Map ist keine Wissens-Map." };
   if (action === "beantragen") {
     const state = effectiveKnowledgeRelease(current);
     if (state === "zur-freigabe" || state === "freigegeben") return { ok: true, markdown: current, freigabe: state, unchanged: true };
@@ -130,7 +131,12 @@ export async function decideHumanRelease(files: ReleaseFiles, filename: string, 
   }
   const decision = decideKnowledgeRelease({ actor: { kind: "human", names: human.names }, reviewers, author: readKnowledgeRelease(current).autor ?? null });
   if (!decision.ok) return { ok: false, status: 403, code: decision.code, message: decision.message };
-  return action === "freigeben"
-    ? { ok: true, markdown: applyKnowledgeRelease(current, { kind: "freigeben", by: human.display, at: today }), freigabe: "freigegeben" }
-    : { ok: true, markdown: applyKnowledgeRelease(current, { kind: "ablehnen" }), freigabe: "abgelehnt" };
+  if (action === "ablehnen") return { ok: true, markdown: applyKnowledgeRelease(current, { kind: "ablehnen" }), freigabe: "abgelehnt" };
+  // Besides `freigabe` a person's release signs the card off (`verified` with the hash of the text), which is what agent context asks for.
+  try {
+    return { ok: true, markdown: applyKnowledgeRelease(current, { kind: "freigeben", by: human.display, at: today, verify: true }), freigabe: "freigegeben" };
+  } catch (error) {
+    if (error instanceof KnowledgeInputError) return { ok: false, status: 409, code: "frontmatter_ungueltig", message: error.message };
+    throw error;
+  }
 }

@@ -49,8 +49,14 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
   sichtbaren Vorfahren, gesucht im zusammengeführten Stand, dann im Stand des Raums, dann in dem des
   Geräts, sonst unter der Wurzel. Wurde er auf dem Gerät verschoben, ist das meist nahe seinem alten
   Platz. Hat ein Geschwister eine tiefere Überschriftsebene, steht er dahinter, damit die
-  gespeicherte Datei es nicht als sein Kind liest. Was vor dieser Änderung schon verschwunden ist,
-  kommt nicht zurück.
+  gespeicherte Datei es nicht als sein Kind liest.
+- Vor #1582 ging ein solcher Knoten über den Server nicht verloren: Die Baum-Prüfung des Raums
+  (`yEnsureTree`) hängte ihn ans Ende unter die Wurzel. Er fehlte nur dort, wo ohne diese Prüfung
+  zusammengeführt wird (ungesendete Änderungen im Web, `merge-unsent.ts`), bis der Server
+  abgeglichen hatte. Damit die Prüfung den Zwischenstand nicht sieht, gibt der Merge dem Raum
+  Übernahme und Reparatur als ein Update, auf einer Kopie gebaut. Nicht `applyUpdate` in eine eigene
+  Transaktion schachteln: Yjs verwirft dann seine Listenpositionen nicht und löscht an falscher
+  Stelle.
 - Der Merge bricht nicht am Platz für eine Kopie oder einen Knoten ab. Markdown hat nur sechs
   Überschriftsebenen: Was tiefer läge, steht stattdessen weiter oben, hinter dem Zweig, zu dem es
   gehört (Konfliktkopien wie neu angelegte Knoten). Ist der Elternknoten eines Knotens im Konflikt
@@ -58,8 +64,8 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
   unter der Wurzel.
 - Bekannte Grenze: Verschieben, Umsortieren und Löschen einer Seite können weiterhin verloren gehen. Beispiel:
   Eine neue „Gruppe“ bleibt dann leer, der hineingeschobene Knoten steht noch am alten Platz.
-  Ohne
-  gemeinsame Basis wird sonst nur wieder eingetragen, was der Raum zeigte; ein nur auf dem Gerät
+  Wurde die Notiz getrennt doppelt aufgebaut (zwei Bäume) und liegt zugleich ein Knoten unter einem
+  gelöschten, hängt der Raum ihn weiter ans Ende unter die Wurzel. Ohne gemeinsame Basis wird sonst nur wieder eingetragen, was der Raum zeigte; ein nur auf dem Gerät
   angelegter Knoten kann dann fehlen. Ist die Wurzel selbst eine Überschrift der Ebene 6, liest die
   gespeicherte Datei ihre Kopie als Knoten neben der Wurzel.
 - Grenzen bei gelöschten Knoten: Eine Eingabe, die schon beim Raum angekommen ist (live oder

@@ -522,6 +522,18 @@ function yRepairTree(
   }, origin);
 }
 
+/** Whether an entry names a parent that is gone, in a doc whose only root is `rootId`. */
+function belowDeletedNode(yDoc: Y.Doc, rootId: string): boolean {
+  const yNodes = yDoc.getMap<Y.Map<unknown>>("nodes");
+  let below = false;
+  for (const [id, node] of yNodes) {
+    const parent = node.get("parentId") as string | null | undefined;
+    if (!parent && id !== rootId) return false;
+    below ||= !!parent && !yNodes.has(parent);
+  }
+  return below;
+}
+
 export interface OfflineMergeInput {
   /** Full Yjs state both sides last agreed on; null when the client never synced before. */
   base: Uint8Array | null;
@@ -1057,9 +1069,24 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       // Both versions of a conflict stay in the map, so its node has to be shown, even if neither side showed it.
       const keep = [...conflictIds, ...added];
 
-      Y.applyUpdate(server, input.local, origin);
-      // Without a base a node only the client has may as well be one the room deleted: not listed.
-      yRepairTree(server, baseDocument ? [serverDocument, localDocument] : [serverDocument], baseDocument, keep, origin);
+      const repair = (doc: Y.Doc) =>
+        // Without a base a node only the client has may as well be one the room deleted: not listed.
+        yRepairTree(doc, baseDocument ? [serverDocument, localDocument] : [serverDocument], baseDocument, keep, origin);
+      // A room checks its tree after each transaction (`yEnsureTree`) and would hang a node below a
+      // deleted one under the root before the repair could place it (#1582). So the room gets both as one
+      // update, built on a copy: inside a local transaction an applied update leaves Yjs' list positions stale.
+      const draft = new Y.Doc();
+      Y.applyUpdate(draft, Y.encodeStateAsUpdate(server));
+      Y.applyUpdate(draft, input.local);
+      let update = input.local;
+      if (belowDeletedNode(draft, serverDocument.rootId)) {
+        repair(draft);
+        update = Y.encodeStateAsUpdate(draft, Y.encodeStateVector(server));
+      }
+      draft.destroy();
+      Y.applyUpdate(server, update, origin);
+      // Everything else the room's check sees first: only it drops a tree seeded twice (#996).
+      repair(server);
       /**
        * #551, #861: the CRDT merge takes the whole node entry, or the whole metadata set, of one
        * side. The node shows the metadata merged field by field instead. `stamp` is the `updatedAt`

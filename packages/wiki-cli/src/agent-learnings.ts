@@ -93,7 +93,7 @@ const TARGET_HELP = `  --vault <ordner>   Vault (z. B. /data/learnings) — oder
 
 const COMMANDS: Record<string, CommandSpec> = {
   search: {
-    usage: "agent search <text> [--rolle <r>] [--tag <t>] [--komponente <c>] [--status <s>] [--include-stale] [--alle-bereiche] [--limit <n>] [--mode <keyword|semantic|hybrid>] (--vault <ordner> | --cloud <url> [--workspace <id>])",
+    usage: "agent search <text> [--rolle <r>] [--tag <t>] [--komponente <c>] [--status <s>] [--include-stale] [--nur-freigegeben] [--alle-bereiche] [--limit <n>] [--mode <keyword|semantic|hybrid>] (--vault <ordner> | --cloud <url> [--workspace <id>])",
     help: `Sucht Learnings (Bereich Learnings), mit --alle-bereiche alle Maps, die der Agent lesen darf, und gibt die Treffer als JSON aus.
   <text>             Suchtext; darf fehlen, wenn --rolle, --tag, --komponente oder --status gesetzt ist
   --rolle <r>        nur Learnings mit diesem Rollen-Tag (architect, coder, tester, chief …)
@@ -103,6 +103,7 @@ const COMMANDS: Record<string, CommandSpec> = {
                      bestaetigt = bestätigt). Der Filter hat Vorrang vor dem Ausblenden von Abgelaufenem und Ausgemustertem.
                      Ohne --status bleibt die Suche wie sie ist (der Standard ist nicht „nur bestätigt“)
   --include-stale    auch abgelaufene (stale_after) und veraltete/ersetzte/verworfene Learnings
+  --nur-freigegeben  nur freigegebene und gültige Learnings (wie bloommd_search onlyReleased), vor der Trefferkappung
   --alle-bereiche    alle Bereiche durchsuchen, die der Agent lesen darf (wie bloommd_search), nicht nur Learnings.
                      agent read, append, decide und set bleiben auf Learnings; andere Maps liest bloommd_get_map (MCP)
   --limit <n>        höchstens n Treffer (Standard ${DEFAULT_SEARCH_LIMIT}, höchstens ${MAX_SEARCH_LIMIT})
@@ -117,7 +118,7 @@ Ausgabe: {"treffer":[{"pfad","titel","status","rolle","tags","auszug","stale_aft
          auch im Modus keyword "hinweis": „Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)“ (nach „semantisch nicht verfügbar“ mit " · " angehängt)`,
     values: ["--rolle", "--limit", "--komponente", "--status", "--mode", ...TARGET_FLAGS],
     many: ["--tag"],
-    bools: ["--include-stale", "--alle-bereiche"],
+    bools: ["--include-stale", "--nur-freigegeben", "--alle-bereiche"],
     positional: { min: 0, max: 1 },
   },
   read: {
@@ -553,7 +554,7 @@ async function search(service: KnowledgeService, parsed: Parsed, deps: LearningD
   const all = parsed.bools.has("--alle-bereiche");
   // The keyword search stops after `limit` node hits, in listing order: across all areas a cap would drop whole maps.
   // `fallbackLimit` is the same for `hybrid` without a semantic side, which answers with the keyword hits.
-  const answer = await service.search(text, { area: all ? undefined : LEARNINGS_AREA, tags, scope: komponente, status, includeStale: parsed.bools.has("--include-stale"), limit: mode === "keyword" ? (all ? Number.MAX_SAFE_INTEGER : 500) : limit, ...(all ? { fallbackLimit: Number.MAX_SAFE_INTEGER } : {}), now, mode });
+  const answer = await service.search(text, { area: all ? undefined : LEARNINGS_AREA, tags, scope: komponente, status, includeStale: parsed.bools.has("--include-stale"), onlyReleased: parsed.bools.has("--nur-freigegeben"), limit: mode === "keyword" ? (all ? Number.MAX_SAFE_INTEGER : 500) : limit, ...(all ? { fallbackLimit: Number.MAX_SAFE_INTEGER } : {}), now, mode });
   const { hits } = answer;
   // One entry per map: maps with a hit in title or frontmatter first, then the ones with more hits.
   const byMap = new Map<string, typeof hits>();
@@ -619,7 +620,8 @@ async function stale(service: KnowledgeService, parsed: Parsed, deps: LearningDe
     abgelaufen: entry.daysOverdue >= 0,
     scope: entry.scope ?? null,
   }));
-  return { stale: list, anzahl: list.length, tage: days, ...missingFolders(result.unavailableFolders) };
+  const unreadable = (result.unreadable ?? []).map((entry) => ({ pfad: entry.path, titel: entry.title, bereich: entry.area, feld: entry.field, wert: entry.value ?? null }));
+  return { stale: list, anzahl: list.length, tage: days, ...(unreadable.length ? { unlesbar: unreadable } : {}), ...missingFolders(result.unavailableFolders) };
 }
 
 /** Splits `--inhalt` into the sections "## Symptom", "## Ursache", "## Regel"; text without these headings is the Regel. */

@@ -294,6 +294,11 @@ export type BloomMDRPC = {
         params: { filePath: string };
         response: { revisions: NoteRevision[]; canRestore: boolean; error?: string };
       };
+      /** Adds `markdown` to the history of a local note; `success: false` where that is not possible. */
+      backupNote: {
+        params: { filePath: string; markdown: string };
+        response: { success: boolean };
+      };
       /** Makes one entry of `listNoteHistory` the current version; the replaced one stays in the history. */
       restoreNoteVersion: {
         params: { filePath: string; revisionId: string };
@@ -542,7 +547,8 @@ export type BloomMDRPC = {
        */
       externalFileOpened: { kind: "file" | "folder"; filename: string | null; nodeId?: string | null };
       aboutRequested: Record<string, never>;
-      externalOpenAborted: Record<string, never>;
+      /** `no-answer`: saving took longer than the request may wait, so the view has to say it (#1379). */
+      externalOpenAborted: { reason?: "no-answer" };
       /** Close window (Cmd+W / menu) or quit (Cmd+Q / menu): save first, then answer with `answerClose`. */
       closeRequested: { intent: "close" | "quit" };
       /** Outcome of a `chooseDirectory`, `chooseResourceFile` or `importFile` request started earlier. */

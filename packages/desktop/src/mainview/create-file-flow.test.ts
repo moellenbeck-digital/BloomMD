@@ -47,6 +47,10 @@ let shareUrl = "";
 let hold: { after: number; queued: (() => void)[] } | null = null;
 let sentBaseRevisions: (string[] | undefined)[] = [];
 let saveFailure = false;
+let backupAvailable = true;
+let backupDelay: ReturnType<typeof deferred<void>> | null = null;
+let backupStarted = false;
+let createFailure = false;
 let importResult: () => Promise<any> = async () => ({ filePath: null });
 let renameFailure = false;
 let saveDelay: ReturnType<typeof deferred<void>> | null = null;
@@ -61,7 +65,7 @@ let closeHandler: ((intent: "close" | "quit") => void) | null = null;
 let closeAnswers: string[] = [];
 // The desktop side of opening a file from outside (#1376).
 let holdHandler: (() => Promise<{ saved: boolean }>) | null = null;
-let abortHandler: (() => void) | null = null;
+let abortHandler: ((reason?: "no-answer") => void) | null = null;
 let externalHandler: ((open: { kind: "file" | "folder"; filename: string | null }) => void) | null = null;
 let coldStartFile: string | null = null;
 const profile = { id: "server", name: "Testserver", url: "https://bloommd.test", tokenRef: "test", createdAt: "", updatedAt: "" };
@@ -90,6 +94,7 @@ mock.module("./rpc", () => ({
   },
   openMindmap: async (filename: string) => { openedFiles += 1; return wire(await readLocalNote(disk, filename)); },
   createMindmap: async (filename: string, markdown: string) => {
+    if (createFailure) throw new Error("CREATE_FAILED");
     const doc = parseFile(join(directory, filename), markdown);
     await disk.write(doc);
     createdFilename = filename;
@@ -138,6 +143,13 @@ mock.module("./rpc", () => ({
   chooseResourceFile: () => {}, importFile: async () => importResult(),
   choosePublicationFolder: () => {}, selectOpenFolderForPublication: () => {}, previewFolderPublication: () => {}, publishFolderAsWorkspace: () => {},
   listFolderShares: async () => ({ shares: [] }), getFolderActivity: () => {}, resolveFolderActivity: () => {}, disconnectFolderShare: () => {}, saveExport: () => {}, createFolder: () => {}, deleteMindmap: () => {}, listNoteHistory: () => {}, restoreNoteVersion: () => {},
+  backupNote: async (path: string, markdown: string) => {
+    backupStarted = true;
+    if (backupDelay) await backupDelay.promise;
+    if (!backupAvailable) return { success: false };
+    await disk.addBackups(path.startsWith("/") ? path.slice(directory.length + 1) : path, [markdown]);
+    return { success: true };
+  },
   saveConnectionProfile: () => {},
   connectProfile: async () => {
     connections += 1;
@@ -191,6 +203,10 @@ beforeEach(async () => {
   share = null;
   sentBaseRevisions = [];
   saveFailure = false;
+  backupAvailable = true;
+  backupDelay = null;
+  backupStarted = false;
+  createFailure = false;
   importResult = async () => ({ filePath: null });
   renameFailure = false;
   saveDelay = null;
@@ -568,6 +584,82 @@ test("conflict dialog: reload takes the file and leaves it as it is", async () =
   await waitFor(() => ui.useMindMapStore.getState().document!.nodes.size > 0 && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
   expect(await readFile(join(directory, createdFilename), "utf8")).toBe(theirs);
   expect(byId("conflict-dialog")).toBeNull();
+  const backups = await Promise.all((await disk.listBackups(createdFilename)).map((entry) => disk.readBackup(createdFilename, entry.id)));
+  expect(backups.filter((markdown) => markdown!.includes("Must survive switching"))).toHaveLength(1);
+});
+
+test("conflict dialog: reload keeps a copy where there is no history to add to", async () => {
+  backupAvailable = false;
+  await conflictingSave();
+  click("conflict-reload");
+  await waitFor(() => !byId("conflict-dialog") && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
+  const copies = await copyNames();
+  expect(copies).toHaveLength(1);
+  expect(await readFile(join(directory, copies[0]!), "utf8")).toContain("Must survive switching");
+});
+
+const historyOf = async (filename: string) =>
+  Promise.all((await disk.listBackups(filename)).map((entry) => disk.readBackup(filename, entry.id)));
+const shell = () => byId("app-shell")!;
+
+test("conflict dialog: reload takes no input until the stored version is shown (#1322)", async () => {
+  await conflictingSave();
+  backupDelay = deferred();
+  click("conflict-reload");
+  await waitFor(() => backupStarted);
+  expect(shell().hasAttribute("inert")).toBe(true);
+  const key = new win.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  win.dispatchEvent(key);
+  expect(key.defaultPrevented).toBe(true);
+  backupDelay.resolve();
+  await waitFor(() => !shell().hasAttribute("inert") && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
+});
+
+test("conflict dialog: reload backs up what was typed after the refused save (#1322)", async () => {
+  await conflictingSave();
+  flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Typed after the refused save"));
+  click("conflict-reload");
+  await waitFor(() => !byId("conflict-dialog") && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
+  expect((await historyOf(createdFilename)).filter((markdown) => markdown!.includes("Typed after the refused save"))).toHaveLength(1);
+});
+
+test("conflict dialog: nothing is loaded when neither backup nor copy can be written (#1322)", async () => {
+  backupAvailable = false;
+  await conflictingSave();
+  createFailure = true;
+  const theirs = await readFile(join(directory, createdFilename), "utf8");
+  const opened = openedFiles;
+  click("conflict-reload");
+  await waitFor(() => openedFiles > opened && Boolean(byId("conflict-dialog")) && !shell().hasAttribute("inert"));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const current = ui.useMindMapStore.getState().document!;
+  expect(current.nodes.get(current.rootId)!.content).toBe("Must survive switching");
+  expect(await readFile(join(directory, createdFilename), "utf8")).toBe(theirs);
+  expect(await copyNames()).toHaveLength(0);
+});
+
+test("an unchanged note deleted outside gives way to the overview", async () => {
+  await editNewFile();
+  await waitFor(() => saves === 1 && ui.useMindMapStore.getState().editRevision === ui.useMindMapStore.getState().savedRevision);
+  const reads = workspaceReads;
+  await rm(join(directory, createdFilename));
+  fileChanged(createdFilename);
+  await waitFor(() => workspaceReads > reads && isWorkspaceMindMap(ui.useMindMapStore.getState().document));
+});
+
+test("conflict dialog: a deleted file keeps the note behind the dialog, also after reload", async () => {
+  await savingDeletedFile();
+  const note = ui.useMindMapStore.getState().document!.filePath;
+  const reads = workspaceReads;
+  const opened = openedFiles;
+  fileChanged(createdFilename);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  click("conflict-reload");
+  await waitFor(() => openedFiles > opened && Boolean(byId("conflict-dialog")));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(workspaceReads).toBe(reads);
+  expect(ui.useMindMapStore.getState().document!.filePath).toBe(note);
+  expect(await disk.listBackups(createdFilename)).toHaveLength(0);
 });
 
 test("conflict dialog: keep mine asks again when the file changed while the dialog was open", async () => {
@@ -638,6 +730,64 @@ test("conflict dialog: save copy after the file was deleted continues in the cop
   expect(byId("conflict-dialog")).toBeNull();
   expect(await copyNames()).toHaveLength(1);
   await expect(readFile(join(directory, original), "utf8")).rejects.toThrow();
+});
+
+const typeAfterRefusedSave = () => flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Typed after the refused save"));
+function expectInputBlocked() {
+  expect(shell().hasAttribute("inert")).toBe(true);
+  const key = new win.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  win.dispatchEvent(key);
+  expect(key.defaultPrevented).toBe(true);
+}
+
+test("conflict dialog: keep mine writes what was typed after the refused save (#1557)", async () => {
+  await conflictingSave();
+  typeAfterRefusedSave();
+  click("conflict-keep-mine");
+  await waitFor(() => !byId("conflict-dialog") && !shell().hasAttribute("inert"));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Typed after the refused save");
+  await waitFor(() => serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Typed after the refused save"));
+});
+
+test("conflict dialog: keep mine shows the current input when it has to ask again (#1557)", async () => {
+  await conflictingSave();
+  typeAfterRefusedSave();
+  await disk.write(parseFile(join(directory, createdFilename), "# Changed a second time\n"));
+  click("conflict-keep-mine");
+  await waitFor(() => Boolean(byId("conflict-diff")?.textContent?.includes("Changed a second time")));
+  expect(byId("conflict-diff")!.textContent).toContain("Typed after the refused save");
+});
+
+test("conflict dialog: keep mine takes no input until the file is written (#1557)", async () => {
+  await conflictingSave();
+  saveDelay = deferred();
+  saveStarted = false;
+  click("conflict-keep-mine");
+  await waitFor(() => saveStarted);
+  expectInputBlocked();
+  saveDelay.resolve();
+  await waitFor(() => !shell().hasAttribute("inert") && !byId("conflict-dialog"));
+});
+
+test("conflict dialog: save copy holds what was typed after the refused save (#1557)", async () => {
+  await conflictingSave();
+  typeAfterRefusedSave();
+  click("conflict-save-copy");
+  await waitFor(() => !byId("conflict-dialog") && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
+  const copies = await copyNames();
+  expect(copies).toHaveLength(1);
+  expect(await readFile(join(directory, copies[0]!), "utf8")).toContain("Typed after the refused save");
+});
+
+test("conflict dialog: save copy takes no input until the stored version is shown (#1557)", async () => {
+  await conflictingSave();
+  delayedCreation = deferred();
+  createWritten = false;
+  click("conflict-save-copy");
+  await waitFor(() => createWritten);
+  expectInputBlocked();
+  delayedCreation.resolve();
+  await waitFor(() => !shell().hasAttribute("inert") && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
 });
 
 test("renaming over a foreign change shows the conflict and keeps the file and its name", async () => {
@@ -926,6 +1076,31 @@ describe("opening a file from outside (#1376)", () => {
     await waitFor(() => Boolean(container.querySelector('[data-testid="app-shell"][inert]')));
     abortHandler!();
     await waitFor(() => !container.querySelector('[data-testid="app-shell"][inert]'));
+  });
+
+  test("a save that outlasts the wait says that the file was not opened (#1379)", async () => {
+    const old = await typedNote();
+    const home = directory;
+    saveDelay = deferred();
+    // What the desktop process sees after 60 s: the request fails while the view is still saving.
+    const late = createExternalOpenGate({
+      viewReady: () => true,
+      holdView: async () => {
+        void holdHandler!();
+        await waitFor(() => saveStarted);
+        throw new Error("RPC request timed out.");
+      },
+      releaseView: (reason) => abortHandler!(reason),
+      onBlocked: () => { blocked += 1; },
+    });
+    expect(await late(async () => { directory = "never"; })).toBe(false);
+    const message = () => ui.useMindMapStore.getState().statusMessage ?? "";
+    await waitFor(() => /was not opened|wurde nicht geöffnet/.test(message()));
+    saveDelay.resolve();
+    await waitFor(() => !container.querySelector('[data-testid="app-shell"][inert]'));
+    expect(directory).toBe(home);
+    expect(await readFile(old, "utf8")).toContain("Must survive switching");
+    expect(message()).toMatch(/was not opened|wurde nicht geöffnet/);
   });
 
   test("a save already running is waited for", async () => {

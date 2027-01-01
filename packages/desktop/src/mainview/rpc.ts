@@ -19,7 +19,7 @@ let onAboutRequestedCallback: AboutRequestedCallback | null = null;
 let onUpdateStatusCallback: UpdateStatusCallback | null = null;
 let onCloseRequestedCallback: CloseRequestedCallback | null = null;
 let onHoldForExternalOpenCallback: HoldForExternalOpenCallback | null = null;
-let onExternalOpenAbortedCallback: (() => void) | null = null;
+let onExternalOpenAbortedCallback: ((reason?: "no-answer") => void) | null = null;
 
 // Native dialogs wait for a person and must not run into this timeout: see `nativeDialogs` below.
 const rpc = Electroview.defineRPC<BloomMDRPC>({
@@ -30,8 +30,8 @@ const rpc = Electroview.defineRPC<BloomMDRPC>({
       holdForExternalOpen: async () => (await onHoldForExternalOpenCallback?.()) ?? { saved: false },
     },
     messages: {
-      externalOpenAborted: () => {
-        onExternalOpenAbortedCallback?.();
+      externalOpenAborted: ({ reason }) => {
+        onExternalOpenAbortedCallback?.(reason);
       },
       filesChanged: ({ filenames }) => {
         for (const filename of filenames) onFileChangedCallback?.(filename);
@@ -87,7 +87,7 @@ export function onHoldForExternalOpen(callback: HoldForExternalOpenCallback) {
   onHoldForExternalOpenCallback = callback;
 }
 
-export function onExternalOpenAborted(callback: () => void) {
+export function onExternalOpenAborted(callback: (reason?: "no-answer") => void) {
   onExternalOpenAbortedCallback = callback;
 }
 
@@ -130,6 +130,10 @@ export async function saveMindmap(
 
 export async function listNoteHistory(filePath: string) {
   return electrobun.rpc!.request.listNoteHistory({ filePath });
+}
+
+export async function backupNote(filePath: string, markdown: string) {
+  return electrobun.rpc!.request.backupNote({ filePath, markdown });
 }
 
 export async function restoreNoteVersion(filePath: string, revisionId: string) {

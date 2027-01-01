@@ -25,6 +25,26 @@ async function createAccount(request: APIRequestContext, email: string) {
   expect(response.status()).toBe(303);
 }
 
+async function createMindmapFixture(request: APIRequestContext, filename: string, title: string) {
+  const now = new Date().toISOString();
+  const markdown = [
+    "---",
+    `title: ${title}`,
+    `id: ${filename.replace(/[^a-z0-9]/gi, "-")}`,
+    `created: "${now}"`,
+    `updated: "${now}"`,
+    "tags:",
+    "  - e2e",
+    "layout:",
+    "  direction: LR",
+    "---",
+    "",
+    `# ${title}`,
+  ].join("\n");
+  const response = await request.post("/api/mindmaps", { headers: SAME_ORIGIN_HEADERS, data: { filename, markdown } });
+  expect(response.ok()).toBe(true);
+}
+
 async function login(page: Page, email: string) {
   await page.goto("/login?next=/app", { waitUntil: "domcontentloaded" });
   const loginForm = page.locator('form[action="/api/auth/login"]');
@@ -63,19 +83,34 @@ test.use({ launchOptions: { args: [] } });
 test.describe("App ohne sicheren Kontext @t563", () => {
   test("legt in einer Mindmap einen Knoten an, ohne crypto.randomUUID", async ({ page, request }) => {
     const email = uniqueEmail("t563-node");
+    // Eigene Karte mit eindeutigem Namen und bekannter Wurzel statt der gemeinsamen Beispielkarte (#1554): fehlt
+    // `typescript-basics.md` im Datenverzeichnis des Testsystems, öffnet die App eine andere Karte.
+    const stamp = `${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
+    const filename = `t563-${stamp}.md`;
+    const rootTitle = `T563 Wurzel ${stamp}`;
     await createAccount(request, email);
-    await simulateInsecureContext(page, { execCommand: true });
-    const errors = collectConsoleErrors(page);
-    await login(page, email);
-    expect(await page.evaluate(() => typeof window.crypto.randomUUID)).toBe("undefined");
+    try {
+      await createMindmapFixture(request, filename, rootTitle);
+      await simulateInsecureContext(page, { execCommand: true });
+      const errors = collectConsoleErrors(page);
+      await login(page, email);
+      expect(await page.evaluate(() => typeof window.crypto.randomUUID)).toBe("undefined");
 
-    const rootNode = page.locator('[data-node-label="TypeScript"]').first();
-    await expect(rootNode).toBeVisible();
-    await rootNode.click();
-    await page.getByTestId("node-action-add-child").click();
-    await expect(page.locator(NEW_NODE_SELECTOR).first()).toBeVisible();
+      await page.getByTitle(/Open file browser|Datei-Browser/).click();
+      await expect(page.getByTestId("file-drawer")).toBeVisible();
+      await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${filename}"]`).click();
 
-    expect(errors.filter((message) => /randomUUID|clipboard/i.test(message))).toEqual([]);
+      const rootNode = page.locator(`[data-node-label="${rootTitle}"]`).first();
+      await expect(rootNode).toBeVisible();
+      await rootNode.click();
+      await page.getByTestId("node-action-add-child").click();
+      await expect(page.locator(NEW_NODE_SELECTOR).first()).toBeVisible();
+
+      expect(errors.filter((message) => /randomUUID|clipboard/i.test(message))).toEqual([]);
+    } finally {
+      // Auch bei einem Fehlschlag aufräumen; ein Fehler beim Löschen verdeckt das Testergebnis nicht.
+      await request.delete(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS }).catch(() => undefined);
+    }
   });
 
   test("Kopieren beim Zugriffstoken stürzt ohne navigator.clipboard nicht ab", async ({ page, request }) => {

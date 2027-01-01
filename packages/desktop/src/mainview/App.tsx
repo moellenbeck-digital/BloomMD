@@ -60,7 +60,7 @@ import { documentToYDoc, filenameForTitleInPath, fileRevisionOf, findConflictCop
 import {
   listMindmaps, openMindmap, openWorkspace, saveMindmap, onFileChanged,
   chooseDirectory, chooseResourceFile, importFile, saveExport, createMindmap, createFolder, listFolders, listTemplates, serializeMindmap,
-  renameMindmap, deleteMindmap, listNoteHistory, restoreNoteVersion,
+  renameMindmap, deleteMindmap, listNoteHistory, restoreNoteVersion, backupNote,
   listConnectionProfiles, saveConnectionProfile, connectProfile, useLocalConnection, deleteConnectionProfile, setConnectionProfileWorkspace,
   listRemoteWorkspaces, selectRemoteWorkspace,
   getConnectionMode, onConnectionModeChanged, getBuildInfo, onAboutRequested, onCloseRequested, answerClose,
@@ -541,13 +541,16 @@ export function App() {
     }
   }, [activeRemoteWorkspace, connectionMode, locale, syncUrl, t.documentConflict, t.fileSaveFailed, t.workspaceReadOnly]);
   const autosave = useDesktopAutosave(persistDocument, { switchable: connectionMode === "local" });
-  const { flush: flushAutosave, saveBeforeClose, hold: saveAndHold, transition: saveBeforeTransition } = autosave;
+  const { flush: flushAutosave, saveBeforeClose, hold: saveAndHold, lock: lockInput, transition: saveBeforeTransition } = autosave;
 
   // A file opened from outside (#1376): the desktop process switches folders only after this save.
   const releaseExternalOpen = useRef<(() => void) | null>(null);
   const externalOpens = useRef(0);
   useEffect(() => {
-    onExternalOpenAborted(() => releaseExternalOpen.current?.());
+    onExternalOpenAborted((reason) => {
+      releaseExternalOpen.current?.();
+      if (reason === "no-answer") useMindMapStore.getState().setStatusMessage(t.externalOpenTimedOut);
+    });
     onHoldForExternalOpen(async () => {
       const released = new Promise<void>((resolve) => { releaseExternalOpen.current = resolve; });
       try {
@@ -559,7 +562,7 @@ export function App() {
         return { saved: false };
       }
     });
-  }, [saveAndHold]);
+  }, [saveAndHold, t.externalOpenTimedOut]);
 
   // Cmd+W / Cmd+Q (#552): the desktop process waits for this save before it closes or quits.
   const [closeFailure, setCloseFailure] = useState<{ intent: CloseIntent; message: string } | null>(null);
@@ -1019,28 +1022,55 @@ export function App() {
     const pending = fileConflict;
     if (!pending) return;
     setFileConflict(null);
+    // Loading drops what is on screen, including what was typed after the refused save: keep that.
+    const currentMine = async () => {
+      const { document: open, editRevision, savedRevision } = useMindMapStore.getState();
+      return open?.filePath === pending.filePath && editRevision > savedRevision
+        ? (await serializeMindmap({ ...open, nodes: Object.fromEntries(open.nodes) })).markdown
+        : pending.mine;
+    };
+    const copyName = () => pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
+    let { mine } = pending;
     try {
-      if (resolution === "keep-mine") {
-        // Replaces only the version the dialog showed, a later change is asked about again (#1344).
-        // Nothing shown means the file was gone: then nothing may have taken its place.
-        const baseRevisions = pending.theirs === "" ? [] : [fileRevisionOf(pending.filePath, pending.theirs)];
-        const saved = await saveMindmap(pending.filePath, pending.mine, pending.storage, { baseRevisions });
-        if (!saved.success) return setFileConflict(saved.conflict ? { ...pending, theirs: saved.conflict.markdown } : pending);
-      }
-      if (resolution === "save-copy") {
-        const copy = pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
-        await createMindmap(copy, withNewDocumentId(pending.mine));
-        await refreshFileList();
-        // Deleted or renamed elsewhere: there is nothing to load, so continue in the copy.
-        if (pending.theirs === "") return await loadFile(copy, false, true);
-      }
-      // Loaded without saving first: "mine" is stored, copied or dropped by now.
-      await loadFile(pending.filename, false, true);
+      // No input until the chosen version is stored and shown: it would be dropped (#1322, #1557).
+      await lockInput(async () => {
+        // A save that ended just now may have asked again.
+        setFileConflict(null);
+        if (resolution === "reload") {
+          // The read throws for a deleted file.
+          await openMindmap(pending.filename);
+          mine = await currentMine();
+          const backup = await backupNote(pending.filePath, mine);
+          // No history to add to: keep it as a copy instead.
+          if (!backup.success) {
+            await createMindmap(copyName(), withNewDocumentId(mine));
+            await refreshFileList();
+          }
+        } else {
+          mine = await currentMine();
+        }
+        if (resolution === "keep-mine") {
+          // Replaces only the version the dialog showed, a later change is asked about again (#1344).
+          // Nothing shown means the file was gone: then nothing may have taken its place.
+          const baseRevisions = pending.theirs === "" ? [] : [fileRevisionOf(pending.filePath, pending.theirs)];
+          const saved = await saveMindmap(pending.filePath, mine, pending.storage, { baseRevisions });
+          if (!saved.success) return setFileConflict({ ...pending, mine, theirs: saved.conflict?.markdown ?? pending.theirs });
+        }
+        if (resolution === "save-copy") {
+          const copy = copyName();
+          await createMindmap(copy, withNewDocumentId(mine));
+          await refreshFileList();
+          // Deleted or renamed elsewhere: there is nothing to load, so continue in the copy.
+          if (pending.theirs === "") return await loadFile(copy, false, true);
+        }
+        // Loaded without saving first: "mine" is stored or copied by now.
+        await loadFile(pending.filename, false, true);
+      });
     } catch (error) {
       console.error("[BloomMD] Resolving the file conflict failed:", error);
-      setFileConflict(pending);
+      setFileConflict({ ...pending, mine });
     }
-  }, [fileConflict, loadFile, refreshFileList]);
+  }, [fileConflict, loadFile, lockInput, refreshFileList]);
 
   const refreshRemoteWorkspaces = useCallback(async () => {
     const context = await listRemoteWorkspaces();
@@ -1224,7 +1254,8 @@ export function App() {
       if (currentFileRef.current !== filename) return;
       const store = useMindMapStore.getState();
       store.setSelectedNodeId(doc.rootId);
-      store.setAutoEditNodeId(doc.rootId);
+      // As in the web app: the new map's default title starts selected, not kept like on a rename.
+      store.requestAutoEditNode(doc.rootId);
     }, 200);
   }, [assertRemoteWriteAccess, createAndOpenFile, t, connectionMode, syncUrl, refreshFileList, connectRemoteFileSync]);
 
@@ -2051,7 +2082,10 @@ export function App() {
       const filename = currentFileRef.current;
       const activeChanged = filename !== null && [...changedFiles].some((changed) => isChangedFileActive(filename, changed));
       if (activeChanged && !updatedFiles.some((file) => file.filename === filename)) {
-        await loadWorkspace("activeFileRemoved");
+        // Unsaved input lives only in the open note: keep it, the next save asks (#1322).
+        const { editRevision, savedRevision } = useMindMapStore.getState();
+        if (editRevision > savedRevision) useMindMapStore.getState().setStatusMessage(t.documentConflict);
+        else await loadWorkspace("activeFileRemoved");
         return;
       }
       if (activeChanged && filename) {

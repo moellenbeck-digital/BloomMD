@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { documentToYDoc, parseFile, serializeToMarkdown, yAddNode, yRenameNode, type MindMapDocument } from "@bloommd/core";
+import { documentToYDoc, parseFile, serializeToMarkdown, yAddNode, yDocToDocument, yRenameNode, type MindMapDocument } from "@bloommd/core";
 import { createIndexedDbOfflineStorage, createMemoryOfflineStorage, type OfflineRecord, type OfflineStorage } from "./offline-queue";
-import { hasUnstoredInput, keepAsCopy, keptQueueLeave, useKeepCopyStore, type KeepCopyDeps } from "./keep-as-copy";
+import { hasUnstoredInput, keepAsCopy, keepQueuedElsewhere, keptQueueLeave, useKeepCopyStore, writeAndReadBack, type KeepCopyDeps } from "./keep-as-copy";
 import { setOfflineStorageForTests, useMindMapStore } from "../hooks/useMindMapStore";
 
 const MARKDOWN = `---
@@ -98,6 +98,12 @@ function record(change: (doc: Y.Doc) => void, from: MindMapDocument = parseFile(
   return { state: Y.encodeStateAsUpdate(local), base, savedAt: 1000 };
 }
 
+const fromStored = (value: OfflineRecord | null) => {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, value!.state);
+  return yDocToDocument(doc);
+};
+
 const myEdits = () =>
   record((doc) => {
     yRenameNode(doc, "alpha", "Alpha-mine");
@@ -176,15 +182,47 @@ describe("keep my version as a copy (#1378)", () => {
     expect(store().syncProvider).toBe(provider);
   });
 
-  for (const request of ["writeCopy", "loadShared"] as const) {
+  const noAnswer = () => new Promise<never>(() => undefined);
+  const hanging = {
+    write: { writeCopy: () => writeAndReadBack(noAnswer, noAnswer, 20) },
+    "read-back": { writeCopy: () => writeAndReadBack(async () => "made.md", noAnswer, 20) },
+    loadShared: { loadShared: noAnswer, timeoutMs: 20 },
+  } as const;
+  const outcomes = {
+    write: { ok: false, failure: "copy-failed", copies: [] },
+    // The copy exists: it is named (#1564).
+    "read-back": { ok: false, failure: "copy-unread", copies: ["made.md"] },
+    loadShared: { ok: false, failure: "load-failed", copies: ["offline-kopie-1.md"] },
+  } as const;
+  for (const request of ["write", "read-back", "loadShared"] as const) {
     test(`a ${request} without an answer ends the action and unlocks the note (#1564)`, async () => {
       await stuck();
-      const { deps } = server({ [request]: () => new Promise<never>(() => undefined), timeoutMs: 20 });
-      const outcome = await keepAsCopy(deps);
-      expect(outcome?.failure).toBe(request === "writeCopy" ? "copy-failed" : "load-failed");
+      const { deps } = server(hanging[request] as Partial<KeepCopyDeps>);
+      expect(await keepAsCopy(deps)).toMatchObject(outcomes[request]);
       expect(useKeepCopyStore.getState().running).toBe(false);
     }, 2_000);
   }
+
+  for (const request of ["write", "read-back"] as const) {
+    test(`another tab's input stays queued when the ${request} of its copy gets no answer (#1564)`, async () => {
+      const storage = await stuck();
+      const foreign = record((doc) => yRenameNode(doc, "beta", "Other tab"));
+      await storage.save(KEY, foreign);
+      const kept = await keepQueuedElsewhere(parseFile("offline.md", MARKDOWN), hanging[request].writeCopy);
+      expect(kept).toMatchObject({ ok: false, foreign: true, copies: request === "write" ? [] : ["made.md"] });
+      expect(bytes(await storage.load(KEY))).toEqual(bytes(foreign));
+    }, 2_000);
+  }
+
+  test("the last write of a note already left reports nothing for the open one (#1564)", async () => {
+    const storage = await stuck();
+    await storage.save(KEY, record((doc) => yRenameNode(doc, "beta", "Other tab")));
+    store().renameNode("alpha", "Typed and left");
+    store().setDocument({ ...parseFile("other.md", MARKDOWN.replace("offline-1", "other-1")) });
+    await settle();
+    expect(useKeepCopyStore.getState().kept).toBeNull();
+    expect(titles(fromStored(await storage.load(KEY)))).toContain("Other tab");
+  });
 
   test("a copy that reads back differently stops before anything is replaced", async () => {
     const storage = await stuck();

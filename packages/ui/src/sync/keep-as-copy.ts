@@ -37,20 +37,34 @@ export interface KeepCopyDeps {
   connect: (document: MindMapDocument) => Promise<void>;
   /** An input that is not in the note yet. */
   inputOpen: () => boolean;
-  /** How long a request may take before the action gives up; default `REQUEST_TIMEOUT_MS`. */
+  /** How long `loadShared` may take before the action gives up; default `REQUEST_TIMEOUT_MS`. */
   timeoutMs?: number;
 }
 
 /** A request without an answer would keep saving and leaving the note locked (#1564). */
 const REQUEST_TIMEOUT_MS = 30_000;
 
-/** Gives up after `ms`. A copy that still arrives is one file too many, never one too few. */
+/** Gives up after `ms`. */
 function within<T>(request: Promise<T>, ms = REQUEST_TIMEOUT_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("REQUEST_TIMEOUT")), ms);
   });
   return Promise.race([request, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Writes a copy and reads it back, each request with its own limit (#1564): a read-back without an
+ * answer still names the copy that was made (`stored: null`). A write that arrives after its limit is
+ * one file too many, never one too few. What `KeepCopyDeps.writeCopy` is to be built with.
+ */
+export async function writeAndReadBack(
+  write: () => Promise<string>,
+  read: (filename: string) => Promise<MindMapDocument>,
+  timeoutMs?: number,
+): Promise<{ filename: string; stored: MindMapDocument | null }> {
+  const filename = await within(write(), timeoutMs);
+  return { filename, stored: await within(read(filename), timeoutMs).catch(() => null) };
 }
 
 export { useKeepCopyStore };
@@ -167,7 +181,7 @@ async function run(deps: KeepCopyDeps, copies: string[], yDoc: unknown): Promise
   const copy = async (document: MindMapDocument) => {
     const source = attachOrphans(document);
     if (isCopied(source)) return;
-    const written = await within(deps.writeCopy(withNewDocumentId(serializeToMarkdown(source))), deps.timeoutMs).catch(() => {
+    const written = await deps.writeCopy(withNewDocumentId(serializeToMarkdown(source))).catch(() => {
       throw new Abort("copy-failed");
     });
     copies.push(written.filename);
@@ -252,7 +266,6 @@ async function run(deps: KeepCopyDeps, copies: string[], yDoc: unknown): Promise
 export async function keepQueuedElsewhere(
   stored: MindMapDocument,
   writeCopy: KeepCopyDeps["writeCopy"],
-  timeoutMs?: number,
 ): Promise<{ ok: boolean; copies: string[]; typed?: boolean; foreign?: boolean }> {
   const copies: string[] = [];
   let typed = false;
@@ -274,7 +287,7 @@ export async function keepQueuedElsewhere(
         const source = attachOrphans(fromRecord(record));
         const screen = useMindMapStore.getState().document;
         if (![...copied, ...(screen ? [screen] : [])].some((copy) => holds(copy, source))) {
-          const written = await within(writeCopy(withNewDocumentId(serializeToMarkdown(source))), timeoutMs);
+          const written = await writeCopy(withNewDocumentId(serializeToMarkdown(source)));
           copies.push(written.filename);
           if (!written.stored || !holds(written.stored, source)) break;
           copied.push(written.stored);

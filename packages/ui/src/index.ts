@@ -48,7 +48,7 @@ export { SyncProvider } from "./sync/SyncProvider";
 export { SyncStatus } from "./components/SyncStatus";
 export { UnsentChangeBanner } from "./components/UnsentChangeBanner";
 export { KeepCopyBanner } from "./components/KeepCopyBanner";
-export { keepAsCopy, keepQueuedElsewhere, keptQueueLeave, type KeepCopyDeps, type KeepCopyOutcome } from "./sync/keep-as-copy";
+export { keepAsCopy, keepQueuedElsewhere, keptQueueLeave, writeAndReadBack, type KeepCopyDeps, type KeepCopyOutcome } from "./sync/keep-as-copy";
 export { useKeepOpenFieldOnUnload } from "./hooks/useKeepOpenFieldOnUnload";
 export { UnsentNotesBanner } from "./components/UnsentNotesBanner";
 export {

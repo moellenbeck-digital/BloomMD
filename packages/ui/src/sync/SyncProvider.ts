@@ -247,6 +247,8 @@ export class SyncProvider {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   /** Set while a discard is under way: nothing is written to the queue (#1373). */
   private queueHeld = false;
+  /** Set by `destroy`: nothing this session writes after that is a change of its own (#1564). */
+  private destroyed = false;
   private pending = false;
   private persistHandler: (() => void) | null = null;
   private pageHideHandler: (() => void) | null = null;
@@ -306,7 +308,7 @@ export class SyncProvider {
       this.doc.on("update", this.persistHandler);
       // A reload right after an edit must not lose it: write what is pending when the page goes away.
       if (typeof window !== "undefined") {
-        this.pageHideHandler = () => void this.saveNow();
+        this.pageHideHandler = () => void this.saveNow(true);
         window.addEventListener("pagehide", this.pageHideHandler);
       }
       this.pending = this.base ? hasPendingChanges(Y.encodeStateAsUpdate(this.doc), this.base) : false;
@@ -566,6 +568,8 @@ export class SyncProvider {
         reason: this.closeReasonCategory(event.code, event.reason),
         reconnectAttempt: this.reconnectAttempt,
       });
+      // Before `cleanup`, which writes the queue: from the refusal on, another tab's input stays (#1564).
+      if (terminalFailure?.kind === "document-conflict") this.conflicted = true;
       this.cleanup();
       if (fallbackToPlainSync) {
         // Fixed category, no content and no node ids: the edit is not kept in this case (#861).
@@ -594,7 +598,6 @@ export class SyncProvider {
         return;
       }
       if (terminalFailure) {
-        if (terminalFailure.kind === "document-conflict") this.conflicted = true;
         this.fail(terminalFailure);
         return;
       }
@@ -740,6 +743,7 @@ export class SyncProvider {
   }
 
   destroy(): void {
+    this.destroyed = true;
     this.disconnect();
     if (this.logHandler) this.doc.off("update", this.logHandler);
     this.logHandler = null;
@@ -1269,8 +1273,11 @@ export class SyncProvider {
     }, this.offline.saveDebounceMs ?? 40);
   }
 
-  /** Writes the local state and the base. Failures are logged, never thrown: sync keeps working. */
-  private async saveNow(): Promise<void> {
+  /**
+   * Writes the local state and the base. Failures are logged, never thrown: sync keeps working.
+   * `closing`: the page or the session goes away, also for a tab that did nothing since its last write.
+   */
+  private async saveNow(closing = this.destroyed): Promise<void> {
     const offline = this.offline;
     if (!offline || this.queueHeld) return;
     if (this.saveTimer) {
@@ -1288,12 +1295,13 @@ export class SyncProvider {
       ...(this.lineageId ? { lineageId: this.lineageId, ...(this.logGone ? { logGone: true as const } : { log: [...this.log] }) } : {}),
     };
     try {
-      // While the server refuses the queue, another tab's input has no other place (#1564): it is
-      // not written over. The storage compares and writes by itself: reading first and writing here
-      // would lose the input of a tab that closes right after it.
-      if (!this.conflicted) await offline.storage.save(offline.key, record);
+      // While the server refuses the queue, and when this session goes away, another tab's queued
+      // input is not written over (#1564). The storage compares and writes by itself: reading first
+      // and writing here would lose the input of a tab that closes right after it.
+      if (!this.conflicted && !closing) await offline.storage.save(offline.key, record);
       else if (!(await offline.storage.saveIfContained(offline.key, record))) {
-        if (this.offline !== offline || this.queueHeld) return;
+        // Without a conflict nothing is wrong with this tab: it just leaves the other one's input.
+        if (!this.conflicted || this.offline !== offline || this.queueHeld) return;
         this.holdQueue();
         this.onForeignQueued?.();
         return;

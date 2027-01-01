@@ -136,7 +136,7 @@ const titleIn = (record: OfflineRecord | null, id: string): string | undefined =
   record ? yDocToDocument(docFromRecord(record)).nodes.get(id)?.title : undefined;
 
 /** A session whose queue the server refused: connected once, then close 4014 on the reconnect. */
-async function session(storage: ReturnType<ReturnType<typeof closablePages>["page"]>["storage"], conflict: boolean) {
+async function session(storage: ReturnType<ReturnType<typeof closablePages>["page"]>["storage"], conflict: boolean, beforeRefusal?: () => Promise<void>) {
   const server = documentToYDoc(parseFile("close.md", MARKDOWN));
   const doc = new Y.Doc();
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(server));
@@ -159,6 +159,7 @@ async function session(storage: ReturnType<ReturnType<typeof closablePages>["pag
   if (conflict) {
     await tasks();
     latest().open();
+    await beforeRefusal?.();
     latest().close(4014, "document-conflict");
     expect(provider.getStatus()).toBe("failed");
   }
@@ -268,5 +269,127 @@ describe("#1564: input right before the tab closes", () => {
     const own = documentToYDoc(parseFile("close.md", MARKDOWN));
     expect(await storage.saveIfContained("k", { state: Y.encodeStateAsUpdate(own), base: null, savedAt: 1 })).toBe(false);
     expect(titleIn(await storage.load("k"), "beta")).toBe("Other tab");
+  });
+
+  // An idle tab has nothing of its own to store: closing it must not cost another tab its input.
+  for (const way of ["pagehide", "destroy"] as const) {
+    test(`an idle tab without a conflict does not write over another tab's input (${way})`, async () => {
+      const window = new EventTarget();
+      Object.assign(globalThis, { window });
+      try {
+        const pages = closablePages();
+        const first = pages.page();
+        const { provider, foreign } = await session(first.storage, false);
+        await pages.page().storage.save("k", otherTabRecord());
+        if (way === "pagehide") window.dispatchEvent(new Event("pagehide"));
+        else provider.destroy();
+        await microtasks();
+        first.close();
+
+        expect(titleIn(await pages.page().storage.load("k"), "beta")).toBe("Other tab");
+        expect(foreign()).toBe(0);
+        provider.destroy();
+      } finally {
+        Reflect.deleteProperty(globalThis, "window");
+      }
+    });
+  }
+
+  test("input of a closed tab stays when a second tab types afterwards; that one is told", async () => {
+    const pages = closablePages();
+    const first = pages.page();
+    const a = await session(first.storage, true);
+    const b = await session(pages.page().storage, true);
+    yRenameNode(a.doc, "alpha", "From A");
+    a.provider.flushQueue();
+    await microtasks();
+    first.close();
+
+    yRenameNode(b.doc, "beta", "From B");
+    b.provider.flushQueue();
+    await tasks();
+
+    expect(titleIn(await pages.page().storage.load("k"), "alpha")).toBe("From A");
+    expect(b.foreign()).toBe(1);
+    expect([...pages.data.keys()]).toEqual(["k"]);
+    b.provider.destroy();
+    a.provider.destroy();
+  });
+
+  test("the refusal itself does not write over another tab's input (4014)", async () => {
+    const pages = closablePages();
+    const { storage } = pages.page();
+    const { provider, foreign } = await session(storage, true, () => pages.page().storage.save("k", otherTabRecord()));
+    await tasks();
+
+    expect(titleIn(await storage.load("k"), "beta")).toBe("Other tab");
+    expect(foreign()).toBe(1);
+    provider.destroy();
+  });
+
+  /** A write of a page that closed before it could settle it. */
+  async function leftWaiting(pages: ReturnType<typeof closablePages>, record: OfflineRecord) {
+    const page = pages.page();
+    await page.storage.load("k");
+    void page.storage.saveIfContained("k", record);
+    await microtasks();
+    page.close();
+  }
+
+  /** The note as a server agreed to it, with `change` queued on top when `queued`. */
+  function recordWith(id: string, title: string, queued = true): OfflineRecord {
+    const doc = documentToYDoc(parseFile("close.md", MARKDOWN));
+    const base = Y.encodeStateAsUpdate(doc);
+    yRenameNode(doc, id, title);
+    const state = Y.encodeStateAsUpdate(doc);
+    return { state, base: queued ? base : state, savedAt: Date.now() };
+  }
+
+  test("a write left waiting replaces a newer record that has nothing queued", async () => {
+    const pages = closablePages();
+    await leftWaiting(pages, recordWith("alpha", "Waiting"));
+    await pages.page().storage.save("k", recordWith("beta", "Delivered", false));
+
+    expect(titleIn(await pages.page().storage.load("k"), "alpha")).toBe("Waiting");
+    expect([...pages.data.keys()]).toEqual(["k"]);
+  });
+
+  test("of two writes left waiting the older one is taken first, the other one cannot replace it", async () => {
+    const pages = closablePages();
+    await leftWaiting(pages, recordWith("alpha", "First"));
+    await tasks(5);
+    await leftWaiting(pages, recordWith("beta", "Second"));
+
+    const record = await pages.page().storage.load("k");
+    expect(titleIn(record, "alpha")).toBe("First");
+    expect(titleIn(record, "beta")).toBe("Beta");
+    expect([...pages.data.keys()]).toEqual(["k"]);
+  });
+
+  test("clearIfUnchanged keeps a record that a write left waiting has changed", async () => {
+    const pages = closablePages();
+    const read = recordWith("alpha", "Read", false);
+    await pages.page().storage.save("k", read);
+    await leftWaiting(pages, recordWith("beta", "Waiting"));
+
+    const storage = pages.page().storage;
+    expect(await storage.clearIfUnchanged("k", read)).toBe(false);
+    expect(titleIn(await storage.load("k"), "beta")).toBe("Waiting");
+  });
+
+  test("a write left waiting that cannot be read blocks neither reading nor discarding", async () => {
+    const pages = closablePages();
+    await pages.page().storage.save("k", recordWith("alpha", "Stored"));
+    pages.data.set("k\u0000pending\u0000000000000000001", { state: new Uint8Array([9, 9, 9]), base: new Uint8Array([9]), savedAt: 1 });
+    const warn = console.warn;
+    console.warn = () => undefined;
+    try {
+      const storage = pages.page().storage;
+      expect(titleIn(await storage.load("k"), "alpha")).toBe("Stored");
+      await storage.clear("k");
+      expect([...pages.data.keys()]).toEqual([]);
+    } finally {
+      console.warn = warn;
+    }
   });
 });

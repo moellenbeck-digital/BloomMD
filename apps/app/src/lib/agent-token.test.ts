@@ -24,6 +24,33 @@ describe("agent access tokens", () => {
     expect(accessTokenAllows(request("POST", "/api/sync-ticket"), read)).toBe(false);
   });
 
+  test("the remote MCP endpoint (#1301) takes a POST of an agent token, also a read-only one; nothing else of it", () => {
+    for (const scope of ["read", "write"] as const) {
+      const agent = { scope, workspaceIds: null, agentName: "OpenClaw" };
+      expect(accessTokenAllows(request("POST", "/mcp"), agent)).toBe(true);
+      // The tools go on as REST calls with the same token: a read-only token still writes nowhere there.
+      expect(accessTokenAllows(request("PUT", "/api/mindmaps/a.md"), agent)).toBe(scope === "write");
+      expect(accessTokenAllows(request("POST", "/mcp/other"), agent)).toBe(false);
+    }
+  });
+
+  test("a read-only token may use the bundled read (a read that travels as POST) and nothing else with POST (#1364)", () => {
+    for (const agentName of [null, "OpenClaw"]) {
+      const read = { scope: "read" as const, workspaceIds: null, agentName };
+      expect(accessTokenAllows(request("POST", "/api/mindmaps/agent-access/read-many"), read)).toBe(true);
+      expect(accessTokenAllows(request("POST", "/api/mindmaps/agent-access/read-many/"), read)).toBe(true);
+      for (const [method, path] of [
+        ["PUT", "/api/mindmaps/agent-access/read-many"],
+        ["DELETE", "/api/mindmaps/agent-access/read-many"],
+        ["POST", "/api/mindmaps/agent-access/read-many/x"],
+        ["POST", "/api/mindmaps/agent-access/undo"],
+        ["POST", "/api/mindmaps/agent-access/gate-finish"],
+        ["POST", "/api/mindmaps/a.md/read-many"],
+        ["POST", "/api/mindmaps/agent-access%2Fread-many"],
+      ] as const) expect({ method, path, allowed: accessTokenAllows(request(method, path), read) }).toEqual({ method, path, allowed: false });
+    }
+  });
+
   test("a read-only token writes nowhere: no map, node, rename, delete, share link, undo or proposal", () => {
     // The scope decides before any right of the agent does, so not even a proposal can be stored.
     for (const agentName of [null, "OpenClaw"]) {
@@ -43,6 +70,23 @@ describe("agent access tokens", () => {
       ] as const) {
         expect(accessTokenAllows(request(method, path), read)).toBe(false);
       }
+    }
+  });
+
+  test("@t805 the semantic search is a read: limited and read-only tokens may POST it, and nothing else of the workspace API", () => {
+    const route = "/api/workspaces/0b5e8f3e-8a0c-4c55-9a43-6f4a3f9a0b11/semantic-search";
+    for (const token of [
+      { scope: "read" as const, workspaceIds: null, agentName: "OpenClaw" },
+      { scope: "read" as const, workspaceIds: ["0b5e8f3e-8a0c-4c55-9a43-6f4a3f9a0b11"], agentName: "OpenClaw" },
+      { scope: "write" as const, workspaceIds: null, agentName: "OpenClaw" },
+      { scope: "write" as const, workspaceIds: ["0b5e8f3e-8a0c-4c55-9a43-6f4a3f9a0b11"] },
+    ]) {
+      expect(accessTokenAllows(request("POST", route), token)).toBe(true);
+      expect(accessTokenAllows(request("POST", `${route}/`), token)).toBe(true);
+      expect(accessTokenAllows(request("PUT", route), token)).toBe(false);
+      expect(accessTokenAllows(request("POST", `${route}/x`), token)).toBe(false);
+      expect(accessTokenAllows(request("POST", "/api/workspaces/x/semantic-searches"), token)).toBe(false);
+      expect(accessTokenAllows(request("POST", "/api/workspaces/x/invitations"), token)).toBe(false);
     }
   });
 

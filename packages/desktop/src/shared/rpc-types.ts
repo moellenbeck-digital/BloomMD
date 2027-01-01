@@ -1,3 +1,4 @@
+import type { WorkspaceLoadIssue } from "./workspace-load-issue";
 import type { RPCSchema } from "electrobun/bun";
 import type { CustomNoteTemplate, MindMapDocument, MindMapListEntry, MindMapNode, MindMapFrontmatter, NoteRevision, SharedDocumentBinding, SharedFolderBlockReason, SharedFolderConflictStrategy, SharedFolderPlanItem, SharedFolderPlanTotals } from "@bloommd/core";
 
@@ -10,6 +11,8 @@ export interface SerializedDocument {
   derived?: MindMapDocument["derived"];
   preamble?: string;
   storage?: MindMapDocument["storage"];
+  /** Version of a note in file mode; a save names it so that a foreign change is not overwritten. */
+  fileRevision?: string;
 }
 
 export type ConnectionModeInfo =
@@ -245,7 +248,7 @@ export interface NativeDialogResults {
   chooseResourceFile: { path: string | null; error?: string };
   /** Picks the folder to publish as a shared workspace; unlike `chooseDirectory` it switches nothing. */
   choosePublicationFolder: { path: string | null; error?: string };
-  importFile: SerializedDocument | { filePath: null; error?: string };
+  importFile: SerializedDocument | { filePath: null; error?: string; loadIssue?: WorkspaceLoadIssue };
 }
 
 export type NativeDialogMethod = keyof NativeDialogResults;
@@ -267,7 +270,7 @@ export type BloomMDRPC = {
     requests: {
       listMindmaps: {
         params: Record<string, never>;
-        response: { files: MindMapListEntry[]; unreadablePaths?: string[] };
+        response: { files: MindMapListEntry[]; unreadablePaths?: string[]; loadIssues?: WorkspaceLoadIssue[] };
       };
       openMindmap: {
         params: { filename: string };
@@ -275,11 +278,12 @@ export type BloomMDRPC = {
       };
       openWorkspace: {
         params: Record<string, never>;
-        response: SerializedDocument & { unreadablePaths?: string[] };
+        response: SerializedDocument & { unreadablePaths?: string[]; loadIssues?: WorkspaceLoadIssue[] };
       };
       saveMindmap: {
-        params: { filePath: string; markdown: string; storage?: MindMapDocument["storage"] };
-        response: { success: boolean; storage?: MindMapDocument["storage"]; error?: string };
+        /** `baseRevisions`: versions of a plain file this save may replace (#1285); `overwrite`: the user chose "mine". */
+        params: { filePath: string; markdown: string; storage?: MindMapDocument["storage"]; baseRevisions?: string[]; overwrite?: boolean };
+        response: { success: boolean; storage?: MindMapDocument["storage"]; error?: string; fileRevision?: string; conflict?: { markdown: string } };
       };
       deleteMindmap: {
         params: { filename: string };
@@ -289,6 +293,11 @@ export type BloomMDRPC = {
       listNoteHistory: {
         params: { filePath: string };
         response: { revisions: NoteRevision[]; canRestore: boolean; error?: string };
+      };
+      /** Adds `markdown` to the history of a local note; `success: false` where that is not possible. */
+      backupNote: {
+        params: { filePath: string; markdown: string };
+        response: { success: boolean };
       };
       /** Makes one entry of `listNoteHistory` the current version; the replaced one stays in the history. */
       restoreNoteVersion: {
@@ -506,11 +515,25 @@ export type BloomMDRPC = {
         params: { locale: "de" | "en" };
         response: { success: true };
       };
+      /**
+       * The webview's decision on a `closeRequested`: `proceed` after saving (or after the person chose
+       * to discard), otherwise the window stays open.
+       */
+      answerClose: {
+        params: { intent: "close" | "quit"; proceed: boolean };
+        response: { success: true };
+      };
     };
     messages: {};
   }>;
   webview: RPCSchema<{
-    requests: {};
+    requests: {
+      /**
+       * A file is about to be opened from outside (#1376): save now, then take no input until
+       * `externalFileOpened` or `externalOpenAborted`. `saved: false` keeps the current workspace.
+       */
+      holdForExternalOpen: { params: Record<string, never>; response: { saved: boolean } };
+    };
     messages: {
       fileChanged: { filename: string };
       filesChanged: { filenames: string[] };
@@ -524,6 +547,10 @@ export type BloomMDRPC = {
        */
       externalFileOpened: { kind: "file" | "folder"; filename: string | null; nodeId?: string | null };
       aboutRequested: Record<string, never>;
+      /** `no-answer`: saving took longer than the request may wait, so the view has to say it (#1379). */
+      externalOpenAborted: { reason?: "no-answer" };
+      /** Close window (Cmd+W / menu) or quit (Cmd+Q / menu): save first, then answer with `answerClose`. */
+      closeRequested: { intent: "close" | "quit" };
       /** Outcome of a `chooseDirectory`, `chooseResourceFile` or `importFile` request started earlier. */
       nativeDialogResult: NativeDialogResultMessage;
     };

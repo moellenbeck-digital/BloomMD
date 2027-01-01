@@ -3,6 +3,7 @@
   "name": "BloomMD Workspace Agent",
   "description": "Runs local, review-first BloomMD workspace agents inside OpenClaw.",
   "enabledByDefault": false,
+  "skills": ["skills/bloommd-scribe"],
   "activation": {
     "onStartup": true
   },

@@ -3,7 +3,7 @@
  * prefix wins), proposals, the change log, approval by the owner and revocation. The routes run
  * as handlers on real Request objects, the map writes go through a real sync server (in this
  * process) into the database. Runs only with BLOOMMD_TEST_DATABASE_URL (a throwaway database; it
- * is migrated here), e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 postgres:17-alpine`.
+ * is migrated here), e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 pgvector/pgvector:pg17`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -24,7 +24,9 @@ interface Body {
   proposalId?: string;
   changeId?: string;
   changes?: Array<{ id: string; agentName: string; event: string; reviewerName: string | null }>;
-  proposals?: Array<{ id: string }>;
+  proposals?: Array<{ id: string; kind?: string; agentName?: string; area?: string; reason?: string | null; requestedAccess?: string | null }>;
+  allowedAreas?: Array<{ area: string; access: string }>;
+  error?: string;
   tokens?: Array<{ tokenId: string }>;
 }
 
@@ -53,7 +55,9 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     selfChanges: RouteModule;
     selfUndo: RouteModule;
     selfRights: RouteModule;
+    areaRequest: RouteModule;
     legacyProposal: RouteModule;
+    ownProposals: RouteModule;
   };
 
   let aliceId: string;
@@ -76,6 +80,13 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
   const agent = async (userId: string, name: string, workspaceIds?: string[]) => {
     const created = await db.createAccessToken({ userId, name: `${name} ${run}`, scope: "write", agentName: name, workspaceIds });
     return { id: created.id, token: created.token, name };
+  };
+
+  // E4 = V2 (#705): a token without a row has no access, so a token that is meant to propose gets `propose` set explicitly.
+  const proposer = async (userId: string, name: string) => {
+    const bot = await agent(userId, name);
+    expect((await setRights(ownerToken, bot.id, "propose")).status).toBe(200);
+    return bot;
   };
 
   const area = (path: string) => `Learnings › ${path}`;
@@ -104,7 +115,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     sql = postgres(url!, { max: 2 });
     await db.migrateMarketSchema();
     // The owner routes allow 120 changes per hour and source address; earlier runs on this database must not count.
-    await sql`delete from bloom_rate_limits where action = 'agent-rights-manage'`;
+    await sql`delete from bloom_rate_limits where action in ('agent-rights-manage', 'agent-area-request')`;
 
     // A real sync server on the same database: the map writes of the routes go through it.
     const { createRoomManager } = await import("../../packages/sync/src/rooms");
@@ -136,7 +147,9 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
       selfChanges: (await import(`${apiRoot}/mindmaps/agent-access/changes/route`)) as unknown as RouteModule,
       selfUndo: (await import(`${apiRoot}/mindmaps/agent-access/undo/route`)) as unknown as RouteModule,
       selfRights: (await import(`${apiRoot}/mindmaps/agent-access/rights/route`)) as unknown as RouteModule,
+      areaRequest: (await import(`${apiRoot}/mindmaps/agent-access/area-request/route`)) as unknown as RouteModule,
       legacyProposal: (await import(`${apiRoot}/workspaces/[workspaceId]/agent-proposals/[proposalId]/route`)) as unknown as RouteModule,
+      ownProposals: (await import(`${apiRoot}/mindmaps/agent-access/proposals/route`)) as unknown as RouteModule,
     };
 
     aliceId = (await db.upsertMarketUser({ provider: "password", email: `alice-${run}@bloommd.test`, name: "Alice Owner" }))!.id;
@@ -162,20 +175,52 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     for (const table of tables) expect(await count("information_schema.tables", "table_schema = 'public' and table_name = $1", table)).toBe(1);
   });
 
-  test("without a row the token may only propose: the proposal is stored, the map does not change", async () => {
+  test("E4 = V2 (#705): without a row the token has no access: no map is found, nothing is created or proposed (404 AREA_UNKNOWN, #1297)", async () => {
     const file = await createMap(area("dev-team – ohne Recht.md"));
     const bot = await agent(aliceId, "Ohne-Recht");
-    expect(await db.getAgentTokenRights(bot.id, teamA)).toEqual({ access: "propose", areas: {} });
+    expect(await db.getAgentTokenRights(bot.id, teamA)).toEqual({ access: "kein", areas: {} });
     const before = await markdownOf(file);
+    const proposals = await pendingProposals();
 
-    const answer = await putMap(file, bot.token, "ohne-recht");
-    expect(answer.status).toBe(202);
-    expect(answer.body).toMatchObject({ mode: "proposed", filename: file, area: "Learnings/dev-team" });
+    // List, read and write of an existing map answer as for a map that does not exist.
+    const listed = await call(routes.mindmaps.GET, "GET", "/api/mindmaps", bot.token, { workspace: teamA });
+    expect(listed.status).toBe(200);
+    expect(JSON.stringify(listed.body)).not.toContain("ohne Recht");
+    expect((await call(routes.mindmap.GET, "GET", `/api/mindmaps/${encodeURIComponent(file)}`, bot.token, { workspace: teamA, params: { filename: file } })).status).toBe(404);
+    const put = await putMap(file, bot.token, "ohne-recht");
+    expect(put.status).not.toBe(200);
+    expect(put.status).not.toBe(202);
+    // Creating a map, or proposing one, is refused: the token has no rule for the area, so the area does not exist for it (#1297).
+    const create = await call(routes.mindmaps.POST, "POST", "/api/mindmaps", bot.token, { body: { filename: area("dev-team – neu ohne Recht.md"), markdown: edit("neu") }, workspace: teamA });
+    expect(create.status).toBe(404);
+    expect(create.body).toMatchObject({ code: "AREA_UNKNOWN", allowedAreas: [] });
     expect(await markdownOf(file)).toBe(before);
-    const stored = await sql`select status, agent_name, proposed_markdown, access_token_id from bloom_agent_token_proposals where id = ${answer.body!.proposalId!}`;
-    expect(stored[0]).toMatchObject({ status: "pending", agent_name: "Ohne-Recht", access_token_id: bot.id });
-    expect(stored[0]!.proposed_markdown).toContain("ohne-recht");
-    expect(await count("bloom_agent_token_changes", "access_token_id = $1 and event = 'proposed'", bot.id)).toBe(1);
+    expect(await markdownOf(area("dev-team – neu ohne Recht.md"))).toBeNull();
+    expect(await pendingProposals()).toBe(proposals);
+    expect(await count("bloom_agent_token_changes", "access_token_id = $1", bot.id)).toBe(0);
+
+    // The owner sees the token as not set: `kein`, not configured.
+    const tokens = await call(routes.rights.GET, "GET", `/api/workspaces/${teamA}/agent-rights`, ownerToken, { params: { workspaceId: teamA } });
+    const entry = (tokens.body as unknown as { tokens: Array<{ tokenId: string; configured: boolean; rights: unknown }> }).tokens.find((token) => token.tokenId === bot.id);
+    expect(entry).toMatchObject({ configured: false, rights: { access: "kein", areas: {} } });
+    // Invalid ids end in `kein`, too.
+    expect(await db.getAgentTokenRights("kein-uuid", teamA)).toEqual({ access: "kein", areas: {} });
+    expect(await db.getAgentTokenRights(bot.id, "kein-uuid")).toEqual({ access: "kein", areas: {} });
+  });
+
+  test("E4 = V2 (#705): the migration changes only the column default; a stored propose stays, a token without a row stays without", async () => {
+    const proposing = await proposer(aliceId, "Bleibt-Propose");
+    const bare = await agent(aliceId, "Bleibt-Ohne");
+    await sql`alter table bloom_agent_token_rights alter column default_access set default 'propose'`;
+    await db.migrateMarketSchema();
+    const [column] = await sql`select column_default from information_schema.columns where table_schema = current_schema() and table_name = 'bloom_agent_token_rights' and column_name = 'default_access'`;
+    expect(String(column!.column_default)).toContain("'kein'");
+    expect(await db.getAgentTokenRights(proposing.id, teamA)).toEqual({ access: "propose", areas: {} });
+    expect(await db.getAgentTokenRights(bare.id, teamA)).toEqual({ access: "kein", areas: {} });
+    expect(await count("bloom_agent_token_rights", "access_token_id = $1", bare.id)).toBe(0);
+    // A row inserted without a value now carries `kein`.
+    await sql`insert into bloom_agent_token_rights (access_token_id, workspace_id) values (${bare.id}, ${teamA})`;
+    expect((await sql`select default_access from bloom_agent_token_rights where access_token_id = ${bare.id}`)[0]).toMatchObject({ default_access: "kein" });
   });
 
   test("read is refused with 403 AGENT_READ_ONLY on every way of changing a map; reading still works", async () => {
@@ -260,9 +305,9 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     // Outside of both areas the default right (propose) applies.
     expect((await putMap(elsewhere, bot.token, "standard")).status).toBe(202);
     expect(await markdownOf(elsewhere)).not.toContain("standard");
-    // The sync ticket follows the same right: a live editing session only where the agent may write.
+    // An agent token reads live and never edits live (#636), whatever its right.
     const ticket = (file: string) => call(routes.syncTicket.POST, "POST", "/api/sync-ticket", bot.token, { body: { filename: file, workspaceId: teamA } });
-    expect((await ticket(inSub)).body).toMatchObject({ permission: "write" });
+    expect((await ticket(inSub)).body).toMatchObject({ permission: "read" });
     expect((await ticket(sibling)).body).toMatchObject({ permission: "read" });
     expect((await ticket(elsewhere)).body).toMatchObject({ permission: "read" });
   });
@@ -314,7 +359,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
   test("the owner's approval applies the proposal and the log names who approved it; rejecting keeps the map", async () => {
     const file = await createMap(area("dev-team – freigabe.md"));
     const other = await createMap(area("dev-team – abgelehnt.md"));
-    const bot = await agent(aliceId, "Vorschlaeger");
+    const bot = await proposer(aliceId, "Vorschlaeger");
     const before = await markdownOf(other);
     const approved = (await putMap(file, bot.token, "freizugeben")).body!.proposalId as string;
     const rejected = (await putMap(other, bot.token, "abzulehnen")).body!.proposalId as string;
@@ -344,9 +389,9 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
 
   test("an agent token manages no rights, proposals or log in any workspace (also not its own proposal)", async () => {
     const file = await createMap(area("dev-team – eigener Vorschlag.md"));
-    const bot = await agent(aliceId, "Selbstfreigeber");
+    const bot = await proposer(aliceId, "Selbstfreigeber");
     const proposalId = (await putMap(file, bot.token, "selbst")).body!.proposalId as string;
-    const other = (await putMap(file, (await agent(aliceId, "Anderer")).token, "anders")).body!.proposalId as string;
+    const other = (await putMap(file, (await proposer(aliceId, "Anderer")).token, "anders")).body!.proposalId as string;
     const changeId = (await sql`select id from bloom_agent_token_changes where proposal_id = ${proposalId}`)[0]!.id as string;
     const before = await markdownOf(file);
     const rightsBefore = await count("bloom_agent_token_rights", "workspace_id = $1", teamA);
@@ -407,7 +452,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     expect((await call(routes.selfRights.GET, "GET", "/api/mindmaps/agent-access/rights", bound.token, { workspace: teamB })).status).toBe(404);
 
     // A change the owner approved is no direct change of the agent: only the owner undoes it.
-    const proposed = await agent(aliceId, "Eins-b");
+    const proposed = await proposer(aliceId, "Eins-b");
     const proposalId = (await putMap(mine, proposed.token, "bestaetigt")).body!.proposalId as string;
     const approved = await call(routes.proposal.POST, "POST", `/api/workspaces/${teamA}/agent-token-proposals/${proposalId}`, ownerToken, { body: { action: "approve", overwrite: true }, params: { workspaceId: teamA, proposalId } });
     expect(approved.status).toBe(200);
@@ -430,7 +475,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
 
   test("the owner tools reject other workspaces, other owners and non-owner members (IDOR over workspaceId, proposalId, changeId, tokenId)", async () => {
     const file = await createMap(area("dev-team – idor.md"));
-    const bot = await agent(aliceId, "Idor");
+    const bot = await proposer(aliceId, "Idor");
     const proposalId = (await putMap(file, bot.token, "idor")).body!.proposalId as string;
     const changeId = (await sql`select id from bloom_agent_token_changes where proposal_id = ${proposalId}`)[0]!.id as string;
     const before = await markdownOf(file);
@@ -481,6 +526,93 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     expect((await sql`select status from bloom_agent_token_proposals where id = ${proposalId}`)[0]).toMatchObject({ status: "pending" });
   });
 
+  test("#1297: an area without an own rule is 404 AREA_UNKNOWN with the own areas; an explicit kein is 403; maps in the area change nothing", async () => {
+    const bot = await agent(aliceId, "Bereichs-Test");
+    expect((await setRights(ownerToken, bot.id, "kein", { Arbeit: "write", "Arbeit/Notizen": "propose", Privat: "kein" })).status).toBe(200);
+    await createMap("Fremd – Karte Vorhanden.md");
+    await createMap("Privat – Karte Vorhanden.md");
+    const create = (filename: string) => call(routes.mindmaps.POST, "POST", "/api/mindmaps", bot.token, { body: { filename, markdown: edit("neu") }, workspace: teamA });
+
+    // No rule: the same 404 for an area that has maps of others and one that has none; only the name of the area differs.
+    const withMaps = await create("Fremd – Neu A.md");
+    const empty = await create("Leer – Neu A.md");
+    expect(withMaps.status).toBe(404);
+    expect(withMaps.body).toMatchObject({ code: "AREA_UNKNOWN", allowedAreas: [{ area: "Arbeit", access: "write" }, { area: "Arbeit/Notizen", access: "propose" }] });
+    expect(withMaps.body!.error).toContain("Fremd");
+    expect(withMaps.body!.error).toContain("bloommd_propose_area");
+    expect(JSON.stringify(withMaps.body).replaceAll("Fremd", "X")).toBe(JSON.stringify(empty.body).replaceAll("Leer", "X"));
+    // Also for a name that is taken: the answer does not tell.
+    expect(JSON.stringify((await create("Fremd – Karte Vorhanden.md")).body)).toBe(JSON.stringify(withMaps.body));
+
+    // An explicit kein: 403, the same with and without maps, and no area, hidden or not, named.
+    const hiddenWithMaps = await create("Privat – Karte Vorhanden.md");
+    const hiddenEmpty = await create("Privat – Karte Frei.md");
+    expect(hiddenWithMaps.status).toBe(403);
+    expect(hiddenWithMaps.body).toMatchObject({ code: "AGENT_NO_ACCESS", allowedAreas: [{ area: "Arbeit", access: "write" }, { area: "Arbeit/Notizen", access: "propose" }] });
+    expect(hiddenWithMaps).toEqual(hiddenEmpty);
+    expect(JSON.stringify(hiddenWithMaps.body)).not.toContain("Privat");
+    expect(await markdownOf("Fremd – Neu A.md")).toBeNull();
+  });
+
+  test("#1297: bloommd_propose_area stores a request for the owner and changes no right; accepting opens the area, rejecting keeps the 404", async () => {
+    const bot = await agent(aliceId, "Anfrage-Bot");
+    expect((await setRights(ownerToken, bot.id, "kein", { Arbeit: "propose" })).status).toBe(200);
+    const create = (filename: string) => call(routes.mindmaps.POST, "POST", "/api/mindmaps", bot.token, { body: { filename, markdown: edit("neu") }, workspace: teamA });
+    const ask = (area: string, access?: string) => call(routes.areaRequest.POST, "POST", "/api/mindmaps/agent-access/area-request", bot.token, { body: { area, reason: `Ich brauche ${area}`, ...(access ? { access } : {}) }, workspace: teamA });
+    const rights = () => db.getAgentTokenRights(bot.id, teamA);
+    const pending = async () => ((await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals?status=pending`, ownerToken, { params: { workspaceId: teamA } })).body!.proposals ?? []).filter((entry) => entry.kind === "area");
+    const before = await rights();
+    const proposals = await pendingProposals();
+
+    const accepted = await ask("Projekt-X/Notizen");
+    expect(accepted.status).toBe(201);
+    const rejected = await ask("Archiv", "write");
+    expect(rejected.status).toBe(201);
+    // Asking again for the same area (other spelling) returns the waiting request instead of a second one.
+    expect(await ask("Projekt-X › Notizen")).toMatchObject({ status: 200, body: { status: "already_requested", proposalId: accepted.body!.proposalId } });
+    expect(await rights()).toEqual(before);
+    expect(await pendingProposals()).toBe(proposals + 2);
+    expect((await create("Projekt-X › Notizen – Idee.md")).status).toBe(404);
+
+    // The owner sees agent, area, reason and the right asked for.
+    const listed = await pending();
+    expect(listed).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: accepted.body!.proposalId, agentName: "Anfrage-Bot", area: "Projekt-X/Notizen", reason: "Ich brauche Projekt-X/Notizen", requestedAccess: "propose" }),
+      expect.objectContaining({ id: rejected.body!.proposalId, area: "Archiv", requestedAccess: "write" }),
+    ]));
+    expect(await markdownOf("Projekt-X › Notizen – Idee.md")).toBeNull();
+
+    // Accepting with another right: the token gets a rule for exactly this area, the rest stays.
+    const approve = await call(routes.proposal.POST, "POST", `/api/workspaces/${teamA}/agent-token-proposals/${accepted.body!.proposalId}`, ownerToken, { body: { action: "approve", access: "write" }, params: { workspaceId: teamA, proposalId: accepted.body!.proposalId! } });
+    expect(approve.status).toBe(200);
+    expect(await rights()).toEqual({ access: "kein", areas: { Arbeit: "propose", "Projekt-X/Notizen": "write" } });
+    const created = await create("Projekt-X › Notizen – Idee.md");
+    expect(created.status).toBe(201);
+    expect(await markdownOf("Projekt-X › Notizen – Idee.md")).not.toBeNull();
+    // A sub-area of the opened area works as well; an area next to it stays unknown.
+    expect((await create("Projekt-X › Notizen › 2027 – Plan.md")).status).toBe(201);
+    expect((await create("Projekt-X › Anderes – Idee.md")).status).toBe(404);
+
+    // Rejecting: nothing changes, the area stays unknown.
+    const reject = await call(routes.proposal.POST, "POST", `/api/workspaces/${teamA}/agent-token-proposals/${rejected.body!.proposalId}`, ownerToken, { body: { action: "reject", reason: "nicht nötig" }, params: { workspaceId: teamA, proposalId: rejected.body!.proposalId! } });
+    expect(reject.status).toBe(200);
+    expect((await rights()).areas).not.toHaveProperty("Archiv");
+    expect((await create("Archiv – Idee.md")).status).toBe(404);
+    expect(await pending()).toEqual([]);
+  });
+
+  test("#1297: an area request needs an agent token; an agent token cannot accept its own request", async () => {
+    const bot = await agent(aliceId, "Selbst-Bot");
+    const ask = await call(routes.areaRequest.POST, "POST", "/api/mindmaps/agent-access/area-request", bot.token, { body: { area: "Selbst", reason: "r", access: "write" }, workspace: teamA });
+    expect(ask.status).toBe(201);
+    const own = await call(routes.proposal.POST, "POST", `/api/workspaces/${teamA}/agent-token-proposals/${ask.body!.proposalId}`, bot.token, { body: { action: "approve" }, params: { workspaceId: teamA, proposalId: ask.body!.proposalId! } });
+    expect(own.status).toBe(401);
+    expect(await db.getAgentTokenRights(bot.id, teamA)).toEqual({ access: "kein", areas: {} });
+    const person = await call(routes.areaRequest.POST, "POST", "/api/mindmaps/agent-access/area-request", ownerToken, { body: { area: "Selbst", reason: "r" }, workspace: teamA });
+    expect(person.status).toBe(400);
+    expect(person.body).toMatchObject({ code: "AGENT_TOKEN_REQUIRED" });
+  });
+
   test("deleting a token or a workspace removes its rights, proposals and log (on delete cascade)", async () => {
     const workspaceId = (await db.createTeamWorkspace({ userId: aliceId, name: `Kaskade ${run}` })).id;
     const file = await createMap(area("dev-team – kaskade.md"), workspaceId);
@@ -505,5 +637,55 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
 
     await sql`delete from bloom_workspaces where id = ${workspaceId}`;
     for (const table of tables) expect(await count(table, "workspace_id = $1", workspaceId)).toBe(0);
+  });
+
+  test("@t1298 an agent token finds, reads and lists its OWN open proposal, marked; no other token and no owner list sees it; a decision ends it", async () => {
+    const proposing = await proposer(aliceId, "Eigen-A");
+    const other = await agent(aliceId, "Fremd-B");
+    expect((await setRights(ownerToken, other.id, "read")).status).toBe(200);
+    const filename = area("dev-team – T1298 offener Vorschlag.md");
+    const proposed = await call(routes.mindmaps.POST, "POST", "/api/mindmaps", proposing.token, { body: { filename, markdown: edit("Eigenwort") }, workspace: teamA });
+    expect(proposed.status).toBe(202);
+    const name = (proposed.body as unknown as { filename: string; proposalId: string }).filename;
+    const proposalId = (proposed.body as unknown as { proposalId: string }).proposalId;
+    expect(await markdownOf(name)).toBeNull();
+
+    const files = async (token: string) => ((await call(routes.mindmaps.GET, "GET", "/api/mindmaps", token, { workspace: teamA })).body as unknown as { files: Array<{ filename: string; proposed?: boolean }> }).files;
+    const read = (token: string) => call(routes.mindmap.GET, "GET", `/api/mindmaps/${encodeURIComponent(name)}`, token, { workspace: teamA, params: { filename: name } });
+    const mine = async (token: string) => ((await call(routes.ownProposals.GET, "GET", "/api/mindmaps/agent-access/proposals", token, { workspace: teamA })).body as unknown as { proposals: Array<{ id: string; proposed: boolean }> }).proposals;
+
+    // The proposing token: in the list and readable, marked, and its own list names it.
+    expect((await files(proposing.token)).find((file) => file.filename === name)).toMatchObject({ proposed: true });
+    const own = await read(proposing.token);
+    expect(own.status).toBe(200);
+    expect(own.body).toMatchObject({ proposed: true, proposalId });
+    expect((await mine(proposing.token)).map((entry) => entry.id)).toContain(proposalId);
+    expect((await mine(proposing.token)).every((entry) => entry.proposed === true)).toBe(true);
+
+    // Another token with the read right in the same area, and the owner's own token: nothing of it.
+    expect((await files(other.token)).map((file) => file.filename)).not.toContain(name);
+    expect((await read(other.token)).status).toBe(404);
+    expect(await mine(other.token)).toEqual([]);
+    expect((await files(ownerToken)).map((file) => file.filename)).not.toContain(name);
+    expect((await read(ownerToken)).status).toBe(404);
+    expect((await call(routes.ownProposals.GET, "GET", "/api/mindmaps/agent-access/proposals", ownerToken, { workspace: teamA })).body).toMatchObject({ proposals: [] });
+    // The list of the owner stays the owner's: an agent token is refused as for every owner route (401, see "owner tools").
+    expect((await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals`, proposing.token, { params: { workspaceId: teamA } })).status).toBe(401);
+    expect((await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals?count=1`, proposing.token, { params: { workspaceId: teamA } })).status).toBe(401);
+
+    // The badge number is the number of open proposals.
+    const counted = await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals?count=1`, ownerToken, { params: { workspaceId: teamA } });
+    expect(counted.status).toBe(200);
+    expect((counted.body as unknown as { pending: number }).pending).toBe(await pendingProposals());
+
+    // A rejection ends it for the agent, too: not open any more, not found, not readable; the count falls by one.
+    const before = (counted.body as unknown as { pending: number }).pending;
+    const rejection = await call(routes.proposal.POST, "POST", `/api/workspaces/${teamA}/agent-token-proposals/${proposalId}`, ownerToken, { body: { action: "reject" }, params: { workspaceId: teamA, proposalId } });
+    expect(rejection.status).toBe(200);
+    expect((await mine(proposing.token)).map((entry) => entry.id)).not.toContain(proposalId);
+    expect((await files(proposing.token)).map((file) => file.filename)).not.toContain(name);
+    expect((await read(proposing.token)).status).toBe(404);
+    const after = await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals?count=1`, ownerToken, { params: { workspaceId: teamA } });
+    expect((after.body as unknown as { pending: number }).pending).toBe(before - 1);
   });
 });

@@ -8,7 +8,7 @@
  * Warum kein Playwright-Spec: Access-Tokens liegen in Postgres, und der Playwright-Stack läuft mit `BLOOMMD_E2E_AUTH_BYPASS=1`
  * ohne Datenbank (und der Playwright-Job der CI hat keine). Dieser Test läuft dort, wo Postgres ist: im CI-Job `verify`
  * (`bun test tests/integration/*.test.ts` im Schritt „Run unit tests“, danach „DB tests ran without skips“). Er läuft nur mit
- * BLOOMMD_TEST_DATABASE_URL (Wegwerf-Datenbank, wird hier migriert), z. B. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 postgres:17-alpine`.
+ * BLOOMMD_TEST_DATABASE_URL (Wegwerf-Datenbank, wird hier migriert), z. B. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 pgvector/pgvector:pg17`.
  *
  * Kriterien (je im Testtitel):
  *  K6  Token mit Scope `read` ändert nichts (Anlegen, Ersetzen, Umbenennen, Löschen, Knoten, Sync-Ticket), Lesen geht (200).
@@ -18,6 +18,7 @@
  *  K9  Unbekannter, widerrufener und abgelaufener Token → 401 auf jeder Route, auch wenn Anonymzugriff und Instanz-Schlüssel offen wären.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -175,6 +176,8 @@ describe.skipIf(!url)("agent permissions abuse (Postgres, real sync server) @t21
 
     const personal = await db.createAccessToken({ userId: aliceId, name: `Lesen persönlich ${run}`, scope: "read" });
     const bound = await agent("Lese-Agent", { scope: "read", workspaceIds: [teamA] });
+    // E4 = V2 (#705): reading is a right of its own; without a row the token would see nothing.
+    expect((await setRights(bound.id, "read")).status).toBe(200);
     for (const reader of [{ label: "personal read token", id: personal.id, token: personal.token }, { label: "agent read token bound to the workspace", id: bound.id, token: bound.token }]) {
       // Reading works.
       const list = await call(routes.mindmaps.GET, "GET", "/api/mindmaps", reader.token, { workspace: teamA });
@@ -316,11 +319,13 @@ describe.skipIf(!url)("agent permissions abuse (Postgres, real sync server) @t21
     expect((await setRights(free.id, "write")).status).toBe(200);
 
     for (const bot of [bound, free]) {
-      // Refused is what counts: an error status, no proposal, nothing written. The status itself is not pinned: PUT answers a
-      // generic 500 "Mindmap could not be saved." here (the workspace lookup sits in its try block, see the PR's findings).
+      // Refused: 404 like an unknown workspace (#895), no proposal, nothing written. The answer must not reveal whether workspace B exists.
       const answer = await putMap(foreign, bot.token, "t210-fremd", teamB);
-      expect({ bot: bot.name, refused: answer.status >= 400 }).toEqual({ bot: bot.name, refused: true });
+      expect({ bot: bot.name, status: answer.status }).toEqual({ bot: bot.name, status: 404 });
       expect(answer.body).not.toMatchObject({ mode: expect.any(String) });
+      const unknown = await putMap(foreign, bot.token, "t210-unbekannt", randomUUID());
+      expect({ bot: bot.name, status: unknown.status }).toEqual({ bot: bot.name, status: 404 });
+      expect(unknown.body).toEqual(answer.body);
       const created = await call(routes.mindmaps.POST, "POST", "/api/mindmaps", bot.token, { body: { filename: "Projekte – t210 fremd neu.md", markdown: edit("neu") }, workspace: teamB });
       expect({ bot: bot.name, refused: created.status >= 400 }).toEqual({ bot: bot.name, refused: true });
       expect(created.body).not.toMatchObject({ mode: expect.any(String) });

@@ -1,5 +1,5 @@
-import { applyKnowledgeNodes, isKnowledgeInputError, KnowledgeInputError, KnowledgeNodeNotFoundError, type KnowledgeNodeInput } from "@bloommd/core/knowledge";
-import { parseFile, serializeToMarkdown } from "@bloommd/core/parser";
+import { applyKnowledgeNodes, applyKnowledgeNodesForTransport, isKnowledgeInputError, KnowledgeInputError, KnowledgeNodeNotFoundError, type KnowledgeNodeInput } from "@bloommd/core/knowledge";
+import { parseFile, serializeToMarkdown, serializeForTransport } from "@bloommd/core/parser";
 import { NextResponse } from "next/server";
 import { agentProposalResponse, logAgentChange } from "./agent-access";
 import { auditAgentWrite } from "./agent-audit";
@@ -7,6 +7,7 @@ import { agentGate, agentReadOnlyResponse, readAgentMeta } from "./agent-gate";
 import { getApiRequestIdentity } from "./auth";
 import { getMindmapStorage } from "./mindmap-storage";
 import { assertSameOriginForIdentity, readJsonBody, RequestSecurityError } from "./request-security";
+import { isQuotaMutationError, quotaExceededResponse } from "./account-quota";
 import { applyKnowledgeNodesThroughSyncServer, SyncMutationError } from "./sync-room-status";
 
 export interface NodeOperationsOptions {
@@ -47,9 +48,10 @@ export async function applyNodeOperations(request: Request, filename: string, re
       // Agent tokens change nodes only within their rights; the stored file name decides the area.
       const gate = await agentGate(identity, current.storage.workspaceId, current.filePath);
       const meta = readAgentMeta(body.agentMeta);
+      if (gate?.access === "kein") throw new Error("Document not found.");
       if (gate?.access === "read") return agentReadOnlyResponse(gate);
       if (gate?.access === "propose") {
-        const change = applyKnowledgeNodes(serializeToMarkdown(current), nodes);
+        const change = applyKnowledgeNodes(serializeForTransport(current), nodes);
         return agentProposalResponse(gate, { markdown: change.markdown, baseVersion: current.storage.version, defaultSummary: `${change.created.length} node(s) created, ${change.updated.length} updated`, meta, defaultTool: options.tool });
       }
       try {
@@ -58,16 +60,22 @@ export async function applyNodeOperations(request: Request, filename: string, re
           workspaceId: current.storage.workspaceId,
           userId: identity.userId,
           nodes,
+          // The sync server takes back the release of the old text in the same change (#636).
+          ...(gate ? { agent: gate.agentName } : {}),
         });
         await auditAgentWrite(identity, result.storage ?? current.storage);
-        const changeId = gate ? await logAgentChange(gate, { event: "written", beforeMarkdown: serializeToMarkdown(current), afterVersion: result.version, meta, defaultTool: options.tool, defaultSummary: `${result.created.length} node(s) created, ${result.updated.length} updated` }).catch((error: unknown) => {
+        const version = result.version;
+        const changeId = gate ? await logAgentChange(gate, { event: "written", beforeMarkdown: serializeToMarkdown(current), afterVersion: version, meta, defaultTool: options.tool, defaultSummary: `${result.created.length} node(s) created, ${result.updated.length} updated` }).catch((error: unknown) => {
           console.error("[BloomMD] Agent change could not be logged:", error instanceof Error ? error.name : "unknown");
           return undefined;
         }) : undefined;
-        return NextResponse.json({ ids: result.ids, created: result.created, updated: result.updated, version: result.version, ...(gate ? { mode: "written", changeId } : {}) });
+        return NextResponse.json({ ids: result.ids, created: result.created, updated: result.updated, version, ...(gate ? { mode: "written", changeId } : {}) });
       } catch (error) {
+        if (isQuotaMutationError(error)) return quotaExceededResponse(request, error.details.usedBytes, error.details.limitBytes);
         if (error instanceof SyncMutationError) {
           if (error.code === "NODE_NOT_FOUND") return unknownNodeResponse(error.message, options);
+          if (error.code === "READ_ONLY") return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
+          if (error.code === "DOCUMENT_NOT_FOUND") return NextResponse.json({ error: error.message, code: error.code }, { status: 404 });
           const status = error.status === 400 || error.status === 409 ? error.status : 503;
           return NextResponse.json({ error: error.message, code: error.code }, { status });
         }
@@ -75,11 +83,16 @@ export async function applyNodeOperations(request: Request, filename: string, re
       }
     }
 
-    const change = applyKnowledgeNodes(serializeToMarkdown(current), nodes);
-    const doc = parseFile(filename, change.markdown);
-    doc.storage = current.storage;
-    const saved = await store.write(doc);
-    return NextResponse.json({ ids: change.ids, created: change.created, updated: change.updated, version: saved.storage?.version ?? null });
+    // Read again under the lock: a change between read and write would be lost (#1288).
+    let change: ReturnType<typeof applyKnowledgeNodesForTransport> | undefined;
+    await store.update(filename, (latest) => {
+      const before = serializeForTransport(latest);
+      change = applyKnowledgeNodesForTransport(before, nodes);
+      // Nothing really changed: the file is not rewritten, so it stays byte for byte as it is.
+      return change.markdown === before ? null : parseFile(filename, change.markdown);
+    });
+    if (!change) throw new Error("The map was not changed.");
+    return NextResponse.json({ ids: change.ids, created: change.created, updated: change.updated, version: current.storage?.version ?? null });
   } catch (error) {
     if (error instanceof RequestSecurityError) return NextResponse.json({ error: error.message }, { status: error.status });
     if (error instanceof KnowledgeNodeNotFoundError) return unknownNodeResponse(error.message, options);

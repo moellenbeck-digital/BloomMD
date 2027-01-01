@@ -48,7 +48,7 @@ export async function readLegacyCloudState(stateDir: string): Promise<LegacyClou
   return { rights: parseAccessConfig(raw), proposals, hasLog };
 }
 
-export function describeRights(rights: AgentAccessConfig): string {
+export function describeRights(rights: { access: string; areas?: Record<string, string> }): string {
   const areas = Object.entries(rights.areas ?? {}).map(([area, access]) => `${area}=${access}`);
   return `Standard ${rights.access}${areas.length > 0 ? `, Bereiche: ${areas.join(", ")}` : ""}`;
 }
@@ -73,7 +73,7 @@ export function legacyNotice(state: LegacyCloudState, stateDir: string, target: 
   return [
     `Hinweis: Für diesen Cloud-Workspace liegen noch lokale Agent-Rechte auf diesem Rechner (${describeRights(state.rights)}).`,
     "Rechte, Vorschläge und Protokoll liegen jetzt auf dem Server und werden dort erzwungen. Die lokalen Rechte werden NICHT stillschweigend übernommen:",
-    "bis zur Bestätigung gilt das Recht des Servers (ohne Eintrag: propose; Rechte setzt der Workspace-Besitzer im Browser oder mit `agent setup`).",
+    "bis zur Bestätigung gilt das Recht des Servers (ohne Eintrag: kein; Rechte setzt der Workspace-Besitzer im Browser oder mit `agent setup`).",
     `  Übernehmen (setzt höchstens diese lokalen Rechte, Token des Besitzers in BLOOMMD_TOKEN):  bloommd-wiki agent migrate ${target} --agent <name> --apply`,
     `  Verwerfen:                                                                               bloommd-wiki agent migrate ${target} --agent <name> --discard`,
     oldData(state, stateDir),

@@ -41,7 +41,8 @@ export function parsePdfLinkTarget(rawTarget: string, label?: string): Omit<PdfL
   const file = (hash === -1 ? raw : raw.slice(0, hash)).trim();
   if (!file || !PDF_EXTENSION_RE.test(file)) return null;
   const fragment = hash === -1 ? "" : raw.slice(hash + 1);
-  const pageMatch = PAGE_RE.exec(fragment);
+  // A rich-text editor may have written `page\=3`; files saved by an older version still carry that.
+  const pageMatch = PAGE_RE.exec(fragment.replace(/\\([=&;])/g, "$1"));
   const parsed = pageMatch ? Number.parseInt(pageMatch[1]!, 10) : 1;
   const page = Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : 1;
   return { raw, file, page, label: label?.trim() || raw };

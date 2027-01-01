@@ -259,7 +259,8 @@ describe("lintWorkspace is unchanged", () => {
       "s.md": "# S\n\n[[t#Fehlt]]\n",
     };
     expect(indexOf(entries).findings.map((finding) => finding.code).sort()).toEqual(["duplicate-node-id", "stale-anchor", "stale-document"]);
-    expect(lintWorkspace(filesOf(entries)).findings).toEqual([]);
+    // The index codes stay out of the lint; the lint only adds the owner/review_by hints for the knowledge map t.md (#595).
+    expect(lintWorkspace(filesOf(entries)).findings.map((finding) => [finding.code, finding.severity])).toEqual([["knowledge-missing-owner", "info"], ["knowledge-missing-review-by", "info"]]);
   });
 });
 

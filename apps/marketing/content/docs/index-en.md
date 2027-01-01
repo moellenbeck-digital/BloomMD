@@ -6,14 +6,16 @@ order: 1
 
 # Getting started
 
-BloomMD turns Markdown files into a map and writes them back unchanged. There is no proprietary
+BloomMD turns Markdown files into a map and saves edits back as Markdown. There is no proprietary
 file format, no export step, and no lock-in to this application.
 
 ## The important part first
 
 Your file remains a normal Markdown file. Open it in Obsidian, commit it to git, or edit it in a
-text editor at the same time. BloomMD only adds invisible HTML comments for stable node IDs; every
-Markdown renderer ignores them.
+text editor at the same time. BloomMD does not write node-ID comments. Explicit extra data such as
+node types, cross-connections and layout remains. Saving may normalize Markdown formatting.
+References to individual nodes are matched by text and structure; ambiguous external edits leave
+them unresolved.
 
 ## Where to begin
 

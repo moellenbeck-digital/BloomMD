@@ -10,6 +10,11 @@ export interface Translations {
   newMindmap: string;
   save: string;
   saved: string;
+  automaticSaving: string;
+  autosaveEnabled: string;
+  unsavedChanges: string;
+  autosaveDisabled: string;
+  autosaveSafetyHint: string;
   saveFailed: string;
   reload: string;
   importMd: string;
@@ -38,10 +43,31 @@ export interface Translations {
   newMindmapPrompt: string;
   searchMindmaps: string;
   noSearchResults: string;
+  /** #821: Hinweis unter „Keine Treffer“ bei einer Frage (gleicher Text wie `KEYWORD_SEARCH_HINTS` in @bloommd/core; ein Test hält beide gleich, damit translations.ts ohne Core-Import klein bleibt). */
+  searchKeywordHint: string;
   commandPalette: string;
   commandPlaceholder: string;
   categoryCommands: string;
   categoryNodes: string;
+  commandMakeTask: string;
+  commandMoveUp: string;
+  commandMoveDown: string;
+  commandIndent: string;
+  commandOutdent: string;
+  commandEditTask: string;
+  currentValue: string;
+  shortcutMakeTask: string;
+  shortcutToggleDone: string;
+  shortcutMoveNode: string;
+  shortcutIndentNode: string;
+  categoryContent: string;
+  searchContentsPending: string;
+  searchContentsIncomplete: string;
+  searchNodes: string;
+  showSelectedNode: string;
+  searchEverything: string;
+  searchResults: string;
+  searchRefine: string;
   // Node editor
   children: string;
   level: string;
@@ -69,6 +95,19 @@ export interface Translations {
   readOnlyMessage: string;
   workspaceOverviewReadOnly: string;
   openSourceFile: string;
+  folderOverview: string;
+  folderOverviewHint: string;
+  folderOverviewReadHint: string;
+  markdownFile: string;
+  headingPreview: string;
+  openWorkspaceFile: string;
+  editInFile: string;
+  viewInFile: string;
+  showPreview: string;
+  sourceHeadingChanged: string;
+  expandBranch: string;
+  collapseBranch: string;
+  newWorkspaceFile: string;
   deleteNodeBranch: string;
   workspaceSource: string;
   folderPath: string;
@@ -106,6 +145,9 @@ export interface Translations {
   status: string;
   openStatus: string;
   inProgressStatus: string;
+  blockedStatus: string;
+  blockedBy: string;
+  blockedByPlaceholder: string;
   doneStatus: string;
   decisionStatus: string;
   proposedStatus: string;
@@ -142,6 +184,10 @@ export interface Translations {
   bibliographyHint: string;
   bibliographyEmpty: string;
   backlinkFrom: string;
+  crossMapRelationFrom: string;
+  crossMapTargetMissing: string;
+  crossMapTargetUnavailable: string;
+  crossMapRelationBadge: string;
   workspaceReference: string;
   content: string;
   fileContentDescription: string;
@@ -183,6 +229,9 @@ export interface Translations {
   conflictLoadStored: string;
   conflictSaveCopy: string;
   conflictKeepMine: string;
+  /** %title% is the replaced title. */
+  replacedTitleNotice: string;
+  replacedTitleRestore: string;
   conflictCopyBadge: string;
   conflictCopyTooltip: string;
   conflictCopyBannerTitle: string;
@@ -216,10 +265,24 @@ export interface Translations {
   syncOffline: string;
   syncConnecting: string;
   syncReconnecting: string;
+  syncOfflinePending: string;
+  syncOfflinePendingTitle: string;
+  syncConflictsLabel: string;
+  syncConflictItem: string;
+  syncConflictDeletedItem: string;
+  syncConflictAdopt: string;
+  syncConflictDiscard: string;
   syncConnected: string;
   syncFailed: string;
   syncFailureFileNotFound: string;
   syncFailureRoomCapacity: string;
+  syncFailureQuotaExceeded: string;
+  syncFailureMessageTooLarge: string;
+  syncUnsentLargeChange: string;
+  syncUnsentLargeChangeWarning: string;
+  syncUnsentLargeChangeDownload: string;
+  syncUnsentOtherNotes: string;
+  syncFailureDocumentConflict: string;
   syncFailureAccessRevoked: string;
   syncFailureUnauthorized: string;
   syncFailureTicketRefresh: string;
@@ -246,9 +309,19 @@ export interface Translations {
   layerBrokenLinksHint: string;
   workspaceMapEmpty: string;
   canvasModes: string;
+  canvasFitView: string;
   mindMap: string;
   outline: string;
   presentation: string;
+  readingMode: string;
+  readingModeHint: string;
+  readingView: string;
+  backToMap: string;
+  codeBlockPlainText: string;
+  readingTable: string;
+  readingTaskDone: string;
+  readingTaskOpen: string;
+  readingImageUnavailable: string;
   edgeMode: string;
   structure: string;
   links: string;
@@ -341,6 +414,8 @@ export interface Translations {
   syncRoomActive: string;
   syncRoomSaveFailed: string;
   fileSaveFailed: string;
+  externalOpenTimedOut: string;
+  missingNote: string;
   renameConflict: string;
   renameFailed: string;
   deleteFailed: string;
@@ -377,6 +452,24 @@ export interface Translations {
   createMarkdown: string;
   reconnectFailedMessage: string;
   reconnect: string;
+  keepCopyButton: string;
+  keepCopyHint: string;
+  keepCopyCloseTabs: string;
+  keepCopyRunning: string;
+  keepCopyConnecting: string;
+  keepCopyDone: string;
+  keepCopyOpen: string;
+  keepCopyOpenNamed: string;
+  keepCopyDismiss: string;
+  keepCopyKept: string;
+  keepCopyOtherTab: string;
+  keepCopyFailed: string;
+  keepCopyUnread: string;
+  keepCopyDiffers: string;
+  keepCopyLoadFailed: string;
+  keepCopyChanged: string;
+  keepCopyQueueKept: string;
+  keepCopyUnstored: string;
   feedbackTitle: string;
   feedbackDescription: string;
   feedbackType: string;
@@ -516,6 +609,9 @@ export interface Translations {
   shortcutBackToWorkspace: string;
   shortcutForwardToFile: string;
   shortcutBackToCanvas: string;
+  shortcutReadingMode: string;
+  shortcutExitReading: string;
+  shortcutReadingScroll: string;
   shortcutSelectNode: string;
   shortcutSelectChild: string;
   shortcutSelectParent: string;
@@ -535,6 +631,9 @@ export interface Translations {
   renameMindmapCurrentFile: string;
   renameMindmapTitleLabel: string;
   renameMindmapNewFile: string;
+  mindmapAreaLabel: string;
+  mindmapAreaHint: string;
+  newMindmapInArea: string;
   renameMindmapBusy: string;
   deleteMindmap: string;
   confirmDelete: string;
@@ -576,6 +675,11 @@ export const translations: Record<Locale, Translations> = {
     newMindmap: "Neue Mindmap",
     save: "Speichern",
     saved: "Gespeichert",
+    automaticSaving: "Automatisch speichern",
+    autosaveEnabled: "Autosave an",
+    unsavedChanges: "Ungespeicherte Änderungen",
+    autosaveDisabled: "Autosave aus",
+    autosaveSafetyHint: "Speichert nach einer Schreibpause. Beim Wechseln oder Verlassen des Fensters wird weiterhin gesichert. Cloud-Sync bleibt aktiv.",
     saveFailed: "Speichern fehlgeschlagen",
     reload: "Neu laden (von Festplatte)",
     importMd: "Markdown oder OPML importieren",
@@ -603,10 +707,30 @@ export const translations: Record<Locale, Translations> = {
     newMindmapPrompt: "Name der neuen Mindmap:",
     searchMindmaps: "Mindmaps suchen...",
     noSearchResults: "Keine Treffer gefunden.",
+    searchKeywordHint: "Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)",
     commandPalette: "Command Palette",
     commandPlaceholder: "Mindmap, Node oder Aktion suchen...",
     categoryCommands: "Aktionen",
-    categoryNodes: "Nodes",
+    categoryNodes: "Knoten",
+    commandMakeTask: "Als Aufgabe",
+    commandMoveUp: "Hoch",
+    commandMoveDown: "Runter",
+    commandIndent: "Einrücken",
+    commandOutdent: "Ausrücken",
+    commandEditTask: "Fällig/Zuständig bearbeiten",
+    currentValue: "Aktueller Wert",
+    shortcutMakeTask: "Thema zur Aufgabe machen",
+    shortcutToggleDone: "Aufgabe erledigt / offen",
+    shortcutMoveNode: "Knoten nach oben / unten",
+    shortcutIndentNode: "Knoten aus- / einrücken",
+    categoryContent: "Inhalt",
+    searchContentsPending: "Karteninhalte werden durchsucht …",
+    searchContentsIncomplete: "Nicht alle Karteninhalte konnten durchsucht werden.",
+    searchNodes: "Knoten suchen",
+    showSelectedNode: "Ausgewählten Knoten zeigen",
+    searchEverything: "Alles",
+    searchResults: "Treffer",
+    searchRefine: "Die ersten 100 Treffer werden angezeigt. Grenze die Suche mit Titel oder Dateipfad ein.",
     children: "Kinder",
     level: "Level",
     nodeType: "Typ",
@@ -632,6 +756,19 @@ export const translations: Record<Locale, Translations> = {
     nodeKindDecisionHint: "Ein Entscheidungsprotokoll mit Status und Begründung.",
     workspaceOverviewReadOnly: "Die Workspace-Übersicht ist nur lesbar. Öffne die Quelldatei zum Bearbeiten.",
     openSourceFile: "Quelldatei öffnen",
+    folderOverview: "Ordnerübersicht",
+    folderOverviewHint: "Öffne eine Datei, um Inhalte zu bearbeiten.",
+    folderOverviewReadHint: "Öffne eine Datei, um ihre Inhalte anzusehen.",
+    markdownFile: "Markdown-Datei",
+    headingPreview: "Inhaltsvorschau",
+    openWorkspaceFile: "Datei öffnen",
+    editInFile: "Abschnitt bearbeiten",
+    viewInFile: "Abschnitt ansehen",
+    showPreview: "Vorschau anzeigen",
+    sourceHeadingChanged: "Die Datei wurde geöffnet. Der Abschnitt hat sich geändert; wähle ihn bitte erneut aus.",
+    expandBranch: "Zweig aufklappen",
+    collapseBranch: "Zweig einklappen",
+    newWorkspaceFile: "Neue Datei",
     readOnlyMessage: "Dieser Workspace ist schreibgeschützt. Du kannst Änderungen ansehen, aber nicht speichern.",
     deleteNodeBranch: "Node und Unterstruktur löschen",
     workspaceSource: "Workspace-Quelle",
@@ -670,6 +807,9 @@ export const translations: Record<Locale, Translations> = {
     status: "Status",
     openStatus: "Offen",
     inProgressStatus: "In Bearbeitung",
+    blockedStatus: "Blockiert",
+    blockedBy: "Blockiert durch",
+    blockedByPlaceholder: "z. B. Freigabe von Ida…",
     doneStatus: "Erledigt",
     decisionStatus: "Entscheidungsstatus",
     proposedStatus: "Vorgeschlagen",
@@ -706,6 +846,10 @@ export const translations: Record<Locale, Translations> = {
     bibliographyHint: "citekey dieser Map und der verlinkten Maps",
     bibliographyEmpty: "Keine Zitierschlüssel (citekey im Frontmatter) in dieser Map und den verlinkten Maps gefunden.",
     backlinkFrom: "Backlink von %title%",
+    crossMapRelationFrom: "aus %title%",
+    crossMapTargetMissing: "Ziel fehlt",
+    crossMapTargetUnavailable: "nicht verfügbar",
+    crossMapRelationBadge: "%count% Verweis(e) in andere Maps",
     workspaceReference: "Workspace-Referenz",
     content: "Inhalt",
     fileContentDescription: "Dieser Node steht für eine Datei. Bearbeitbare Inhalte liegen in den daraus abgeleiteten Abschnitts-Nodes.",
@@ -746,6 +890,8 @@ export const translations: Record<Locale, Translations> = {
     conflictLoadStored: "Gespeicherte Fassung laden",
     conflictSaveCopy: "Als Kopie speichern",
     conflictKeepMine: "Meine Fassung behalten",
+    replacedTitleNotice: "Dein Titel „%title%“ wurde ersetzt.",
+    replacedTitleRestore: "Wiederherstellen",
     conflictCopyBadge: "Konfliktkopie",
     conflictCopyTooltip: "Diese Notiz entstand, weil sie auf zwei Geräten gleichzeitig geändert wurde. Sie enthält die Änderungen, die sich nicht in das Original übernehmen ließen.",
     conflictCopyBannerTitle: "Das ist eine Konfliktkopie",
@@ -779,10 +925,24 @@ export const translations: Record<Locale, Translations> = {
     syncOffline: "Offline",
     syncConnecting: "Verbinde...",
     syncReconnecting: "Verbinde erneut...",
+    syncOfflinePending: "Lokal gespeichert",
+    syncOfflinePendingTitle: "Änderungen aus dem Offline-Betrieb sind lokal gespeichert und werden bei der nächsten Verbindung übertragen.",
+    syncConflictsLabel: "Konflikte (%count%)",
+    syncConflictItem: "„%node%“ wurde auf zwei Geräten geändert. Kopie: „%copy%“ (%device%, %time%)",
+    syncConflictDeletedItem: "Der Knoten wurde gelöscht. Die Änderung ist als Kopie erhalten: „%copy%“ (%device%, %time%)",
+    syncConflictAdopt: "Fassung übernehmen",
+    syncConflictDiscard: "Kopie löschen",
     syncConnected: "Synchronisiert",
     syncFailed: "Verbindung fehlgeschlagen",
   syncFailureFileNotFound: "Workspace-Datei nicht gefunden",
   syncFailureRoomCapacity: "Workspace ist voll",
+  syncFailureDocumentConflict: "Datei extern verändert – Offline-Kopie vor dem Neuladen exportieren. Automatisches Zusammenführen gestoppt.",
+  syncFailureQuotaExceeded: "Speicherplatz erreicht – Änderung nicht gespeichert",
+  syncFailureMessageTooLarge: "Notiz zu groß für den Abgleich – bitte in mehrere Notizen aufteilen",
+  syncUnsentLargeChange: "Noch nicht gespeichert",
+  syncUnsentLargeChangeWarning: "Eine große Eingabe ist nicht auf dem Server gespeichert. Lade die Notiz herunter, bevor du die Seite schließt.",
+  syncUnsentLargeChangeDownload: "Notiz herunterladen",
+  syncUnsentOtherNotes: "Ungesendete Änderungen in anderen Notizen. Öffne eine Notiz, um sie zu prüfen:",
   syncFailureAccessRevoked: "Zugriff auf diesen Workspace wurde entzogen",
   syncFailureUnauthorized: "Zugriff nicht autorisiert",
     syncFailureTicketRefresh: "Sync-Ticket konnte nicht erneuert werden",
@@ -809,9 +969,19 @@ export const translations: Record<Locale, Translations> = {
     layerBrokenLinksHint: "Links ohne eindeutiges Ziel",
     workspaceMapEmpty: "Dieser Workspace enthält noch keine Markdown-Dateien.",
     canvasModes: "Canvas-Modi",
+    canvasFitView: "Gesamtansicht",
     mindMap: "Mindmap",
     outline: "Gliederung",
     presentation: "Präsentation",
+    readingMode: "Lesemodus",
+    readingModeHint: "Dokument ruhig und nur lesend ansehen",
+    readingView: "Lesemodus: Dokument",
+    backToMap: "Zurück zur Map",
+    codeBlockPlainText: "Text",
+    readingTable: "Tabelle",
+    readingTaskDone: "Erledigt",
+    readingTaskOpen: "Offen",
+    readingImageUnavailable: "Bild nicht verfügbar",
     edgeMode: "Kantenmodus",
     structure: "Struktur",
     links: "Links",
@@ -900,11 +1070,13 @@ export const translations: Record<Locale, Translations> = {
     workspaceAccessLoading: "Workspace-Berechtigung wird noch geladen.",
     workspaceReadOnly: "Dieser Workspace ist schreibgeschützt (Viewer).",
     derivedWorkspaceSave: "Workspace-Ansichten sind abgeleitet. Öffne einen Datei-Node, um die Markdown-Datei zu bearbeiten und zu speichern.",
-    documentConflict: "Das Dokument wurde in der Cloud geändert. Lade es vor dem Speichern neu.",
+    documentConflict: "Das Dokument wurde an anderer Stelle geändert. Lade es vor dem Speichern neu.",
     syncRoomActive: "Dieses Dokument ist aktuell in einer Sync-Sitzung geöffnet. Änderungen werden über die Verbindung gespeichert.",
     syncRoomSaveFailed: "Synchronisation nicht verfügbar. Lokale Änderung bleibt erhalten; später erneut speichern.",
     fileSaveFailed: "Datei konnte nicht gespeichert werden.",
-    renameConflict: "Der gewünschte Dateiname ist bereits vergeben.",
+    externalOpenTimedOut: "Die Datei wurde nicht geöffnet: Das Speichern dauerte länger als 60 Sekunden. Öffne sie erneut.",
+    missingNote: "Diese Notiz gibt es nicht mehr.",
+    renameConflict: "Eine Notiz mit diesem Namen gibt es schon.",
     renameFailed: "Mindmap konnte nicht umbenannt werden.",
     deleteFailed: "Mindmap konnte nicht gelöscht werden.",
     derivedWorkspaceExport: "Workspace-Ansichten werden nicht als einzelne Markdown-Datei exportiert. Öffne einen Datei-Node für den Datei-Export.",
@@ -932,7 +1104,7 @@ export const translations: Record<Locale, Translations> = {
     connectionSwitchFailed: "Verbindung konnte nicht gewechselt werden.",
     connectionProfileEmpty: "Noch kein Serverprofil gespeichert.",
     workspace: "Workspace",
-    backToWorkspace: "Zur Workspace-Übersicht",
+    backToWorkspace: "Zur Ordnerübersicht",
     forwardToFile: "Zur zuletzt geöffneten Datei",
     workspacesLoading: "Workspaces laden…",
     noMarkdownFiles: "Keine Markdown-Dateien",
@@ -940,6 +1112,24 @@ export const translations: Record<Locale, Translations> = {
     createMarkdown: "Markdown anlegen",
     reconnectFailedMessage: "war beim Start nicht erreichbar. BloomMD arbeitet lokal weiter — deine Server-Einstellung ist gespeichert.",
     reconnect: "Erneut verbinden",
+    keepCopyButton: "Meine Fassung als Kopie sichern und neu verbinden",
+    keepCopyHint: "Deine Fassung wird eine eigene Notiz. Danach siehst du die gemeinsame Notiz.",
+    keepCopyCloseTabs: "Schließe zuerst andere Tabs mit dieser Notiz.",
+    keepCopyRunning: "Kopie wird gesichert …",
+    keepCopyConnecting: "Kopie „%name%“ gespeichert. Verbinde neu …",
+    keepCopyDone: "Deine Fassung liegt in „%name%“. Du siehst jetzt die gemeinsame Notiz.",
+    keepCopyOpen: "Kopie öffnen",
+    keepCopyOpenNamed: "„%name%“ öffnen",
+    keepCopyDismiss: "Schließen",
+    keepCopyKept: "Angelegt: %name%.",
+    keepCopyOtherTab: "Diese Notiz ist in einem anderen Tab offen. Schließe ihn und versuche es erneut. Nichts wurde geändert.",
+    keepCopyFailed: "Die Kopie konnte nicht gespeichert werden. Nichts wurde geändert.",
+    keepCopyUnread: "Die Kopie wurde angelegt, ließ sich aber nicht prüfen. Deine Notiz wurde nicht ersetzt.",
+    keepCopyDiffers: "Die Kopie weicht von deiner Fassung ab. Deine Notiz wurde nicht ersetzt.",
+    keepCopyLoadFailed: "Die gemeinsame Notiz konnte nicht geladen werden. Nichts wurde geändert.",
+    keepCopyChanged: "Während der Sicherung wurde weiter geschrieben. Beende die Eingabe und versuche es erneut.",
+    keepCopyQueueKept: "Ein anderer Tab hat diese Notiz geändert. Schließe ihn. Lade diese Seite nicht neu und versuche es erneut.",
+    keepCopyUnstored: "Neue Eingaben werden nicht gespeichert.",
     feedbackTitle: "Beta-Feedback",
     feedbackDescription: "Version, macOS und ausgewählter Node-Typ werden mitgesendet. Markdown-Inhalte, Tokens und lokale absolute Pfade werden nicht automatisch übertragen.",
     feedbackType: "Typ",
@@ -1012,7 +1202,7 @@ export const translations: Record<Locale, Translations> = {
     aboutTitle: "Über BloomMD",
     aboutClose: "Über-Dialog schließen",
     aboutTagline: "Markdown bleibt die Quelle. BloomMD macht Struktur sichtbar.",
-    aboutBetaBadge: "M1 · Closed Beta",
+    aboutBetaBadge: "M1 · Beta",
     aboutVersionLoading: "Build-Version wird geladen...",
     aboutLocalFirst: "Local-first · Markdown-first · macOS-first",
     aboutWebLocalFirst: "Local-first · Markdown-first · Web-App",
@@ -1027,11 +1217,11 @@ export const translations: Record<Locale, Translations> = {
     aboutDocumentation: "Dokumentation",
     aboutSupport: "Hilfe und Feedback",
     aboutBetaStatus: "M1-Beta-Status",
-    aboutBetaStatusDescription: "Der aktuelle Fokus der geschlossenen Beta – und was bewusst noch folgt.",
+    aboutBetaStatusDescription: "Der aktuelle Fokus der Beta – und was bewusst noch folgt.",
     aboutBetaMac: "macOS ist die primäre M1-Beta-Plattform.",
-    aboutBetaWeb: "Die Web-App ist Teil der geschlossenen M1-Beta und erfordert eine Einladung.",
+    aboutBetaWeb: "Die Web-App ist für die Registrierung offen und bleibt eine M1-Beta.",
     aboutBetaMobile: "Mobile (iOS/Android) ist außerhalb des M1-Beta-Supports.",
-    aboutBetaCollaboration: "Cloud-Sync und Zusammenarbeit werden als geschlossene Beta schrittweise erweitert.",
+    aboutBetaCollaboration: "Cloud-Sync und Zusammenarbeit sind Teil der Beta und werden schrittweise erweitert.",
     aboutBetaObsidian: "Obsidian-Integration und weitere Distribution folgen nach M1.",
     aboutBuildDetails: "Technische Build-Details",
     aboutBuildTag: "Git-Tag",
@@ -1078,6 +1268,9 @@ export const translations: Record<Locale, Translations> = {
     shortcutBackToWorkspace: "Zur Workspace-Übersicht",
     shortcutForwardToFile: "Zur zuletzt geöffneten Datei",
     shortcutBackToCanvas: "Am Knoten: Panel schließen / Auswahl aufheben",
+    shortcutReadingMode: "Lesemodus betreten oder verlassen",
+    shortcutExitReading: "Im Lesemodus: zurück zur Map",
+    shortcutReadingScroll: "Im Lesemodus: Text scrollen",
     shortcutSelectNode: "Node auswählen",
     shortcutSelectChild: "Erstes Kind auswählen",
     shortcutSelectParent: "Parent auswählen",
@@ -1096,6 +1289,9 @@ export const translations: Record<Locale, Translations> = {
     renameMindmapCurrentFile: "Aktuelle Datei",
     renameMindmapTitleLabel: "Mindmap-Titel",
     renameMindmapNewFile: "Datei wird",
+    mindmapAreaLabel: "Bereich (optional)",
+    mindmapAreaHint: "Vorhandenen Bereich wählen oder neuen eingeben, Unterbereich mit „/“. Leer heißt: kein Bereich.",
+    newMindmapInArea: "Neue Mindmap in Bereich",
     renameMindmapBusy: "Benenne um…",
     deleteMindmap: "Löschen",
     confirmDelete: "Mindmap löschen?",
@@ -1133,6 +1329,11 @@ export const translations: Record<Locale, Translations> = {
     newMindmap: "New Mindmap",
     save: "Save",
     saved: "Saved",
+    automaticSaving: "Save automatically",
+    autosaveEnabled: "Autosave on",
+    unsavedChanges: "Unsaved changes",
+    autosaveDisabled: "Autosave off",
+    autosaveSafetyHint: "Saves after a pause in typing. Switching or leaving the window still saves your changes. Cloud sync stays active.",
     saveFailed: "Save failed",
     reload: "Reload from disk",
     importMd: "Import Markdown or OPML",
@@ -1160,10 +1361,30 @@ export const translations: Record<Locale, Translations> = {
     newMindmapPrompt: "Name of new mindmap:",
     searchMindmaps: "Search mindmaps...",
     noSearchResults: "No results found.",
+    searchKeywordHint: "Search with keywords (2–3 words, not a full question)",
     commandPalette: "Command Palette",
     commandPlaceholder: "Search mindmap, node, or action...",
     categoryCommands: "Actions",
     categoryNodes: "Nodes",
+    commandMakeTask: "Make task",
+    commandMoveUp: "Move up",
+    commandMoveDown: "Move down",
+    commandIndent: "Indent",
+    commandOutdent: "Outdent",
+    commandEditTask: "Edit due date/assignee",
+    currentValue: "Current value",
+    shortcutMakeTask: "Turn topic into task",
+    shortcutToggleDone: "Task done / open",
+    shortcutMoveNode: "Move node up / down",
+    shortcutIndentNode: "Outdent / indent node",
+    categoryContent: "Content",
+    searchContentsPending: "Searching map contents …",
+    searchContentsIncomplete: "Not all map contents could be searched.",
+    searchNodes: "Find nodes",
+    showSelectedNode: "Show selected node",
+    searchEverything: "All",
+    searchResults: "results",
+    searchRefine: "Showing the first 100 results. Narrow your search by title or file path.",
     children: "children",
     level: "Level",
     nodeType: "Type",
@@ -1189,6 +1410,19 @@ export const translations: Record<Locale, Translations> = {
     nodeKindDecisionHint: "A decision record with status and rationale.",
     workspaceOverviewReadOnly: "The workspace overview is read-only. Open the source file to edit it.",
     openSourceFile: "Open source file",
+    folderOverview: "Folder overview",
+    folderOverviewHint: "Open a file to edit its contents.",
+    folderOverviewReadHint: "Open a file to view its contents.",
+    markdownFile: "Markdown file",
+    headingPreview: "Content preview",
+    openWorkspaceFile: "Open file",
+    editInFile: "Edit section",
+    viewInFile: "View section",
+    showPreview: "Show preview",
+    sourceHeadingChanged: "The file is open. The section has changed; please select it again.",
+    expandBranch: "Expand branch",
+    collapseBranch: "Collapse branch",
+    newWorkspaceFile: "New file",
     readOnlyMessage: "This workspace is read-only. You can view changes, but cannot save them.",
     deleteNodeBranch: "Delete node and branch",
     workspaceSource: "Workspace source",
@@ -1227,6 +1461,9 @@ export const translations: Record<Locale, Translations> = {
     status: "Status",
     openStatus: "Open",
     inProgressStatus: "In progress",
+    blockedStatus: "Blocked",
+    blockedBy: "Blocked by",
+    blockedByPlaceholder: "e.g. approval from Ida…",
     doneStatus: "Done",
     decisionStatus: "Decision status",
     proposedStatus: "Proposed",
@@ -1263,6 +1500,10 @@ export const translations: Record<Locale, Translations> = {
     bibliographyHint: "citekey of this map and the maps it links to",
     bibliographyEmpty: "No citation keys (citekey in the frontmatter) found in this map or the maps it links to.",
     backlinkFrom: "Backlink from %title%",
+    crossMapRelationFrom: "from %title%",
+    crossMapTargetMissing: "Target missing",
+    crossMapTargetUnavailable: "not available",
+    crossMapRelationBadge: "%count% reference(s) to other maps",
     workspaceReference: "Workspace reference",
     content: "Content",
     fileContentDescription: "This node represents a file. Editable content lives in the derived section nodes.",
@@ -1303,6 +1544,8 @@ export const translations: Record<Locale, Translations> = {
     conflictLoadStored: "Load stored version",
     conflictSaveCopy: "Save as copy",
     conflictKeepMine: "Keep my version",
+    replacedTitleNotice: "Your title “%title%” was replaced.",
+    replacedTitleRestore: "Restore",
     conflictCopyBadge: "Conflict copy",
     conflictCopyTooltip: "This note was created because it was changed on two devices at the same time. It holds the changes that could not be merged into the original.",
     conflictCopyBannerTitle: "This is a conflict copy",
@@ -1336,10 +1579,24 @@ export const translations: Record<Locale, Translations> = {
     syncOffline: "Offline",
     syncConnecting: "Connecting...",
     syncReconnecting: "Reconnecting...",
+    syncOfflinePending: "Saved locally",
+    syncOfflinePendingTitle: "Changes made offline are saved on this device and will be sent on the next connection.",
+    syncConflictsLabel: "Conflicts (%count%)",
+    syncConflictItem: "\"%node%\" was changed on two devices. Copy: \"%copy%\" (%device%, %time%)",
+    syncConflictDeletedItem: "The node was deleted. The change is kept as a copy: \"%copy%\" (%device%, %time%)",
+    syncConflictAdopt: "Use this version",
+    syncConflictDiscard: "Delete copy",
     syncConnected: "Synced",
     syncFailed: "Connection failed",
   syncFailureFileNotFound: "Workspace file not found",
   syncFailureRoomCapacity: "Workspace is full",
+  syncFailureDocumentConflict: "File changed externally – export your offline copy before reloading. Automatic merging stopped.",
+  syncFailureQuotaExceeded: "Storage quota reached – change not saved",
+  syncFailureMessageTooLarge: "Note too large to sync – please split it into several notes",
+  syncUnsentLargeChange: "Not saved yet",
+  syncUnsentLargeChangeWarning: "A large input is not saved on the server. Download the note before you close the page.",
+  syncUnsentLargeChangeDownload: "Download note",
+  syncUnsentOtherNotes: "Unsent changes in other notes. Open a note to check it:",
   syncFailureAccessRevoked: "Access to this workspace was revoked",
   syncFailureUnauthorized: "Access not authorized",
     syncFailureTicketRefresh: "Could not renew sync ticket",
@@ -1366,9 +1623,19 @@ export const translations: Record<Locale, Translations> = {
     layerBrokenLinksHint: "Links without a unique target",
     workspaceMapEmpty: "This workspace does not contain any Markdown files yet.",
     canvasModes: "Canvas modes",
+    canvasFitView: "Fit view",
     mindMap: "Mind map",
     outline: "Outline",
     presentation: "Presentation",
+    readingMode: "Reading mode",
+    readingModeHint: "View the document calmly, read-only",
+    readingView: "Reading mode: document",
+    backToMap: "Back to map",
+    codeBlockPlainText: "Text",
+    readingTable: "Table",
+    readingTaskDone: "Done",
+    readingTaskOpen: "Open",
+    readingImageUnavailable: "Image not available",
     edgeMode: "Edge mode",
     structure: "Structure",
     links: "Links",
@@ -1457,11 +1724,13 @@ export const translations: Record<Locale, Translations> = {
     workspaceAccessLoading: "Workspace permissions are still loading.",
     workspaceReadOnly: "This workspace is read-only (viewer).",
     derivedWorkspaceSave: "Workspace views are derived. Open a file node to edit and save the Markdown file.",
-    documentConflict: "The document changed in the cloud. Reload before saving.",
+    documentConflict: "The document was changed elsewhere. Reload before saving.",
     syncRoomActive: "This document is currently open in a sync session. Changes are saved through the connection.",
     syncRoomSaveFailed: "Sync unavailable. Local change is kept; retry after reconnect.",
     fileSaveFailed: "The file could not be saved.",
-    renameConflict: "The requested filename is already in use.",
+    externalOpenTimedOut: "The file was not opened: saving took longer than 60 seconds. Open it again.",
+    missingNote: "This note no longer exists.",
+    renameConflict: "A note with this name already exists.",
     renameFailed: "The mindmap could not be renamed.",
     deleteFailed: "The mindmap could not be deleted.",
     derivedWorkspaceExport: "Workspace views are not exported as a single Markdown file. Open a file node to export the file.",
@@ -1489,7 +1758,7 @@ export const translations: Record<Locale, Translations> = {
     connectionSwitchFailed: "The connection could not be switched.",
     connectionProfileEmpty: "No server profile saved yet.",
     workspace: "Workspace",
-    backToWorkspace: "Back to workspace overview",
+    backToWorkspace: "Back to folder overview",
     forwardToFile: "Forward to the previously opened file",
     workspacesLoading: "Loading workspaces…",
     noMarkdownFiles: "No Markdown files",
@@ -1497,6 +1766,24 @@ export const translations: Record<Locale, Translations> = {
     createMarkdown: "Create Markdown",
     reconnectFailedMessage: "was not reachable at startup. BloomMD continues locally — your server setting is saved.",
     reconnect: "Reconnect",
+    keepCopyButton: "Save my version as a copy and reconnect",
+    keepCopyHint: "Your version becomes a note of its own. Then you see the shared note.",
+    keepCopyCloseTabs: "First close other tabs with this note.",
+    keepCopyRunning: "Saving the copy …",
+    keepCopyConnecting: "Copy \"%name%\" saved. Reconnecting …",
+    keepCopyDone: "Your version is in \"%name%\". You now see the shared note.",
+    keepCopyOpen: "Open the copy",
+    keepCopyOpenNamed: "Open \"%name%\"",
+    keepCopyDismiss: "Dismiss",
+    keepCopyKept: "Created: %name%.",
+    keepCopyOtherTab: "This note is open in another tab. Close it and try again. Nothing was changed.",
+    keepCopyFailed: "The copy could not be saved. Nothing was changed.",
+    keepCopyUnread: "The copy was created but could not be checked. Your note was not replaced.",
+    keepCopyDiffers: "The copy differs from your version. Your note was not replaced.",
+    keepCopyLoadFailed: "The shared note could not be loaded. Nothing was changed.",
+    keepCopyChanged: "Something was typed while saving. Finish typing and try again.",
+    keepCopyQueueKept: "Another tab changed this note. Close it. Do not reload this page, and try again.",
+    keepCopyUnstored: "New input is not saved.",
     feedbackTitle: "Beta feedback",
     feedbackDescription: "The version, macOS, and selected node type are sent. Markdown content, tokens, and local absolute paths are not transmitted automatically.",
     feedbackType: "Type",
@@ -1569,7 +1856,7 @@ export const translations: Record<Locale, Translations> = {
     aboutTitle: "About BloomMD",
     aboutClose: "Close About dialog",
     aboutTagline: "Markdown remains the source. BloomMD makes structure visible.",
-    aboutBetaBadge: "M1 · Closed Beta",
+    aboutBetaBadge: "M1 · Beta",
     aboutVersionLoading: "Loading build version...",
     aboutLocalFirst: "Local-first · Markdown-first · macOS-first",
     aboutWebLocalFirst: "Local-first · Markdown-first · web app",
@@ -1584,11 +1871,11 @@ export const translations: Record<Locale, Translations> = {
     aboutDocumentation: "Documentation",
     aboutSupport: "Help and feedback",
     aboutBetaStatus: "M1 beta status",
-    aboutBetaStatusDescription: "The current focus of the closed beta – and what intentionally follows later.",
+    aboutBetaStatusDescription: "The current focus of the beta – and what intentionally follows later.",
     aboutBetaMac: "macOS is the primary M1 beta platform.",
-    aboutBetaWeb: "The web app is part of the closed M1 beta and requires an invitation.",
+    aboutBetaWeb: "The web app is open for registration and remains an M1 beta.",
     aboutBetaMobile: "Mobile (iOS/Android) is outside M1 beta support.",
-    aboutBetaCollaboration: "Cloud sync and collaboration are being expanded step by step as a closed beta.",
+    aboutBetaCollaboration: "Cloud sync and collaboration are part of the beta and are being expanded step by step.",
     aboutBetaObsidian: "Obsidian integration and further distribution follow after M1.",
     aboutBuildDetails: "Technical build details",
     aboutBuildTag: "Git tag",
@@ -1635,6 +1922,9 @@ export const translations: Record<Locale, Translations> = {
     shortcutBackToWorkspace: "Back to workspace overview",
     shortcutForwardToFile: "Forward to the previously opened file",
     shortcutBackToCanvas: "On a node: close panel / clear selection",
+    shortcutReadingMode: "Enter or leave reading mode",
+    shortcutExitReading: "In reading mode: back to the map",
+    shortcutReadingScroll: "In reading mode: scroll the text",
     shortcutSelectNode: "Select node",
     shortcutSelectChild: "Select first child",
     shortcutSelectParent: "Select parent",
@@ -1653,6 +1943,9 @@ export const translations: Record<Locale, Translations> = {
     renameMindmapCurrentFile: "Current file",
     renameMindmapTitleLabel: "Mindmap title",
     renameMindmapNewFile: "Resulting file",
+    mindmapAreaLabel: "Area (optional)",
+    mindmapAreaHint: "Pick an existing area or type a new one, sub-area with “/”. Empty means no area.",
+    newMindmapInArea: "New mind map in area",
     renameMindmapBusy: "Renaming…",
     deleteMindmap: "Delete",
     confirmDelete: "Delete mindmap?",

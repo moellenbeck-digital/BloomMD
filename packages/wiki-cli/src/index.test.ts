@@ -6,6 +6,8 @@ import { readWorkspace } from "./workspace";
 import { formatFindings, formatGithub, plural } from "./report";
 import { WIKI_VERSION, runWikiCli } from "./index";
 import type { LintResult } from "@bloommd/core";
+import { hashWikiContent } from "@bloommd/core/wiki";
+import packageJson from "../package.json";
 
 const CLI = new URL("./cli.ts", import.meta.url).pathname;
 
@@ -51,7 +53,8 @@ async function run(
 
 describe("reading a workspace", () => {
   test("exposes a side-effect-free library API separately from the binary entry point", () => {
-    expect(WIKI_VERSION).toBe("0.4.4");
+    expect(WIKI_VERSION).toBe(packageJson.version);
+    expect(WIKI_VERSION).not.toBe("0.4.4");
     expect(typeof runWikiCli).toBe("function");
   });
 
@@ -260,6 +263,39 @@ describe("search and backlinks", () => {
     expect(outside.stdout).toContain("0 Treffer");
   });
 
+  test("search leaves out Z2 files, --include-stale shows them marked in title line and citation line (#666)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "bloommd-cli-z2-"));
+    try {
+      await writeFile(join(dir, "g2.md"), "---\nstatus: bestätigt\n---\n# G-2\n\nZeitwort gültig\n");
+      await writeFile(join(dir, "g3.md"), "---\nstatus: veraltet\nstale_after: 2020-01-01\n---\n# G-3\n\nZeitwort alt\n");
+      await writeFile(join(dir, "plain.md"), "# Plain\n\nZeitwort ohne Frontmatter\n");
+      const standard = await run(["search", "Zeitwort", dir]);
+      expect(standard.stdout).toContain("g2.md");
+      expect(standard.stdout).toContain("plain.md");
+      expect(standard.stdout).not.toContain("g3.md");
+      expect(standard.stdout).toContain("2 Treffer");
+      expect(standard.stdout).not.toContain("[veraltet");
+      const withStale = await run(["search", "Zeitwort", dir, "--include-stale"]);
+      expect(withStale.code).toBe(0);
+      expect(withStale.stdout).toContain("3 Treffer");
+      const lines = withStale.stdout.split("\n");
+      const title = lines.find((line) => line.startsWith("g3.md"))!;
+      expect(title).toContain("[veraltet · abgelaufen seit 2020-01-01]");
+      const citation = lines[lines.indexOf(title) + 2]!;
+      expect(citation).toContain("Zitat: g3.md");
+      expect(citation).toContain("[veraltet · abgelaufen seit 2020-01-01]");
+      expect(lines.find((line) => line.startsWith("g2.md"))).not.toContain("[");
+      const json = JSON.parse((await run(["search", "Zeitwort", dir, "--include-stale", "--format", "json"])).stdout) as Array<{ path: string; status?: string; expired?: boolean; stale_after?: string; review_by?: string; citation: { stale?: { status?: string; expired?: boolean } } }>;
+      const g3 = json.find((hit) => hit.path === "g3.md")!;
+      expect(g3).toMatchObject({ status: "veraltet", expired: true, stale_after: "2020-01-01", review_by: "2020-01-01" });
+      expect(g3.citation.stale).toMatchObject({ status: "veraltet", expired: true });
+      expect(json.find((hit) => hit.path === "g2.md")!.citation.stale).toBeUndefined();
+      expect(JSON.parse((await run(["search", "Zeitwort", dir, "--format", "json"])).stdout).map((hit: { path: string }) => hit.path).sort()).toEqual(["g2.md", "plain.md"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("search without a term is a usage error", async () => {
     expect((await run(["search"])).code).toBe(2);
   });
@@ -351,7 +387,7 @@ describe("wiki commands", () => {
     const proposal = join(wiki, "proposal.json");
     await writeFile(changes, JSON.stringify([{
       path: "concepts/cli.md",
-      content: "---\ntype: concept\nsources: []\n---\n# CLI\n\nWorks through the product command.\n",
+      content: "---\ntype: concept\nsources:\n  - id: docs:cli\n---\n# CLI\n\nWorks through the product command.\n",
       reason: "test",
     }]));
 
@@ -472,5 +508,439 @@ describe("PDF links in a workspace", () => {
   test("a single file is not checked against a folder it was not given", async () => {
     const result = await run(["lint", join(pdfRoot, "review.md"), "--format", "json"]);
     expect((JSON.parse(result.stdout) as LintResult).findings).toEqual([]);
+  });
+});
+
+describe("wiki: a verification is bound to the reviewed text (#532)", () => {
+  const page = (body: string) => `---\ntype: concept\nid: delta\nverified:\n  - by: reviewer-a\n    at: "2026-01-01T10:00:00Z"\n---\n${body}`;
+  // A proposed page has to cite a source (#533); the page already in the bundle stays as it is.
+  const cited = (raw: string) => raw.replace("id: delta\n", "id: delta\nsources:\n  - id: docs:delta\n");
+
+  test("propose, approve and apply on a verified page: status and lint say 'Prüfung überholt', the old entry stays", async () => {
+    const bundle = await mkdtemp(join(tmpdir(), "bloommd-t532-"));
+    try {
+      expect((await run(["wiki", "init", bundle, "T532"])).code).toBe(0);
+      await writeFile(join(bundle, "delta.md"), page("# Delta\n\nThe limit is 10.\n"));
+      await run(["wiki", "index", bundle]);
+      const before = await run(["wiki", "status", bundle]);
+      expect(before.stdout).toContain("Vertrauen: 1 geprüft · 0 Prüfung überholt · 0 ungeprüft · 0 ohne Herkunftsangabe");
+      expect((await run(["wiki", "lint", bundle])).code).toBe(0);
+
+      const changes = join(bundle, "..", `t532-changes-${Date.now()}.json`);
+      const proposal = join(bundle, "..", `t532-proposal-${Date.now()}.json`);
+      await writeFile(changes, JSON.stringify([{ path: "delta.md", content: cited(page("# Delta\n\nThe limit is 9999.\n")), reason: "limit" }]));
+      expect((await run(["wiki", "propose", bundle, changes, proposal])).code).toBe(0);
+      expect((await run(["wiki", "approve", proposal, "martin"])).code).toBe(0);
+      expect((await run(["wiki", "apply", bundle, proposal])).code).toBe(0);
+      await rm(changes, { force: true });
+      await rm(proposal, { force: true });
+
+      const status = await run(["wiki", "status", bundle]);
+      expect(status.stdout).toContain("Vertrauen: 0 geprüft · 1 Prüfung überholt · 0 ungeprüft · 0 ohne Herkunftsangabe");
+      expect(status.stdout).toContain("outdated-verification");
+      const lint = await run(["wiki", "lint", bundle]);
+      expect(lint.code).toBe(1);
+      expect(lint.stdout).toMatch(/outdated-verification\s+delta\.md — Prüfung überholt.*reviewer-a.*2026-01-01T10:00:00Z/);
+      const written = await readFile(join(bundle, "delta.md"), "utf8");
+      expect(written).toContain("reviewer-a");
+      expect(written).toContain("2026-01-01T10:00:00Z");
+      expect(written).toMatch(/^updated: "/m);
+    } finally {
+      await rm(bundle, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("wiki: index and apply only manage their own block (#530)", () => {
+  const START = "<!-- bloommd:index:start -->";
+  const END = "<!-- bloommd:index:end -->";
+
+  test("index keeps hand text and foreign blocks; broken markers exit non-zero and leave the file as is", async () => {
+    const bundle = await mkdtemp(join(tmpdir(), "bloommd-t530-"));
+    try {
+      await mkdir(join(bundle, "concepts"), { recursive: true });
+      await writeFile(join(bundle, "log.md"), "---\ntype: log\n---\n# Wiki log\n");
+      await writeFile(join(bundle, "concepts", "a.md"), "---\ntype: concept\nid: a\ntitle: Alpha\n---\n# Alpha\n");
+      const index = `---\nowner: x\n---\n# Team handbook\n\nHand-written.\n\n<!-- other-tool:start -->\nforeign\n<!-- other-tool:end -->\n`;
+      await writeFile(join(bundle, "index.md"), index);
+
+      expect((await run(["wiki", "index", bundle])).code).toBe(0);
+      const text = await readFile(join(bundle, "index.md"), "utf8");
+      expect(text).toContain("owner: x\n");
+      expect(text).toContain("title: Team handbook\n");
+      expect(text).toContain("Hand-written.\n\n<!-- other-tool:start -->\nforeign\n<!-- other-tool:end -->\n\n" + START + "\n- [Alpha](./concepts/a.md)\n" + END + "\n");
+      expect((await run(["wiki", "lint", bundle])).code).toBe(0);
+
+      const broken = `# Team handbook\n\n${START}\n- [Alpha](./concepts/a.md)\n`;
+      await writeFile(join(bundle, "index.md"), broken);
+      const failed = await run(["wiki", "index", bundle]);
+      expect(failed.code).not.toBe(0);
+      expect(failed.stdout + failed.stderr).toContain("ohne Endmarkierung");
+      expect(await readFile(join(bundle, "index.md"), "utf8")).toBe(broken);
+    } finally {
+      await rm(bundle, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("wiki: reviewers list in index.md (#531)", () => {
+  const PAGE = "---\ntype: concept\nsources:\n  - id: docs:review\n---\n# Review\n\nChecked by a listed reviewer.\n";
+
+  /** A bundle with a pending proposal; `reviewers` is the raw YAML value for index.md or null for no list. */
+  async function setup(reviewers: string | null): Promise<{ dir: string; wiki: string; proposal: string }> {
+    const dir = await mkdtemp(join(tmpdir(), "bloommd-t531-"));
+    const wiki = join(dir, "wiki");
+    const proposal = join(dir, "proposal.json");
+    const changes = join(dir, "changes.json");
+    expect((await run(["init", wiki, "Review Wiki"])).code).toBe(0);
+    if (reviewers !== null) {
+      const index = await readFile(join(wiki, "index.md"), "utf8");
+      await writeFile(join(wiki, "index.md"), index.replace(/^---\n/, `---\nreviewers: ${reviewers}\n`));
+    }
+    await writeFile(changes, JSON.stringify([{ path: "concepts/review.md", content: PAGE, reason: "test" }]));
+    expect((await run(["propose", wiki, changes, proposal])).code).toBe(0);
+    return { dir, wiki, proposal };
+  }
+
+  test("--wiki with a name that is not listed: exit non-zero, message, proposal file unchanged", async () => {
+    const { dir, wiki, proposal } = await setup("[ada]");
+    try {
+      const before = await readFile(proposal, "utf8");
+      const result = await run(["approve", proposal, "nobody", "--wiki", wiki]);
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain("nobody");
+      expect(result.stderr).toContain("index.md");
+      expect(await readFile(proposal, "utf8")).toBe(before);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--wiki with a listed name: ok, reviewerChecked true, apply writes the page and the log says actor: ada", async () => {
+    const { dir, wiki, proposal } = await setup("[ada]");
+    try {
+      const approved = await run(["approve", proposal, "ada", "--wiki", wiki]);
+      expect(approved.code).toBe(0);
+      expect(JSON.parse(approved.stdout)).toMatchObject({ ok: true, approvedBy: "ada", reviewerChecked: true });
+      expect(JSON.parse(approved.stdout).hinweis).toBeUndefined();
+      expect((await run(["apply", wiki, proposal])).code).toBe(0);
+      expect(await readFile(join(wiki, "concepts", "review.md"), "utf8")).toContain("Checked by a listed reviewer.");
+      expect(await readFile(join(wiki, "log.md"), "utf8")).toContain("actor: ada");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the single-string form works", async () => {
+    const { dir, wiki, proposal } = await setup("ada");
+    try {
+      expect((await run(["approve", proposal, "nobody", "--wiki", wiki])).code).not.toBe(0);
+      expect(JSON.parse((await run(["approve", proposal, "ada", "--wiki", wiki])).stdout).reviewerChecked).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("approved without --wiki as a foreign name: apply exits non-zero, no page, log unchanged", async () => {
+    const { dir, wiki, proposal } = await setup("[ada]");
+    try {
+      const approved = await run(["approve", proposal, "nobody"]);
+      expect(approved.code).toBe(0);
+      expect(JSON.parse(approved.stdout)).toMatchObject({ ok: true, reviewerChecked: false });
+      const logBefore = await readFile(join(wiki, "log.md"), "utf8");
+      const applied = await run(["apply", wiki, proposal]);
+      expect(applied.code).not.toBe(0);
+      expect(applied.stderr).toContain("nobody");
+      expect(await Bun.file(join(wiki, "concepts", "review.md")).exists()).toBe(false);
+      expect(await readFile(join(wiki, "log.md"), "utf8")).toBe(logBefore);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("no list: reviewerChecked false with a hint, with and without --wiki, and apply works as before", async () => {
+    const { dir, wiki, proposal } = await setup(null);
+    try {
+      const withWiki = JSON.parse((await run(["approve", proposal, "max", "--wiki", wiki])).stdout);
+      expect(withWiki).toMatchObject({ ok: true, reviewerChecked: false });
+      expect(withWiki.hinweis).toContain("keine Prüferliste");
+      const without = JSON.parse((await run(["approve", proposal, "max"])).stdout);
+      expect(without).toMatchObject({ ok: true, reviewerChecked: false });
+      expect(without.hinweis).toContain("--wiki");
+      expect((await run(["apply", wiki, proposal])).code).toBe(0);
+      expect(await readFile(join(wiki, "log.md"), "utf8")).toContain("actor: max");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--wiki needs a folder and only belongs to approve; help shows it with the reviewers hint", async () => {
+    const missing = await run(["approve", "p.json", "ada", "--wiki"]);
+    expect(missing.code).not.toBe(0);
+    expect(missing.stderr).toContain("--wiki braucht einen Ordner");
+    const wrong = await run(["status", root, "--wiki", root]);
+    expect(wrong.code).not.toBe(0);
+    expect(wrong.stderr).toContain("--wiki gilt nur für approve");
+    const help = await run(["--help"]);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("approve <proposal.json> <reviewer> [--wiki <pfad>]");
+    expect(help.stdout).toContain("reviewers");
+    expect(help.stdout).toContain("nicht geprüft");
+  });
+});
+
+describe("wiki: source rule for proposals (#533)", () => {
+  const withSources = "---\ntype: concept\nid: epsilon\nsources:\n  - id: docs:epsilon\n    resource: docs/epsilon.md\n---\n# Epsilon\n\nBody.\n";
+  const without = "---\ntype: concept\nid: epsilon\n---\n# Epsilon\n\nBody.\n";
+  const learning = "---\ntype: learning\nsource: \"BloomMD, Ticket #533\"\n---\n# Learning\n";
+
+  async function setup(): Promise<{ dir: string; wiki: string; changes: string; proposal: string }> {
+    const dir = await mkdtemp(join(tmpdir(), "bloommd-t533-"));
+    const wiki = join(dir, "wiki");
+    expect((await run(["init", wiki, "T533"])).code).toBe(0);
+    return { dir, wiki, changes: join(dir, "changes.json"), proposal: join(dir, "proposal.json") };
+  }
+
+  test("propose without a source: exit non-zero, message names the page path, no proposal.json", async () => {
+    const { dir, wiki, changes, proposal } = await setup();
+    try {
+      await writeFile(changes, JSON.stringify([{ path: "epsilon.md", content: without, reason: "r" }]));
+      const result = await run(["propose", wiki, changes, proposal]);
+      expect(result.code).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain("No source cited for epsilon.md");
+      await expect(readFile(proposal, "utf8")).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("propose with `sources:` runs through propose, approve and apply; a learning with `source:` counts as cited", async () => {
+    const { dir, wiki, changes, proposal } = await setup();
+    try {
+      await writeFile(changes, JSON.stringify([
+        { path: "epsilon.md", content: withSources, reason: "r", sourceIds: ["docs:epsilon"] },
+        { path: "learnings/l.md", content: learning, reason: "r", sourceIds: ["BloomMD, Ticket #533"] },
+      ]));
+      expect((await run(["propose", wiki, changes, proposal])).code).toBe(0);
+      expect((await run(["approve", proposal, "max"])).code).toBe(0);
+      expect((await run(["apply", wiki, proposal])).code).toBe(0);
+      expect(await readFile(join(wiki, "epsilon.md"), "utf8")).toBe(withSources);
+      expect(await readFile(join(wiki, "learnings/l.md"), "utf8")).toBe(learning);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("propose with a sourceId that is not a source of the page: exit non-zero with the path, no proposal.json", async () => {
+    const { dir, wiki, changes, proposal } = await setup();
+    try {
+      await writeFile(changes, JSON.stringify([{ path: "epsilon.md", content: withSources, reason: "r", sourceIds: ["nope"] }]));
+      const result = await run(["propose", wiki, changes, proposal]);
+      expect(result.code).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain('Unknown source id "nope" cited for epsilon.md');
+      await expect(readFile(proposal, "utf8")).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("apply of an approved proposal without a source (made by hand): refused with the path, page not written", async () => {
+    const { dir, wiki, proposal } = await setup();
+    try {
+      const forged = {
+        version: 1, id: "11111111-1111-4111-8111-111111111111", createdAt: "2026-12-03T10:00:00.000Z",
+        changes: [{ path: "epsilon.md", content: without, reason: "r", beforeHash: null, afterHash: hashWikiContent(without) }],
+      };
+      await writeFile(proposal, JSON.stringify(forged));
+      expect((await run(["approve", proposal, "max"])).code).toBe(0);
+      const result = await run(["apply", wiki, proposal]);
+      expect(result.code).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain("No source cited for epsilon.md");
+      await expect(readFile(join(wiki, "epsilon.md"), "utf8")).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("wiki: sources refresh (#534)", () => {
+  const PLACEHOLDER = "sha256:0000";
+  const withPlaceholder = `---\ntype: concept\ntitle: Alt\nsources:\n  - id: a\n    resource: a.md\n    contentHash: ${PLACEHOLDER}\ntags: [x]\n---\n# Alt\n\nText.\n`;
+  const withoutHash = `---\ntype: concept\ntitle: Neu\nsources:\n  - id: a\n    resource: a.md\n---\n# Neu\n`;
+
+  async function setup() {
+    const dir = await mkdtemp(join(tmpdir(), "bloommd-refresh-"));
+    const wiki = join(dir, "wiki");
+    const sources = join(dir, "sources");
+    await mkdir(join(wiki, "concepts"), { recursive: true });
+    await mkdir(sources, { recursive: true });
+    await writeFile(join(wiki, "index.md"), "---\nokf_version: \"0.2\"\n---\n# Wiki\n");
+    await writeFile(join(wiki, "concepts", "alt.md"), withPlaceholder);
+    await writeFile(join(wiki, "concepts", "neu.md"), withoutHash);
+    await writeFile(join(sources, "a.md"), "Quelle A\n");
+    return { dir, wiki, sources, hash: hashWikiContent("Quelle A\n") };
+  }
+  const pages = (wiki: string) => Promise.all(["alt", "neu"].map((name) => readFile(join(wiki, "concepts", `${name}.md`), "utf8")));
+
+  test("--help lists the command, --version shows the package version", async () => {
+    const help = await run(["--help"]);
+    expect(help.stdout).toContain("sources refresh <pfad> --sources <ordner> [--write] [--hashes-out <datei>]");
+    expect(help.stdout).toContain(`bloommd-wiki ${packageJson.version} `);
+    expect((await run(["--version"])).stdout.trim()).toBe(packageJson.version);
+  });
+
+  test("without --write: lists changed and added, writes nothing, points to --write", async () => {
+    const { dir, wiki, sources, hash } = await setup();
+    try {
+      const before = await pages(wiki);
+      const result = await run(["sources", "refresh", wiki, "--sources", sources]);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain(`geändert      concepts/alt.md · a (a.md): ${PLACEHOLDER} → ${hash}`);
+      expect(result.stdout).toContain(`hinzugefügt   concepts/neu.md · a (a.md): ${hash}`);
+      expect(result.stdout).toContain("1 hinzugefügt · 1 geändert · 0 übersprungen · 0 unverändert");
+      expect(result.stdout).toContain("mit --write übernehmen");
+      expect(result.stdout).not.toContain("geschrieben");
+      expect(await pages(wiki)).toEqual(before);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--write sets the hashes; lint --sources is then clean of missing-source-hash and stale-source; a second run changes nothing", async () => {
+    const { dir, wiki, sources, hash } = await setup();
+    try {
+      const lintBefore = await run(["wiki", "lint", wiki, "--sources", sources, "--format", "json"]);
+      expect(lintBefore.stdout).toContain("stale-source");
+
+      const result = await run(["sources", "refresh", wiki, "--sources", sources, "--write"]);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("(geschrieben)");
+      expect(result.stdout).toContain("2 Seiten geschrieben.");
+      const [alt, neu] = await pages(wiki);
+      expect(alt).toBe(withPlaceholder.replace(PLACEHOLDER, hash));
+      expect(neu).toBe(withoutHash.replace("    resource: a.md\n", `    resource: a.md\n    contentHash: ${hash}\n`));
+
+      const lint = await run(["wiki", "lint", wiki, "--sources", sources, "--format", "json"]);
+      expect(lint.stdout).not.toContain("missing-source-hash");
+      expect(lint.stdout).not.toContain("stale-source");
+
+      const again = await run(["sources", "refresh", wiki, "--sources", sources, "--write"]);
+      expect(again.code).toBe(0);
+      expect(again.stdout).toContain("Nichts zu ändern.");
+      expect(again.stdout).not.toContain("geschrieben");
+      expect(await pages(wiki)).toEqual([alt!, neu!]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a changed source file shows the page as changed again", async () => {
+    const { dir, wiki, sources, hash } = await setup();
+    try {
+      await run(["sources", "refresh", wiki, "--sources", sources, "--write"]);
+      await writeFile(join(sources, "a.md"), "Quelle A, überarbeitet\n");
+      const result = await run(["sources", "refresh", wiki, "--sources", sources]);
+      expect(result.stdout).toContain(`geändert      concepts/alt.md · a (a.md): ${hash} → ${hashWikiContent("Quelle A, überarbeitet\n")}`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a missing source is reported as skipped with the reason; its hash stays", async () => {
+    const { dir, wiki, sources } = await setup();
+    try {
+      await rm(join(sources, "a.md"));
+      const result = await run(["sources", "refresh", wiki, "--sources", sources, "--write"]);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("übersprungen   concepts/alt.md · a (a.md): Quelldatei fehlt im Quellordner".replace("übersprungen  ", "übersprungen "));
+      expect(result.stdout).toContain("2 übersprungen");
+      expect(await pages(wiki)).toEqual([withPlaceholder, withoutHash]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--hashes-out writes a file that lint reads without --sources", async () => {
+    const { dir, wiki, sources, hash } = await setup();
+    try {
+      await run(["sources", "refresh", wiki, "--sources", sources, "--write"]);
+      const out = join(dir, "h.json");
+      const result = await run(["sources", "refresh", wiki, "--sources", sources, "--hashes-out", out]);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain(`Hashes geschrieben: ${out} (1 Quelle)`);
+      expect(JSON.parse(await readFile(out, "utf8"))).toEqual({ "a.md": hash });
+      const lint = await run(["wiki", "lint", wiki, out, "--format", "json"]);
+      expect(lint.stdout).not.toContain("missing-source-hash");
+      expect(lint.stdout).not.toContain("stale-source");
+      // Without the file the same pages do have the finding: that is what the file is for.
+      expect((await run(["wiki", "lint", wiki, "--format", "json"])).stdout).toContain("missing-source-hash");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--json output lists the entries and counters", async () => {
+    const { dir, wiki, sources } = await setup();
+    try {
+      const result = await run(["sources", "refresh", wiki, "--sources", sources, "--format", "json"]);
+      const parsed = JSON.parse(result.stdout);
+      expect(parsed.write).toBe(false);
+      expect(parsed.summary).toEqual({ added: 1, changed: 1, skipped: 0, unchanged: 0, pages: 2, written: 0 });
+      expect(parsed.entries.map((entry: { action: string }) => entry.action)).toEqual(["changed", "added"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("usage errors: no --sources, --write elsewhere, hash file inside the bundle or the source folder", async () => {
+    const { dir, wiki, sources } = await setup();
+    try {
+      const missing = await run(["sources", "refresh", wiki]);
+      expect(missing.code).toBe(2);
+      expect(missing.stderr).toContain("--sources");
+      expect((await run(["wiki", "lint", wiki, "--write"])).code).toBe(2);
+      expect((await run(["sources", "refresh", wiki, "--sources", sources, "--hashes-out", join(wiki, "h.json")])).code).toBe(2);
+      expect((await run(["sources", "refresh", wiki, "--sources", sources, "--hashes-out", join(sources, "h.json")])).code).toBe(2);
+      expect((await run(["sources", "add", wiki, "--sources", sources])).code).toBe(2);
+      expect(await pages(wiki)).toEqual([withPlaceholder, withoutHash]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("wiki: status says \"ohne Herkunftsangabe\", not \"ohne Quelle\" (#535)", () => {
+  // A cited page without `generated`/`verified` has no provenance entry but does have a source.
+  const withSource = "---\ntype: concept\nsources: https://example.com/spec\n---\n# With source\n\nCites a source.\n";
+  // The reverse: `generated`, but no source at all.
+  const noSource = "---\ntype: concept\ngenerated:\n  by: demo-agent\n  at: 2026-08-01T10:00:00Z\n---\n# No source\n\nCites nothing.\n";
+
+  async function statusOf(file: string, raw: string, extra: string[] = []): Promise<{ code: number; stdout: string }> {
+    const bundle = await mkdtemp(join(tmpdir(), "bloommd-t535-"));
+    try {
+      expect((await run(["wiki", "init", bundle, "T535"])).code).toBe(0);
+      await writeFile(join(bundle, file), raw);
+      await run(["wiki", "index", bundle]);
+      return await run(["wiki", "status", bundle, ...extra]);
+    } finally {
+      await rm(bundle, { recursive: true, force: true });
+    }
+  }
+
+  test("a page with a source and no generated/verified counts as 1 ohne Herkunftsangabe, and the line never says \"ohne Quelle\"", async () => {
+    const { stdout } = await statusOf("with-source.md", withSource);
+    expect(stdout).toContain("Vertrauen: 0 geprüft · 0 Prüfung überholt · 0 ungeprüft · 1 ohne Herkunftsangabe");
+    const line = stdout.split("\n").find((entry) => entry.startsWith("Vertrauen:"))!;
+    expect(line).not.toContain("ohne Quelle");
+  });
+
+  test("a generated page without a source counts as 1 ungeprüft and 0 ohne Herkunftsangabe", async () => {
+    const { stdout } = await statusOf("no-source.md", noSource);
+    expect(stdout).toContain("1 ungeprüft · 0 ohne Herkunftsangabe");
+  });
+
+  test("--format json keeps the trustCounts keys and the numbers", async () => {
+    const { stdout } = await statusOf("with-source.md", withSource, ["--format", "json"]);
+    expect(JSON.parse(stdout).status.trustCounts).toEqual({ verified: 0, outdated: 0, generated: 0, unattributed: 1 });
   });
 });

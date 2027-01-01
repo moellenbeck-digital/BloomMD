@@ -15,7 +15,8 @@ export interface ImageRef {
 }
 
 const MARKDOWN_IMAGE = /!\[([^\]\n]*)\]\(\s*(<[^>\n]*>|[^)\n]*?)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g;
-const WIKI_EMBED = /!\[\[([^\]\n|]+?)(?:\|([^\]\n]*))?\]\]/g;
+// `\|` is the alias separator inside a table cell.
+const WIKI_EMBED = /!\[\[([^\]\n|]+?)(?:\\?\|([^\]\n]*))?\]\]/g;
 
 function parseEmbedHint(hint: string | undefined): Pick<ImageRef, "alt" | "width" | "height"> {
   const text = (hint ?? "").trim();

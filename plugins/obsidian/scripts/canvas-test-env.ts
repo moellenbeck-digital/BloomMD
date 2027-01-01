@@ -15,7 +15,7 @@ export const setPane = (size: { width: number; height: number }) => {
 export const resetPane = () => setPane({ width: 800, height: 600 });
 export const resizePane = (size: { width: number; height: number }) => {
   setPane(size);
-  act(() => observers.forEach((observer) => observer.notify()));
+  void act(() => observers.forEach((observer) => observer.notify()));
 };
 
 export function installCanvasDom() {
@@ -31,6 +31,7 @@ export function installCanvasDom() {
   };
   Object.assign(globalThis, {
     createDiv: create,
+    createEl: (tag: string) => document.createElement(tag),
     requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0),
     cancelAnimationFrame: (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle),
   });

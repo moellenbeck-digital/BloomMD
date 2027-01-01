@@ -3,6 +3,14 @@
 Mindmap-App, deren natives Datenformat **Markdown-Dateien** sind.
 Vollständige Architektur, Datenmodell und Projektplan: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
+## Leitprinzip: Einfachheit
+
+**Geht es noch einfacher, ohne Funktionalität zu vermissen?**
+
+Einfachste Lösung zuerst. Keine zusätzlichen Abstraktionen oder Optionen auf Vorrat. Die Funktionalität bleibt vollständig; vereinfacht wird nur der Weg dorthin.
+
+Rollen: architect stellt die Frage in der Analyse und beantwortet sie im Ticket in einem Satz. coder und tester prüfen sie im PR bzw. Review. release-manager wendet sie auf den Release-Ablauf an.
+
 ## Tech Stack
 
 - **Sprache:** TypeScript (strict), kein `any`
@@ -86,7 +94,7 @@ scripts/team-lauf bun run test:e2e         # E2E
 - Das Obsidian-Plugin bündelt kein React: Der `build`-Script von `plugins/obsidian` aliasiert `react`/`react-dom` (inkl. `react/jsx-runtime`, `react-dom/client`) per esbuild auf `preact/compat` (~180 KB weniger `main.js`). Typen bleiben `@types/react`; Plugin-Tests laufen über `scripts/test-preact.ts` mit demselben Alias. Keine React-19-only-APIs (`use`, `useActionState`, `ref` als Prop, Ref-Cleanup-Rückgaben, `<Context>` als Provider) im Plugin- oder `packages/ink`-Code verwenden; `src/bundle-size.test.ts` zeigt die `main.js`-Größe und prüft Budget und Alias.
 - Der aktuelle synchronisierte Plugin-Stand ist Version `0.5.12`. `MIRROR.json` im Public-Mirror bindet Plugin-Version, Monorepo-Git-SHA und Core-SHA-256 aneinander. Die dort eingetragene `sourceCommit` bezeichnet den historischen Quell-Commit, aus dem dieser Mirror erzeugt wurde; ältere SHAs können noch auf das private Archiv verweisen.
 - Mirror synchronisieren: `scripts/sync-obsidian-repo.sh <path-to-bloommd-obsidian>`; nur prüfen: `scripts/sync-obsidian-repo.sh --check <path-to-bloommd-obsidian>`.
-- Das Plugin importiert Core-Logik über den schmalen Export `@bloommd/core/obsidian-markdown`, nicht über den Sammel-Export `@bloommd/core/browser`; sonst landen YAML-, Yjs- und Agenten-Code in `main.js` und sprengen das 600-KiB-Budget.
+- Der lokale Markdown-Pfad importiert Core-Logik über den schmalen Export `@bloommd/core/obsidian-markdown`. Die optionale Collaboration-Laufzeit wird verzögert initialisiert, aber ebenfalls in `main.js` gebündelt: Obsidian lädt keine zusätzlichen JavaScript-Dateien herunter. Das Budget für das vollständige Plugin beträgt 850 KiB; unnötige Sammel-Imports vermeiden.
 - Handschrift (Ink) liegt im Plugin (`src/ink-*.ts(x)`): Zeichnungen sind SVG-Dateien mit eingebetteten Strichdaten (`bloommd-ink` v1). Umzug nach Core erst, wenn Web/Mobile-App sie nutzen.
 - Mobile-Support (`isDesktopOnly: false`) wird öffentlich nur mit bestandener Touch-Matrix für genau diese Version ausgeliefert (`plugins/obsidian/MOBILE-MATRIX.md`, von `release.mjs` erzwungen). Automatisierter Nachweis: `bun run qa:obsidian-ink-smoke`.
 - Im Monorepo sind `plugins/obsidian/main.js`, `plugins/obsidian/styles.css` und der verschachtelte Plugin-Lockfile Build-Artefakte und werden nicht versioniert; der Public-Mirror erzeugt sie beim Release.
@@ -239,6 +247,7 @@ Dritter auslieferbarer Dienst neben App und Marketing, entschieden in [ADR 0001]
 - y-protocols: SyncStep1/SyncStep2 Handshake, dann Update-Forwarding
 - Persistence: Debounced 2.5s → `yDocToDocument()` → `serializeToMarkdown()` → `FileStore.write()`
 - Room wird 30s nach letztem Client-Disconnect zerstört
+- Nur Datei-Modus: Yjs-Historie je Raum nach jedem Speichern in `<BLOOMMD_DIR>/.bloommd/sync-lineage/` (Offline-Merge nach Neustart, #493, `docs/offline-konflikt.md`); im DB-Modus aus (Cloud offen, braucht Migration). Löschen/Umbenennen über die App räumt die Datei nicht auf (App ändert die Datei direkt), Aufräumen ist Folgethema
 - Env: `BLOOMMD_DIR`, `SYNC_PORT` (4100), `SYNC_PERSIST_DEBOUNCE`, `SYNC_DESTROY_DELAY`,
   `SYNC_PERSIST_RETRY_*`, `SYNC_PERSIST_SAVE_TIMEOUT_MS` (Timeouts werden per Operation
   abgeglichen und nie blind wiederholt)

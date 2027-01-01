@@ -1,4 +1,6 @@
-import { applyWikiProposal, approveWikiProposal, parseWikiPage, readWikiBundle, validateWikiProposal, type WikiPage, type WikiProposal } from "@bloommd/core/wiki";
+import { applyWikiProposal, approveWikiProposal, checkWikiReviewer, parseWikiPage, readWikiBundleFor, validateWikiProposal, wikiApplyLogFields, WikiReviewerError, type WikiPage, type WikiProposal } from "@bloommd/core/wiki";
+import type { ReadBoundary } from "@bloommd/core/read-boundary";
+import { publicWikiBoundary } from "@bloommd/core/wiki-boundary";
 import { pageCitations } from "@bloommd/core/wiki-preview";
 import {
   discardWikiProposal,
@@ -133,9 +135,25 @@ async function validationErrorsOf(wikiDir: string, proposal: WikiProposal): Prom
   }
 }
 
+/**
+ * What a signed-in user may read in the proposal list (#958). Whoever may approve (on `reviewers` in index.md, or anyone
+ * when there is no list) sees every area; everyone else sees only what the public Wiki releases.
+ */
+export async function wikiProposalReadBoundary(wikiDir: string, reviewer: string, publicAreas = process.env.BLOOMMD_WIKI_PUBLIC_AREAS): Promise<ReadBoundary | undefined> {
+  try {
+    await checkWikiReviewer(wikiDir, reviewer);
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof WikiReviewerError)) throw error;
+    return publicWikiBoundary(publicAreas).readBoundary;
+  }
+}
+
 /** Builds what the review UI needs: diffs against the current pages, cited sources and apply-ability. */
-export async function buildWikiProposalViews(config: WikiProposalsConfig, known: Record<string, string>): Promise<WikiProposalViewResult> {
-  const [records, bundle] = await Promise.all([listOpenWikiProposals(config.proposalsDir), readWikiBundle(config.wikiDir)]);
+export async function buildWikiProposalViews(config: WikiProposalsConfig, known: Record<string, string>, readBoundary?: ReadBoundary): Promise<WikiProposalViewResult> {
+  const [allRecords, bundle] = await Promise.all([listOpenWikiProposals(config.proposalsDir), readWikiBundleFor(config.wikiDir, readBoundary)]);
+  // A proposal shows its pages as a whole, so one page outside the boundary hides all of it.
+  const records = readBoundary ? allRecords.filter((record) => record.changes.every((change) => readBoundary.canRead(change.path))) : allRecords;
   const current = new Map(bundle.pages.map((page) => [page.path, page.raw]));
   const proposals: WikiProposalView[] = [];
   for (const record of records) {
@@ -170,7 +188,7 @@ export interface WikiProposalViewResult {
 
 export type WikiProposalActionResult =
   | { ok: true; status: 200; body: Record<string, unknown> }
-  | { ok: false; status: 400 | 404 | 409 | 422 | 500; code: string; error: string; paths?: string[] };
+  | { ok: false; status: 400 | 403 | 404 | 409 | 422 | 500; code: string; error: string; paths?: string[] };
 
 function storeFailure(error: unknown): WikiProposalActionResult | null {
   if (!(error instanceof WikiProposalStoreError)) return null;
@@ -218,10 +236,13 @@ export async function approveAndApplyWikiProposal(config: WikiProposalsConfig, i
     try {
       diffs = await applyWikiProposal(config.wikiDir, approved);
     } catch (error) {
+      // The signed-in user is not on `reviewers` in index.md of the Wiki: nothing was written.
+      if (error instanceof WikiReviewerError) return { ok: false, status: 403, code: "reviewer-not-allowed", error: error.message };
       // A concurrent change between validation and apply surfaces here; it is a conflict, not a server fault.
       const raced = pageChangedFailure(error instanceof Error ? error.message.split("\n") : []);
       if (raced) return raced;
-      throw error;
+      console.error(`[BloomMD] Wiki proposal ${id} could not be applied: ${error instanceof Error ? error.name : "unknown error"} ${wikiApplyLogFields(error)}`);
+      return { ok: false, status: 500, code: "apply-failed", error: "The proposal could not be applied." };
     }
     try {
       await markWikiProposalApplied(config.proposalsDir, approved, { by: reviewer });

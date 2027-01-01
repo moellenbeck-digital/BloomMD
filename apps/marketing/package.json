@@ -1,6 +1,6 @@
 {
   "name": "@bloommd/marketing",
-  "version": "0.5.9",
+  "version": "0.8.0-develop.91",
   "license": "Elastic-2.0",
   "private": true,
   "type": "module",
@@ -21,7 +21,8 @@
     "docs:screenshots:gate": "DOCS_SCREENSHOTS_TARGET=gate playwright test --config playwright.docs-screenshots.config.ts",
     "typecheck": "tsc --noEmit",
     "waitlist": "bun run scripts/waitlist.ts",
-    "news:draft": "bun run scripts/generate-news-draft.ts"
+    "news:draft": "bun run scripts/generate-news-draft.ts",
+    "seo:dates": "bun scripts/update-content-modified.ts"
   },
   "dependencies": {
     "@bloommd/core": "workspace:*",
@@ -29,7 +30,7 @@
     "@sentry/nextjs": "^10.76.2",
     "fumadocs-core": "^16.14.2",
     "import-in-the-middle": "^3.3.3",
-    "next": "16.4.2",
+    "next": "16.4.6",
     "postgres": "^3.4.9",
     "posthog-js": "^1.414.0",
     "react": "^19.2.8",

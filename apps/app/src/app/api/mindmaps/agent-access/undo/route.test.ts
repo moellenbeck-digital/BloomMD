@@ -15,11 +15,13 @@ const owned = (extra: Record<string, unknown> = {}) => ({ id: "c-1", tokenId: TO
 
 mock.module("../../../../../lib/auth", () => ({ getApiRequestIdentity: async () => identity }));
 mock.module("../../../../../lib/db", () => ({
+  listCloudDocuments: async () => ({ documents: [] }),
   consumeRateLimit: async () => null,
   normalizeUuid: (value: string | undefined | null) => value ?? null,
   getWorkspaceForUser: async (_user: string, workspaceId?: string | null) => ({ id: workspaceId ?? WORKSPACE, name: "Team", slug: "team", kind: "team", role: "owner" }),
   getAgentTokenChangeForUndo: async () => change,
   getAgentTokenRights: async () => rights,
+  setAgentTokenRights: async (input: { rights: unknown }) => input.rights,
   readCloudDocument: async () => ({ id: "doc-1", filename: "Arbeit – Plan.md", markdown: `${MAP}\n## Neu <!-- bloommd:id=neu001 -->\n`, version: 5 }),
   createAgentTokenProposal: async (input: Record<string, unknown>) => { proposals.push(input); return "p-undo"; },
   completeAgentTokenUndo: async (input: Record<string, unknown>) => { undone.push(input); return true; },

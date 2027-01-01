@@ -3,20 +3,22 @@ import { issueSession, isE2EAuthBypassEnabled, safeNextPath, sessionCookieName, 
 import { findPasswordUserByEmail } from "../../../../lib/db";
 import { appRedirectUrl } from "../../../../lib/deployment";
 import { appendAuthParams, parseWorkspaceInviteHandoff, serializeAuthParams } from "../../../../lib/invite-intent";
+import { appStartPath } from "../../../../lib/locale";
 import { verifyPasswordOrDummy } from "../../../../lib/passwordAuth";
 import { assertRateLimit, assertSameOrigin, RateLimitError, readUrlEncodedForm, RequestSecurityError } from "../../../../lib/request-security";
 
 export async function POST(request: Request) {
   let next = "/app";
   let invite = "";
-  let lang = "de";
+  let lang: "de" | "en" = "de";
 
   try {
     assertSameOrigin(request);
     const form = await readUrlEncodedForm(request);
-    next = safeNextPath(form.get("next"));
     invite = String(form.get("invite") || "");
     lang = form.get("lang") === "en" ? "en" : "de";
+    // Without an explicit `next`, an English session starts on the English app (the language lives in the URL).
+    next = safeNextPath(form.get("next"), appStartPath(lang));
     const email = validateLoginEmail(String(form.get("email") || ""));
     const password = String(form.get("password") || "");
     if (!password) {

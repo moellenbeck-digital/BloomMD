@@ -94,6 +94,50 @@ describe("local note history", () => {
     expect(contents[0]).toContain("Version 2");
   });
 
+  test("a restore taken back leaves file and history as they were, and the version stays restorable (#562)", async () => {
+    const store = new FileStore({ baseDir: dir });
+    await saveVersions(store, "test.md", 2); // current: Version 2, history: Version 0, 1
+    const before = await store.listBackups("test.md");
+    const current = await readFile(join(dir, "test.md"), "utf-8");
+    const versionOne = before[0]!;
+
+    const restore = await store.beginRestore("test.md", versionOne.id);
+    expect(await readFile(join(dir, "test.md"), "utf-8")).toContain("Version 1");
+    expect(await store.listBackups("test.md")).toHaveLength(3);
+    await restore.undo();
+
+    expect(await readFile(join(dir, "test.md"), "utf-8")).toBe(current);
+    expect(await store.listBackups("test.md")).toEqual(before);
+    // The same entry restores again.
+    const again = await store.restoreBackup("test.md", versionOne.id);
+    expect(again.nodes.get(again.rootId)!.content).toContain("Version 1");
+  });
+
+  test("a restore taken back does not cost the oldest entry at the history limit (#562)", async () => {
+    const store = new FileStore({ baseDir: dir });
+    await saveVersions(store, "test.md", NOTE_HISTORY_LIMIT);
+    const before = await store.listBackups("test.md");
+    expect(before).toHaveLength(NOTE_HISTORY_LIMIT);
+    const oldest = before[NOTE_HISTORY_LIMIT - 1]!;
+
+    const restore = await store.beginRestore("test.md", oldest.id);
+    await restore.undo();
+
+    expect(await store.listBackups("test.md")).toEqual(before);
+    expect(await store.readBackup("test.md", oldest.id)).not.toBeNull();
+  });
+
+  test("a committed restore applies the history limit like a write (#562)", async () => {
+    const store = new FileStore({ baseDir: dir });
+    await saveVersions(store, "test.md", NOTE_HISTORY_LIMIT);
+    const [newest] = await store.listBackups("test.md");
+
+    const restore = await store.beginRestore("test.md", newest!.id);
+    await restore.commit();
+
+    expect(await store.listBackups("test.md")).toHaveLength(NOTE_HISTORY_LIMIT);
+  });
+
   test("restoring works with automatic backups switched off and still backs up the current version", async () => {
     const store = new FileStore({ baseDir: dir, backupsEnabled: false });
     const backupDir = join(dir, ".bloommd", "backups");
@@ -183,6 +227,60 @@ describe("local note history", () => {
     }
 
     expect(await store.listBackups("test.md")).toHaveLength(3);
+  });
+});
+
+describe("versions added to the history from outside (#261)", () => {
+  test("addBackups lists them like any backup, later one newer, even with automatic backups off", async () => {
+    const store = new FileStore({ baseDir: dir, backupsEnabled: false });
+
+    await store.addBackups("test.md", [note("Server"), note("Gerät")], Date.UTC(2026, 10, 20, 16, 25));
+
+    const history = await store.listBackups("test.md");
+    expect(history).toHaveLength(2);
+    expect(history.map((entry) => entry.replacedAt)).toEqual(["2026-11-20T16:25:00.001Z", "2026-11-20T16:25:00.000Z"]);
+    expect(await store.readBackup("test.md", history[0]!.id)).toContain("Gerät");
+    expect(await store.readBackup("test.md", history[1]!.id)).toContain("Server");
+    // The note itself is untouched.
+    expect(await readFile(join(dir, "test.md"), "utf-8")).toContain("Version 0");
+  });
+
+  test("the limit applies: the oldest entries go, the newest device version stays on top", async () => {
+    const store = new FileStore({ baseDir: dir });
+    const runs = NOTE_HISTORY_LIMIT; // two entries per run, so twice the limit
+    for (let run = 0; run < runs; run += 1) await store.addBackups("test.md", [note(`s${run}`), note(`c${run}`)], 1_000 + run * 10);
+
+    const history = await store.listBackups("test.md");
+    expect(history).toHaveLength(NOTE_HISTORY_LIMIT);
+    expect(await store.readBackup("test.md", history[0]!.id)).toContain(`c${runs - 1}`);
+    expect(await store.readBackup("test.md", history[1]!.id)).toContain(`s${runs - 1}`);
+  });
+
+  test("two merges in the same millisecond keep all four entries", async () => {
+    const store = new FileStore({ baseDir: dir });
+    await store.addBackups("test.md", [note("s1"), note("c1")], 5_000);
+    await store.addBackups("test.md", [note("s2"), note("c2")], 5_000);
+    expect(await store.listBackups("test.md")).toHaveLength(4);
+  });
+
+  test("restoring such an entry replaces the note and keeps the replaced version", async () => {
+    const store = new FileStore({ baseDir: dir });
+    await store.addBackups("test.md", [note("Server"), note("Gerät")]);
+    const [device] = await store.listBackups("test.md");
+
+    await store.restoreBackup("test.md", device!.id);
+
+    expect(await readFile(join(dir, "test.md"), "utf-8")).toContain("Gerät");
+    expect(await store.listBackups("test.md")).toHaveLength(3);
+  });
+
+  test("folders keep their own history", async () => {
+    await mkdir(join(dir, "team"));
+    await writeFile(join(dir, "team", "test.md"), note("x"), "utf-8");
+    const store = new FileStore({ baseDir: dir });
+    await store.addBackups("team/test.md", [note("a"), note("b")]);
+    expect(await store.listBackups("team/test.md")).toHaveLength(2);
+    expect(await store.listBackups("test.md")).toHaveLength(0);
   });
 });
 

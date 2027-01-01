@@ -1,10 +1,11 @@
 /**
  * A live sync connection follows its access token (#111, "revocation takes effect at once"): when
- * the token is revoked or expired, or the owner lowers its right, the open WebSocket stops
- * writing from the next message on, and a ticket of such a token no longer opens a connection.
+ * the token is revoked or expired, the open WebSocket stops writing from the next message on, and
+ * a ticket of such a token no longer opens a connection. An agent token never writes live (#636).
+ * What happens to a client that sends nothing: sync-open-connection-access-db.integration.test.ts.
  * Real Postgres, a real sync server in this process, the real client (SyncProvider) and the real
  * routes. Runs only with BLOOMMD_TEST_DATABASE_URL (a throwaway database; it is migrated here),
- * e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 postgres:17-alpine`.
+ * e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 pgvector/pgvector:pg17`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -55,12 +56,12 @@ describe.skipIf(!url)("sync connections follow their access token (Postgres, rea
   const stored = async (filename: string) => (await db.readCloudDocument(aliceId, filename, teamId))?.markdown ?? "";
   const inRoom = (marker: string) => syncRooms().some((room) => serializeToMarkdown(yDocToDocument(room.yDoc)).includes(marker));
 
-  /** A map, an agent token (with the given right) and an open live connection of that token. */
-  const openSession = async (options: { access?: string; personal?: boolean } = {}) => {
+  /** A map, a token (a person's own, or an agent's with the given right) and its open live connection. */
+  const openSession = async (options: { access?: string; agent?: boolean } = {}) => {
     const filename = `Learnings › dev-team – live ${++counter}.md`;
     await db.writeCloudDocument({ userId: aliceId, workspaceId: teamId, filename, markdown: "# Karte\n\nStart.\n", frontmatter: {} });
-    const created = await db.createAccessToken({ userId: aliceId, name: `live ${counter} ${run}`, scope: "write", ...(options.personal ? {} : { agentName: `Live-${counter}` }) });
-    if (!options.personal) expect((await setRights(created.id, options.access ?? "write")).status).toBe(200);
+    const created = await db.createAccessToken({ userId: aliceId, name: `live ${counter} ${run}`, scope: "write", ...(options.agent ? { agentName: `Live-${counter}` } : {}) });
+    if (options.agent) expect((await setRights(created.id, options.access ?? "write")).status).toBe(200);
     const ticket = await ticketFor(created.token, filename);
     expect(ticket.status).toBe(200);
 
@@ -76,7 +77,12 @@ describe.skipIf(!url)("sync connections follow their access token (Postgres, rea
       const current = yDocToDocument(doc);
       yUpdateContentDiff(doc, current.rootId, current.nodes.get(current.rootId)?.content ?? "", `${current.nodes.get(current.rootId)?.content ?? ""} ${marker}`);
     };
-    return { filename, tokenId: created.id, token: created.token, state, edit, ticketPermission: ticket.body!.permission };
+    /** What a modified client can do: set the release state and the reviewer list in the shared document. */
+    const claimRelease = () => {
+      const meta = doc.getMap("meta");
+      meta.set("frontmatter", { ...(meta.get("frontmatter") as Record<string, unknown>), freigabe: "freigegeben", freigegeben_von: "Erfundene Pruefung", reviewers: ["Live-Agent"] });
+    };
+    return { filename, tokenId: created.id, token: created.token, state, edit, claimRelease, ticketPermission: ticket.body!.permission };
   };
 
   beforeAll(async () => {
@@ -126,6 +132,44 @@ describe.skipIf(!url)("sync connections follow their access token (Postgres, rea
     expect(await waitFor(async () => (await stored(session.filename)).includes("KONTROLLE-LIVE"))).toBe(true);
   });
 
+  test("an agent token with the write right reads live but cannot edit live (#636)", async () => {
+    const session = await openSession({ agent: true });
+    expect(session.ticketPermission).toBe("read");
+    session.edit("AGENT-LIVE");
+    await Bun.sleep(500);
+    expect(inRoom("AGENT-LIVE")).toBe(false);
+    expect(await stored(session.filename)).not.toContain("AGENT-LIVE");
+    expect(session.state.revoked).toBe(false);
+  });
+
+  test("an agent token cannot set a release or a reviewer list over the live connection (#636)", async () => {
+    const session = await openSession({ agent: true });
+    session.claimRelease();
+    await Bun.sleep(500);
+    const live = syncRooms().map((room) => serializeToMarkdown(yDocToDocument(room.yDoc))).join("\n");
+    expect(live).not.toContain("Erfundene Pruefung");
+    expect(await stored(session.filename)).not.toContain("Erfundene Pruefung");
+    expect(await stored(session.filename)).not.toContain("reviewers");
+  });
+
+  test("a ticket that claims write for an agent token is held to read by the sync server (#636)", async () => {
+    const session = await openSession({ agent: true });
+    const document = (await db.readCloudDocument(aliceId, session.filename, teamId))!;
+    const { signSyncTicket } = await import("../../packages/core/src/index");
+    const ticket = signSyncTicket({ userId: aliceId, workspaceId: teamId, documentId: document.id!, filename: session.filename, permission: "write", tokenId: session.tokenId, exp: Math.floor(Date.now() / 1000) + 60 }, SYNC_SECRET);
+    const template = (await import("../../packages/core/src/index")).documentToYDoc(parseFile("leer.md", "# Leer\n"));
+    const doc = new (template.constructor as new () => typeof template)();
+    const provider = new SyncProvider({ url: `${process.env.NEXT_PUBLIC_SYNC_URL!.replace(/^http/, "ws")}/ws/${document.id}?ticket=${encodeURIComponent(ticket)}`, doc, resyncIntervalMs: 150, connectionTimeoutMs: 10_000, maxReconnectAttempts: 0 });
+    providers.push({ destroy: () => provider.destroy() });
+    provider.connect();
+    expect(await waitFor(() => yDocToDocument(doc).nodes.size > 0)).toBe(true);
+    const current = yDocToDocument(doc);
+    yUpdateContentDiff(doc, current.rootId, current.nodes.get(current.rootId)?.content ?? "", "FALSCHES-TICKET");
+    await Bun.sleep(500);
+    expect(inRoom("FALSCHES-TICKET")).toBe(false);
+    expect(await stored(session.filename)).not.toContain("FALSCHES-TICKET");
+  });
+
   test("revoking the token ends the open connection: the next edit is not applied and the client is told", async () => {
     const session = await openSession();
     session.edit("VOR-WIDERRUF");
@@ -141,14 +185,12 @@ describe.skipIf(!url)("sync connections follow their access token (Postgres, rea
     expect(await stored(session.filename)).toContain("VOR-WIDERRUF");
   });
 
-  test("a personal token (no agent name) is followed as well", async () => {
-    const session = await openSession({ personal: true });
-    session.edit("PERSOENLICH-VOR");
-    expect(await waitFor(async () => (await stored(session.filename)).includes("PERSOENLICH-VOR"))).toBe(true);
+  test("an agent token is followed as well", async () => {
+    const session = await openSession({ agent: true });
     await db.revokeAccessToken(aliceId, session.tokenId);
-    session.edit("PERSOENLICH-NACH");
+    session.edit("AGENT-NACH-WIDERRUF");
     expect(await waitFor(() => session.state.revoked)).toBe(true);
-    expect(await stored(session.filename)).not.toContain("PERSOENLICH-NACH");
+    expect(await stored(session.filename)).not.toContain("AGENT-NACH-WIDERRUF");
   });
 
   test("an expired token ends the open connection", async () => {
@@ -159,11 +201,8 @@ describe.skipIf(!url)("sync connections follow their access token (Postgres, rea
     expect(await stored(session.filename)).not.toContain("ABGELAUFEN");
   });
 
-  test("lowering the right takes effect on the next edit; the connection itself stays open to read", async () => {
-    const session = await openSession();
-    session.edit("RECHT-WRITE-1");
-    expect(await waitFor(async () => (await stored(session.filename)).includes("RECHT-WRITE-1"))).toBe(true);
-
+  test("lowering an agent's right below write keeps the connection open to read", async () => {
+    const session = await openSession({ agent: true });
     for (const lowered of ["read", "propose"]) {
       expect((await setRights(session.tokenId, lowered)).status).toBe(200);
       session.edit(`RECHT-${lowered}`);
@@ -174,25 +213,33 @@ describe.skipIf(!url)("sync connections follow their access token (Postgres, rea
     expect(session.state.revoked).toBe(false);
   });
 
-  test("the longest area decides on every edit: write below Learnings/dev-team stays, then a read there stops it", async () => {
-    const session = await openSession();
-    // Default read, but write in the sub-area of this map: the edit goes through.
-    expect((await setRights(session.tokenId, "read", { Learnings: "read", "Learnings/dev-team": "write" })).status).toBe(200);
-    session.edit("BEREICH-WRITE");
-    expect(await waitFor(async () => (await stored(session.filename)).includes("BEREICH-WRITE"))).toBe(true);
+  test("E4 = V2 (#705): a token without a rights row gets no sync ticket, like for a map that does not exist", async () => {
+    const filename = `Learnings › dev-team – ohne Recht ${++counter}.md`;
+    await db.writeCloudDocument({ userId: aliceId, workspaceId: teamId, filename, markdown: "# Karte\n\nStart.\n", frontmatter: {} });
+    const created = await db.createAccessToken({ userId: aliceId, name: `ohne ${counter} ${run}`, scope: "write", agentName: `Ohne-${counter}` });
+    expect(await db.getAgentTokenRights(created.id, teamId)).toEqual({ access: "kein", areas: {} });
+    const refused = await ticketFor(created.token, filename);
+    expect(refused.status).not.toBe(200);
+    const missing = await ticketFor(created.token, `Learnings › dev-team – gibt es nicht ${counter}.md`);
+    expect(refused.status).toBe(missing.status);
+  });
 
-    // Default write, but the sub-area of this map is read-only: the next edit is not applied.
-    expect((await setRights(session.tokenId, "write", { "Learnings/dev-team": "read" })).status).toBe(200);
+  test("the longest area decides on every message: kein below Learnings/dev-team closes the connection", async () => {
+    const session = await openSession({ agent: true });
+    expect((await setRights(session.tokenId, "kein", { Learnings: "kein", "Learnings/dev-team": "read" })).status).toBe(200);
     session.edit("BEREICH-READ");
     await Bun.sleep(400);
-    expect(inRoom("BEREICH-READ")).toBe(false);
-    expect(await stored(session.filename)).not.toContain("BEREICH-READ");
     expect(session.state.revoked).toBe(false);
+
+    expect((await setRights(session.tokenId, "write", { "Learnings/dev-team": "kein" })).status).toBe(200);
+    session.edit("BEREICH-KEIN");
+    expect(await waitFor(() => session.state.revoked)).toBe(true);
+    expect(await stored(session.filename)).not.toContain("BEREICH-KEIN");
   });
 
   test("a ticket issued before the revocation or the downgrade no longer opens or writes", async () => {
     // Revoked after the ticket was issued: the connection is refused, nothing is sent to the client.
-    const revoked = await openSession();
+    const revoked = await openSession({ agent: true });
     const staleTicket = await ticketFor(revoked.token, revoked.filename);
     await db.revokeAccessToken(aliceId, revoked.tokenId);
     const frames: number[] = [];
@@ -210,7 +257,7 @@ describe.skipIf(!url)("sync connections follow their access token (Postgres, rea
     const lowered = await openSession();
     const writeTicket = await ticketFor(lowered.token, lowered.filename);
     expect(writeTicket.body!.permission).toBe("write");
-    await setRights(lowered.tokenId, "read");
+    await sql`update bloom_access_tokens set scope = 'read' where id = ${lowered.tokenId}`;
     const template = (await import("../../packages/core/src/index")).documentToYDoc(parseFile("leer.md", "# Leer\n"));
     const doc = new (template.constructor as new () => typeof template)();
     const provider = new SyncProvider({ url: writeTicket.body!.websocketUrl as string, doc, resyncIntervalMs: 150, connectionTimeoutMs: 10_000, maxReconnectAttempts: 0 });

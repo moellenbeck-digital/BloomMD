@@ -163,7 +163,7 @@ describe("export shape", () => {
 
     expect(data.sourceVerification).toBe("verified");
     expect(data.status).toMatchObject({ pageCount: 2, expiredPageCount: 1, okfVersion: "0.2" });
-    expect(data.status.trustCounts).toEqual({ verified: 1, generated: 0, unattributed: 1 });
+    expect(data.status.trustCounts).toEqual({ verified: 1, outdated: 0, generated: 0, unattributed: 1 });
     expect(data.status.statusCounts).toEqual({ draft: 1, stable: 1, deprecated: 0 });
     expect(data.graphHealth.brokenLinks).toBeGreaterThan(0);
   });

@@ -3,7 +3,8 @@ import { getApiRequestIdentity } from "../../../../../lib/auth";
 import { isAgentTokenIdentity } from "../../../../../lib/agent-gate";
 import { getMindmapStorage } from "../../../../../lib/mindmap-storage";
 import { assertSameOriginForIdentity, readJsonBody } from "../../../../../lib/request-security";
-import { SyncMutationError, writeThroughSyncServer } from "../../../../../lib/sync-room-status";
+import { isQuotaMutationError, quotaExceededResponse } from "../../../../../lib/account-quota";
+import { restoreRoomThroughSyncServer, SyncMutationError, writeThroughSyncServer } from "../../../../../lib/sync-room-status";
 import { workspaceErrorResponse } from "../../../../../lib/workspace-api";
 
 interface RouteParams {
@@ -83,18 +84,45 @@ export async function POST(request: Request, { params }: RouteParams) {
         if (error instanceof SyncMutationError && error.code === "VERSION_CONFLICT") {
           return NextResponse.json({ error: "Document changed on the server.", code: error.code }, { status: 409 });
         }
+        if (isQuotaMutationError(error)) return quotaExceededResponse(request, error.details.usedBytes, error.details.limitBytes);
         console.warn("[BloomMD] Restoring a cloud version failed:", error instanceof Error ? error.name : "unknown");
         const code = error instanceof SyncMutationError ? error.code : "SYNC_MUTATION_UNAVAILABLE";
         return NextResponse.json({ error: "The version could not be restored through the sync server.", code }, { status: error instanceof SyncMutationError && error.status === 409 ? 409 : 503 });
       }
     }
 
+    const markdown = await store.readRevision(filename, revisionId);
+    let restore: Awaited<ReturnType<typeof store.restoreRevision>>;
     try {
-      await store.restoreRevision(filename, revisionId);
+      restore = await store.restoreRevision(filename, revisionId);
     } catch (error) {
       if (error instanceof Error && error.message === "BACKUP_NOT_FOUND") return NextResponse.json({ error: "Version not found." }, { status: 404 });
       throw error;
     }
+    if (markdown !== null) {
+      try {
+        // A session that is still open holds the replaced state and would write it over the restored
+        // file again: the room takes the restored version, and with it every client connected to it.
+        // Without an open room there is nothing to tell and the restore stands.
+        await restoreRoomThroughSyncServer(filename, { filename, markdown });
+      } catch (error) {
+        // A sync server that does not answer holds no room that could overwrite the file.
+        if (error instanceof SyncMutationError) {
+          // Code, HTTP status and the sync server's own message (a fixed text, never note content).
+          console.warn("[BloomMD] The open session did not take the restored version:", error.code, `status=${error.status}`, error.message);
+          // No half restore: the file and the history go back to what they were. The version the user
+          // picked stays in the list and can be restored again; the rollback adds no entry of its own.
+          try {
+            await restore?.undo();
+          } catch (rollbackError) {
+            console.error("[BloomMD] The restore could not be rolled back:", rollbackError instanceof Error ? rollbackError.name : "unknown");
+          }
+          return NextResponse.json({ error: "The open session could not take the restored version.", code: error.code }, { status: 503 });
+        }
+        console.warn("[BloomMD] Sync server unreachable after a local restore:", error instanceof Error ? error.name : "unknown");
+      }
+    }
+    await restore?.commit();
     const restored = await store.read(filename);
     return NextResponse.json({ filePath: restored.filePath, frontmatter: restored.frontmatter, storage: restored.storage });
   } catch (err) {

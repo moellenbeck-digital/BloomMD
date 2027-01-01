@@ -171,7 +171,7 @@ const defaultQaTargets: QaTargets = {
   gapMax: 0,
   manualMax: 12,
   hybridMin: 10,
-  hybridMax: 18,
+  hybridMax: 22,
 };
 
 const releaseGates: AutoGate[] = [
@@ -340,7 +340,7 @@ function usage(): string {
     "  --target-gap-max <n>      Default 0",
     "  --target-manual-max <n>   Default 12",
     "  --target-hybrid-min <n>   Default 10",
-    "  --target-hybrid-max <n>   Default 18",
+    "  --target-hybrid-max <n>   Default 22",
     "  --help                    Show this help",
   ].join("\n");
 }
@@ -1596,7 +1596,7 @@ function renderMarkdownReport(report: QaReport, warnings: string[]): string {
     "",
     "## Automation Debt",
     "",
-    `Target: Auto ${report.automationDebt.target.autoMin}-${report.automationDebt.target.autoMax} / 108, Gap <= ${report.automationDebt.target.gapMax}, Manual <= ${report.automationDebt.target.manualMax}, Hybrid ${report.automationDebt.target.hybridMin}-${report.automationDebt.target.hybridMax} / 108`,
+    `Target: Auto ${report.automationDebt.target.autoMin}-${report.automationDebt.target.autoMax} / 115, Gap <= ${report.automationDebt.target.gapMax}, Manual <= ${report.automationDebt.target.manualMax}, Hybrid ${report.automationDebt.target.hybridMin}-${report.automationDebt.target.hybridMax} / 115`,
     `Debt counts: P0 ${report.automationDebt.bySeverity.P0}, P1 ${report.automationDebt.bySeverity.P1}, P2 ${report.automationDebt.bySeverity.P2}`,
     report.automationDebt.targetViolations.length > 0
       ? `Target violations: ${report.automationDebt.targetViolations.join("; ")}`
@@ -1728,7 +1728,7 @@ function renderHtmlReport(report: QaReport, warnings: string[], reportDir: strin
         ]),
     ),
     "<h2>Automation Debt</h2>",
-    `<p>Target: Auto ${report.automationDebt.target.autoMin}-${report.automationDebt.target.autoMax} / 108, Gap &le; ${report.automationDebt.target.gapMax}, Manual &le; ${report.automationDebt.target.manualMax}, Hybrid ${report.automationDebt.target.hybridMin}-${report.automationDebt.target.hybridMax} / 108</p>`,
+    `<p>Target: Auto ${report.automationDebt.target.autoMin}-${report.automationDebt.target.autoMax} / 115, Gap &le; ${report.automationDebt.target.gapMax}, Manual &le; ${report.automationDebt.target.manualMax}, Hybrid ${report.automationDebt.target.hybridMin}-${report.automationDebt.target.hybridMax} / 115</p>`,
     report.automationDebt.targetViolations.length > 0
       ? `<p><strong>Target violations:</strong> ${escapeHtml(report.automationDebt.targetViolations.join("; "))}</p>`
       : "<p><strong>Target violations:</strong> none</p>",

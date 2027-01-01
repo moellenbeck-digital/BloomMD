@@ -80,6 +80,6 @@ free trial account. A reduced Markdown example is enough for an error report.
 
 First have a look at [Troubleshooting](/docs/fehlerbehebung?lang=en), which covers the common cases.
 
-Signed-in free trial account users use the Feedback button. A screenshot is required; a short video is optional.
+Signed-in free trial account users use the Feedback button. A screenshot and a short video are optional but help.
 Do not upload private Markdown, credentials, or third-party personal data. The Document view shows
 the opened file; the Workspace view shows folders, files, and references.

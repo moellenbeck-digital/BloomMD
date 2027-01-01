@@ -34,6 +34,33 @@ afterEach(async () => {
   await rm(tempDir, { recursive: true, force: true });
 });
 
+describe("plain Markdown identity", () => {
+  test("reading a legacy file never rewrites it; saving removes only heading IDs and keeps the session", async () => {
+    const raw = '# Root <!-- bloommd:id=root -->\n\n## Same <!-- bloommd:id=a -->\n\n## Same <!-- bloommd:id=b -->\n';
+    await writeFile(join(tempDir, "legacy.md"), raw);
+    const store = new FileStore({ baseDir: tempDir });
+    const doc = await store.read("legacy.md");
+    expect(await readFile(join(tempDir, "legacy.md"), "utf8")).toBe(raw);
+    await store.write(doc);
+    expect(await readFile(join(tempDir, "legacy.md"), "utf8")).not.toContain("bloommd:id=");
+    expect([...(await store.read("legacy.md")).nodes.keys()]).toEqual([...doc.nodes.keys()]);
+    const reopened = await new FileStore({ baseDir: tempDir }).read("legacy.md");
+    expect(reopened.nodes.size).toBe(3);
+    expect([...reopened.nodes.values()].filter((node) => node.title === "Same")).toHaveLength(2);
+  });
+
+  test("an unambiguous external rename retains identity without writing the external file", async () => {
+    const store = new FileStore({ baseDir: tempDir });
+    const before = await store.read("test.md");
+    const external = SAMPLE_MD.replace("# File Store Test", "# Renamed");
+    await writeFile(join(tempDir, "test.md"), external);
+    const after = await store.read("test.md");
+    expect(after.rootId).toBe(before.rootId);
+    expect(after.nodes.get(after.rootId)?.title).toBe("Renamed");
+    expect(await readFile(join(tempDir, "test.md"), "utf8")).toBe(external);
+  });
+});
+
 describe("markdown filename safety", () => {
   test("keeps existing .md extension intact", () => {
     expect(normalizeMarkdownFilename("roadmap.md")).toBe("roadmap.md");
@@ -96,6 +123,17 @@ describe("FileStore", () => {
 
     doc.filePath = resolve(tempDir, "../escape.md");
     await expect(store.write(doc)).rejects.toThrow("escapes base directory");
+  });
+
+  test("reports a history entry that could not be added (#1322)", async () => {
+    const store = new FileStore({ baseDir: tempDir });
+    // What a history folder removed during the write comes back as.
+    const gone = spyOn(store as unknown as { createBackupFile: () => Promise<number | null> }, "createBackupFile").mockResolvedValue(null);
+    try {
+      await expect(store.addBackups("test.md", ["# Kept"])).rejects.toThrow("could not be kept");
+    } finally {
+      gone.mockRestore();
+    }
   });
 
   test("creates a timestamped backup before overwriting an existing file", async () => {
@@ -365,5 +403,48 @@ describe("readTemplates", () => {
 
   test("refuses a folder outside the workspace", async () => {
     await expect(new FileStore({ baseDir: tempDir }).readTemplates("../outside")).rejects.toThrow();
+  });
+});
+
+describe("a note with invalid YAML (#1261)", () => {
+  const broken = "---\ntitle: Synthetic: broken\n---\n# Broken\n";
+
+  test("stays byte-identical while writers run in parallel, and their good notes lose nothing", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "bloommd-yaml-"));
+    try {
+      const brokenPath = join(directory, "broken.md");
+      const goodPath = join(directory, "good.md");
+      await writeFile(brokenPath, broken, "utf-8");
+      await writeFile(goodPath, "# Good\n", "utf-8");
+      const writers = Array.from({ length: 8 }, () => new FileStore({ baseDir: directory }));
+      const replacement = parser.parseFile(brokenPath, "# Replacement\n");
+      const results = await Promise.allSettled(writers.flatMap((store, index) => [
+        store.write(replacement),
+        store.update("good.md", (current) => parser.parseFile(goodPath, `${current.rawMarkdown}\n## Writer ${index}\n`)),
+      ]));
+      expect(results.filter((_, i) => i % 2 === 0).every((result) => result.status === "rejected")).toBe(true);
+      expect(results.filter((_, i) => i % 2 === 1).every((result) => result.status === "fulfilled")).toBe(true);
+      expect((await readFile(brokenPath)).equals(Buffer.from(broken))).toBe(true);
+      const good = await readFile(goodPath, "utf-8");
+      for (let index = 0; index < writers.length; index++) expect(good).toContain(`## Writer ${index}`);
+      expect((await readdir(directory)).filter((name) => name.endsWith(".bloommd-tmp"))).toEqual([]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("is never saved over", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "bloommd-yaml-"));
+    try {
+      const path = join(directory, "broken.md");
+      await writeFile(path, broken, "utf-8");
+      const store = new FileStore({ baseDir: directory });
+      const replacement = parser.parseFile(path, "# Replacement\n");
+      await expect(store.write(replacement)).rejects.toThrow("YAML");
+      await expect(store.overwrite(replacement)).rejects.toThrow("YAML");
+      expect(await readFile(path, "utf-8")).toBe(broken);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

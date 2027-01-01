@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { withAppLocale } from "../../lib/locale";
 import { authCopy, type AuthLocale } from "../../lib/auth-copy";
 
 interface WorkspaceInviteActionsProps {
@@ -33,7 +34,7 @@ export function WorkspaceInviteActions({ handoff, workspaceId, locale }: Workspa
                 : serverError || copy.invitationJoinFailed;
         throw new Error(message);
       }
-      window.location.assign(`/app?workspace=${encodeURIComponent(payload.workspaceId || workspaceId)}`);
+      window.location.assign(withAppLocale(`/app?workspace=${encodeURIComponent(payload.workspaceId || workspaceId)}`, locale));
     } catch (acceptError) {
       setError(acceptError instanceof Error ? acceptError.message : copy.invitationJoinFailed);
       setBusy(false);

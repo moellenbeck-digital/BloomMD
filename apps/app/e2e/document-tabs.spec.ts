@@ -13,7 +13,8 @@
  * Nicht prüfbar am Dev-System: dieselbe Datei in zwei Cloud-Workspaces (K8, zweiter Satz) — das Dev-System
  * läuft im Dateimodus ohne Datenbank, `/api/workspaces` antwortet 401 „A cloud session is required.“.
  * Der lokale Ordner (K12–K14) läuft über den Ordner-Mock aus auth-shortcuts.spec.ts. Der Sync ist in
- * diesen Fällen nie verbunden; nur dann gibt es überhaupt einen Unsaved-Status (K9–K11).
+ * diesen Fällen nie verbunden (`installDocApi` meldet dem Client keine Sync-URL); nur dann gibt es überhaupt einen
+ * Unsaved-Status (K9–K11).
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
@@ -128,6 +129,9 @@ function documentFromMarkdown(filename: string, markdown: string) {
 /** Liefert die Dokumente `files` (Dateiname → Titel) aus dem Speicher des Tests; der erste Eintrag wird beim Start geöffnet. */
 async function installDocApi(page: Page, files: Record<string, string>): Promise<MockDocApi> {
   const api: MockDocApi = { saved: new Map(), puts: [], failPut: false };
+  // Ungesichert-Status und PUT-Speichern gibt es nur ohne verbundenen Sync-Raum (`persistDocument` in app/app/page.tsx).
+  // Das Testsystem hat einen erreichbaren Sync-Server, der lokale Lauf nicht; ohne Sync-URL gilt überall dasselbe.
+  await page.route("**/api/config", (route) => route.fulfill({ json: { syncUrl: "", ticketEndpoint: "" } }));
   for (const [filename, title] of Object.entries(files)) api.saved.set(filename, starterMarkdown(title));
   await page.route(
     (url) => url.pathname === "/api/mindmaps" || /^\/api\/mindmaps\/[^/]+$/.test(url.pathname),
@@ -234,7 +238,7 @@ async function installBrowserWorkspaceMock(page: Page) {
       constructor(readonly name: string, private readonly path: string) {}
       async getFile() {
         const path = this.path;
-        return { text: async () => files[path] ?? "" };
+        return { arrayBuffer: async () => new TextEncoder().encode(files[path] ?? "").buffer, text: async () => files[path] ?? "" };
       }
       async queryPermission(options?: { mode?: string }) {
         return options?.mode === "readwrite" ? state.readwrite : state.read;
@@ -539,7 +543,7 @@ test.describe("Dokument-Tabs und Navigation @t52", () => {
     await expect(page.locator('[data-testid="mindmap-node"]')).toHaveCount(3);
   });
 
-  test("K11: Schließen mit ungespeichertem Stand fragt nach (Abbrechen, Verwerfen, Speichern und schließen) @t52", async ({ page, request }) => {
+  test("K11: Schließen mit ungespeichertem Stand fragt nach (Abbrechen, Verwerfen, Speichern und schließen) @t52 @t564", async ({ page, request }) => {
     const run = Date.now();
     const { files, titles, map } = names(run, ["start", "a", "b"]);
     const email = uniqueEmail("tabs-confirm");
@@ -667,3 +671,89 @@ test.describe("Dokument-Tabs und Navigation @t52", () => {
     await expect(tabOf(page, "overview.md")).toHaveAttribute("aria-selected", "true");
   });
 });
+
+for (const locale of ["de", "en"] as const) {
+  test(`@t1222 missing file tab can be closed (${locale})`, async ({ page, request }) => {
+    const { files, titles, map } = names(Date.now(), ["start", "a"]);
+    const email = uniqueEmail(`missing-${locale}`);
+    await createAccount(request, email);
+    await prepare(page, locale);
+    const api = await installDocApi(page, map);
+    await login(page, email);
+    // /app takes its language from `?lang=` (see K6), not from localStorage.
+    if (locale === "en") {
+      await page.goto("/app?lang=en", { waitUntil: "domcontentloaded" });
+      await expect(page.locator("#mindmap-canvas")).toBeVisible();
+    }
+    await openByTitle(page, titles.a!);
+    await tabOf(page, files.start!).click();
+    await expect(tabOf(page, files.start!)).toHaveAttribute("aria-selected", "true");
+    api.saved.delete(files.a!);
+    await tabOf(page, files.a!).click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog).toContainText(locale === "de" ? "Diese Notiz gibt es nicht mehr." : "This note no longer exists.");
+    await expect(dialog).not.toContainText("Mindmap not found");
+    await dialog.getByRole("button", { name: locale === "de" ? "Tab schließen" : "Close tab", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(tabOf(page, files.a!)).toHaveCount(0);
+    await expect(tabOf(page, files.start!)).toHaveAttribute("aria-selected", "true");
+  });
+}
+
+for (const switched of [false, true]) {
+  const when = switched ? "after another tab was chosen" : "while the previous note is still on screen";
+  test(`@t1222 late 404 of a missing tab ${when} keeps unsaved input`, async ({ page, request }) => {
+    const { files, titles, map } = names(Date.now(), ["start", "a", "b"]);
+    const email = uniqueEmail(`late-404-${switched ? "switched" : "stayed"}`);
+    await createAccount(request, email);
+    await prepare(page);
+    const api = await installDocApi(page, map);
+    await login(page, email);
+    await openByTitle(page, titles.a!);
+    await openByTitle(page, titles.b!);
+    await tabOf(page, files.start!).click();
+    await expect(rootOf(page, titles.start!)).toBeVisible();
+
+    api.saved.delete(files.a!);
+    let held = false;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    await page.route((url) => url.pathname === `/api/mindmaps/${files.a}`, async (route) => {
+      held = true;
+      await gate;
+      await route.fallback();
+    });
+    const missing = page.waitForResponse((response) => response.url().includes(files.a!) && response.status() === 404);
+    await tabOf(page, files.a!).click();
+    await expect.poll(() => held, { message: "the read of the missing note is under way" }).toBe(true);
+    await addChildNode(page);
+    const nodes = page.locator('[data-testid="mindmap-node"]');
+    await expect(nodes).toHaveCount(3);
+
+    const dialog = page.getByRole("alertdialog");
+    if (switched) {
+      await tabOf(page, files.b!).click();
+      await expect(rootOf(page, titles.b!)).toBeVisible();
+      release();
+      await (await missing).finished();
+      // The outdated answer is dropped: no dialog over the note chosen later.
+      await page.waitForTimeout(500);
+      await expect(dialog).toHaveCount(0);
+      await expect(tabOf(page, files.b!)).toHaveAttribute("aria-selected", "true");
+    } else {
+      release();
+      await dialog.getByRole("button", { name: "Tab schließen", exact: true }).click();
+      await expect(tabOf(page, files.a!)).toHaveCount(0);
+      await expect(tabOf(page, files.start!)).toHaveAttribute("aria-selected", "true");
+      await expect(nodes, "the input stays on screen").toHaveCount(3);
+      await tabOf(page, files.b!).click();
+      await expect(rootOf(page, titles.b!)).toBeVisible();
+    }
+
+    await expect.poll(() => headingCount(api.saved.get(files.start!)), { message: "the input was saved on leaving" }).toBe(3);
+    expect(api.puts.filter((put) => put.filename !== files.start), "nothing else was written").toEqual([]);
+    await tabOf(page, files.start!).click();
+    await expect(rootOf(page, titles.start!)).toBeVisible();
+    await expect(nodes).toHaveCount(3);
+  });
+}

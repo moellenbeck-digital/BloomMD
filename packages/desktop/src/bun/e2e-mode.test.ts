@@ -45,4 +45,11 @@ describe("parseDesktopArgs", () => {
     expect(parsed.cliTargetArg).toBe(link);
     expect(parsed.e2e.enabled).toBe(false);
   });
+
+  it("forces failing saves only in E2E mode", () => {
+    expect(parseDesktopArgs(["--e2e", "--e2e-fail-save"], {}, "/workspace").e2e.failSave).toBe(true);
+    expect(parseDesktopArgs(["--e2e"], { BLOOMMD_E2E_FAIL_SAVE: "1" }, "/workspace").e2e.failSave).toBe(true);
+    expect(parseDesktopArgs(["--e2e"], {}, "/workspace").e2e.failSave).toBe(false);
+    expect(parseDesktopArgs([], { BLOOMMD_E2E_FAIL_SAVE: "1" }, "/workspace").e2e.failSave).toBe(false);
+  });
 });

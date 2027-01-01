@@ -1,37 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { productionConfigErrors, productionConfigWarnings } from "./production-config";
-
-function appEnv(): NodeJS.ProcessEnv {
-  return {
-    DATABASE_URL: "postgresql://u:p@app-db:5432/bloommd?sslmode=require",
-    BLOOMMD_AUTH_SECRET: "Uz8v-71mQp4R_yB6tK2sL9wX0c3D5e7F",
-    BLOOMMD_REQUIRE_AUTH: "1",
-    BLOOMMD_BETA_ACCESS: "1",
-    BLOOMMD_BETA_ALLOWED_EMAILS: "tester@bloommd.local",
-    BLOOMMD_BILLING_ENABLED: "0",
-    BLOOMMD_FEEDBACK_ENABLED: "1",
-    BLOOMMD_FEEDBACK_GITHUB_TOKEN: "github_pat_feedback_token_with_entropy_123456789",
-    BLOOMMD_FEEDBACK_GITHUB_REPO: "moellenbeck-digital/BloomMD",
-    BLOOMMD_FEEDBACK_S3_ENDPOINT: "https://s3.bloommd.app",
-    BLOOMMD_FEEDBACK_S3_REGION: "eu-central-1",
-    BLOOMMD_FEEDBACK_S3_BUCKET: "bloommd-feedback",
-    BLOOMMD_FEEDBACK_S3_ACCESS_KEY_ID: "feedback-access",
-    BLOOMMD_FEEDBACK_S3_SECRET_ACCESS_KEY: "fdbk-N8vQ4mR2zP7xL9cT6yA3wH5uJ1sK",
-    RESEND_API_KEY: "re_app",
-    RESEND_FROM_EMAIL: "BloomMD <app@bloommd.app>",
-    SENTRY_DSN: "https://abc@example.ingest.sentry.io/1",
-    NEXT_PUBLIC_SENTRY_DSN: "https://abc@example.ingest.sentry.io/1",
-    NEXT_PUBLIC_SITE_URL: "https://bloommd.app",
-    NEXT_PUBLIC_APP_URL: "https://bloommd.app",
-    NEXT_PUBLIC_MARKETING_URL: "https://bloommd.io",
-    BLOOMMD_LEGAL_BUSINESS_NAME: "BloomMD",
-    BLOOMMD_LEGAL_OWNER_NAME: "Dennis Moellenbeck",
-    BLOOMMD_LEGAL_STREET: "Hauptweg 7",
-    BLOOMMD_LEGAL_POSTAL_CITY: "48143 Muenster",
-    BLOOMMD_LEGAL_EMAIL: "legal@bloommd.app",
-    BLOOMMD_LEGAL_RESPONSIBLE_CONTENT: "Dennis Moellenbeck",
-  } as unknown as NodeJS.ProcessEnv;
-}
+import { appEnv } from "./production-config.fixture";
 
 describe("product app production config", () => {
   test("accepts a complete private app configuration", () => {
@@ -63,6 +32,48 @@ describe("product app production config", () => {
     expect(errors).toContain("DATABASE_URL is required.");
     expect(errors).toContain("BLOOMMD_AUTH_SECRET is required.");
     expect(errors).toContain("BLOOMMD_REQUIRE_AUTH must be 1.");
+  });
+
+  test("billing on needs the Stripe secrets and both Cloud prices (#379)", () => {
+    const env = appEnv();
+    env.BLOOMMD_BILLING_ENABLED = "1";
+    const errors = productionConfigErrors(env);
+    for (const key of ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_CLOUD_MONTHLY", "STRIPE_PRICE_CLOUD_ANNUAL"]) {
+      expect(errors).toContain(`${key} is required when BLOOMMD_BILLING_ENABLED is 1.`);
+    }
+    // The legacy price keys are no longer part of the contract.
+    expect(errors.join(" ")).not.toMatch(/PRO_MONTHLY|PRO_ANNUAL|LIFETIME|SYNC_MONTHLY/);
+  });
+
+  test("billing on checks the live key, the webhook secret and the price prefix (#379)", () => {
+    const env = appEnv();
+    env.BLOOMMD_BILLING_ENABLED = "1";
+    env.STRIPE_SECRET_KEY = "sk_test_123";
+    env.STRIPE_WEBHOOK_SECRET = "secret";
+    env.STRIPE_PRICE_CLOUD_MONTHLY = "prod_123";
+    env.STRIPE_PRICE_CLOUD_ANNUAL = "123";
+    expect(productionConfigErrors(env)).toEqual(expect.arrayContaining([
+      "STRIPE_SECRET_KEY must be a live Stripe secret for production.",
+      "STRIPE_WEBHOOK_SECRET must use a Stripe webhook secret.",
+      "STRIPE_PRICE_CLOUD_MONTHLY must use a Stripe price id.",
+      "STRIPE_PRICE_CLOUD_ANNUAL must use a Stripe price id.",
+    ]));
+  });
+
+  test("billing on with a complete Stripe configuration passes, with no sync price rule (#379)", () => {
+    const env = appEnv();
+    env.BLOOMMD_BILLING_ENABLED = "1";
+    env.STRIPE_SECRET_KEY = "sk_live_abc";
+    env.STRIPE_WEBHOOK_SECRET = "whsec_abc";
+    env.STRIPE_PRICE_CLOUD_MONTHLY = "price_monthly";
+    env.STRIPE_PRICE_CLOUD_ANNUAL = "price_annual";
+    expect(productionConfigErrors(env)).toEqual([]);
+  });
+
+  test("billing off needs no Stripe values", () => {
+    const env = appEnv();
+    env.BLOOMMD_BILLING_ENABLED = "0";
+    expect(productionConfigErrors(env)).toEqual([]);
   });
 
   test("allows the beta gate to use database-backed invites", () => {
@@ -227,5 +238,61 @@ describe("trial switches in the production config (#274)", () => {
     const on = appEnv();
     on.BLOOMMD_TRIAL_READONLY = "1";
     expect(productionConfigWarnings(on).some((warning) => warning.includes("BLOOMMD_TRIAL_READONLY is 1"))).toBe(true);
+  });
+});
+
+describe("account quota switch in the production config (#380)", () => {
+  test("is optional and accepts exactly 1 or 0", () => {
+    for (const value of [undefined, "", "0", "1"]) {
+      const env = appEnv();
+      if (value !== undefined) env.BLOOMMD_ACCOUNT_QUOTA = value;
+      expect(productionConfigErrors(env)).toEqual([]);
+    }
+    for (const invalid of ["true", "yes", "2", "on"]) {
+      const env = appEnv();
+      env.BLOOMMD_ACCOUNT_QUOTA = invalid;
+      expect(productionConfigErrors(env)).toContain('BLOOMMD_ACCOUNT_QUOTA must be exactly "1" or "0" when set.');
+    }
+  });
+
+  test("on is reported as a warning, off and unset are not", () => {
+    const off = appEnv();
+    off.BLOOMMD_ACCOUNT_QUOTA = "0";
+    expect(productionConfigWarnings(off).some((warning) => warning.includes("BLOOMMD_ACCOUNT_QUOTA"))).toBe(false);
+    expect(productionConfigWarnings(appEnv()).some((warning) => warning.includes("BLOOMMD_ACCOUNT_QUOTA"))).toBe(false);
+    const on = appEnv();
+    on.BLOOMMD_ACCOUNT_QUOTA = "1";
+    expect(productionConfigWarnings(on).some((warning) => warning.includes("BLOOMMD_ACCOUNT_QUOTA is 1"))).toBe(true);
+  });
+});
+
+describe("embedding operations switches in the production config (#800, @t800)", () => {
+  test("BLOOMMD_EMBEDDING_QUOTA_CHUNKS is optional: unset, empty and a non-negative integer pass", () => {
+    for (const value of [undefined, "", "0", "1", "5000"]) {
+      const env = appEnv();
+      if (value !== undefined) env.BLOOMMD_EMBEDDING_QUOTA_CHUNKS = value;
+      expect(productionConfigErrors(env)).toEqual([]);
+    }
+  });
+
+  test("BLOOMMD_EMBEDDING_QUOTA_CHUNKS refuses values that are not a number", () => {
+    for (const invalid of ["abc", "-1", "1.5", "1e3", "10 000", "unlimited"]) {
+      const env = appEnv();
+      env.BLOOMMD_EMBEDDING_QUOTA_CHUNKS = invalid;
+      expect(productionConfigErrors(env)).toContain("BLOOMMD_EMBEDDING_QUOTA_CHUNKS must be a non-negative integer when set (0 = no limit).");
+    }
+  });
+
+  test("BLOOMMD_EMBEDDING_LAG_WARN_S must be a positive integer when set", () => {
+    for (const value of [undefined, "", "900", "60"]) {
+      const env = appEnv();
+      if (value !== undefined) env.BLOOMMD_EMBEDDING_LAG_WARN_S = value;
+      expect(productionConfigErrors(env)).toEqual([]);
+    }
+    for (const invalid of ["0", "soon", "-5", "1.5"]) {
+      const env = appEnv();
+      env.BLOOMMD_EMBEDDING_LAG_WARN_S = invalid;
+      expect(productionConfigErrors(env)).toContain("BLOOMMD_EMBEDDING_LAG_WARN_S must be a positive integer when set.");
+    }
   });
 });

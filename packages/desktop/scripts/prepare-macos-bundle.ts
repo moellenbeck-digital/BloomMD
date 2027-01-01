@@ -230,6 +230,19 @@ export function prepareMacOSBundle(env: ElectrobunScriptEnv = process.env): void
     throw new Error("Missing ELECTROBUN_APP_VERSION.");
   }
 
+  if (!env.ELECTROBUN_WRAPPER_BUNDLE_PATH) {
+    // Install before Electrobun signs all Mach-O libraries in Contents/MacOS and wraps the app.
+    const targetArch = env.ELECTROBUN_ARCH ?? process.arch;
+    const arch = targetArch === "x64" ? "x86_64" : targetArch;
+    if (arch !== "arm64" && arch !== "x86_64") throw new Error(`Unsupported macOS architecture: ${arch}`);
+    const result = Bun.spawnSync([
+      "xcrun", "clang++", "-Wall", "-Wextra", "-Werror", "-O2", "-std=c++17", "-fobjc-arc", "-fblocks",
+      "-dynamiclib", "-framework", "AppKit", "-mmacosx-version-min=11.0", "-arch", arch,
+      join(import.meta.dir, "macos-folder-dialog.mm"), "-o", join(bundlePath, "Contents/MacOS/libBloomMDDialogs.dylib"),
+    ], { stdout: "inherit", stderr: "inherit" });
+    if (result.exitCode !== 0) throw new Error("Could not build the native macOS folder dialog.");
+  }
+
   const versions = parseMacOSBundleVersion(productVersion, env.BLOOMMD_MACOS_BUILD_NUMBER);
   patchInfoPlist(bundlePath, versions, env);
   for (const file of ["LICENSE", "LICENSE-MIT-legacy"]) {

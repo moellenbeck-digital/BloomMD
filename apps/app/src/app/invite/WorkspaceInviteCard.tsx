@@ -2,6 +2,7 @@ import Link from "next/link";
 import { type BloomSession } from "../../lib/auth";
 import { authCopy, formatAuthDate, roleLabel, type AuthLocale } from "../../lib/auth-copy";
 import type { WorkspaceInvitationPreview } from "../../lib/db";
+import { withAppLocale } from "../../lib/locale";
 import { appendAuthParams } from "../../lib/invite-intent";
 import { WorkspaceInviteActions } from "./WorkspaceInviteActions";
 
@@ -102,7 +103,7 @@ export function WorkspaceInviteCard({ invitation, handoff, locale, session }: Wo
           )}
 
           {invitation.status === "accepted" && session && !emailMismatch && (
-            <Link href={`/app?workspace=${encodeURIComponent(invitation.workspaceId)}`} className="mt-5 inline-flex min-h-11 w-full items-center justify-center rounded-md bg-[#B64A1F] px-4 py-2 text-center text-sm font-semibold text-white hover:bg-[#8A3518]">
+            <Link href={withAppLocale(`/app?workspace=${encodeURIComponent(invitation.workspaceId)}`, locale)} className="mt-5 inline-flex min-h-11 w-full items-center justify-center rounded-md bg-[#B64A1F] px-4 py-2 text-center text-sm font-semibold text-white hover:bg-[#8A3518]">
               {copy.openWorkspace}
             </Link>
           )}

@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
+import { isQuotaMutationError, quotaExceededResponse } from "./account-quota";
 import { RateLimitError, RequestSecurityError } from "./request-security";
 
-export function workspaceErrorResponse(error: unknown, fallback: string) {
+export function workspaceErrorResponse(error: unknown, fallback: string, request?: Request) {
+  // A change the storage quota stopped (#380): its own code and a message that names usage and limit.
+  if (isQuotaMutationError(error)) return quotaExceededResponse(request, error.details.usedBytes, error.details.limitBytes);
   if (error instanceof RequestSecurityError) return NextResponse.json({ error: error.message }, { status: error.status });
   if (error instanceof RateLimitError) {
     return NextResponse.json({ error: error.message }, { status: 429, headers: { "Retry-After": String(error.retryAfterSeconds) } });
@@ -23,6 +26,8 @@ export function workspaceErrorResponse(error: unknown, fallback: string) {
       "Invalid agent task.",
       "Invalid agent proposal.",
       "Invalid shared document.",
+      "Invalid comment target.",
+      "Comment must contain between 1 and 4000 characters.",
     ]);
     if (badRequest.has(error.message)) return NextResponse.json({ error: error.message }, { status: 400 });
     if (error.message === "LAST_OWNER") return NextResponse.json({ error: "The last workspace owner cannot leave, be removed, or be demoted." }, { status: 409 });
@@ -38,6 +43,8 @@ export function workspaceErrorResponse(error: unknown, fallback: string) {
       error.message === "Personal workspaces cannot be left." ||
       error.message === "Workspace agent or document not found." ||
       error.message === "Shared document not found." ||
+      error.message === "Comment document not found." ||
+      error.message === "Comment parent not found." ||
       error.message === "Agent task is not available." ||
       error.message === "Agent proposal is not available." ||
       error.message === "Agent token not found."

@@ -84,6 +84,8 @@ const marketingServers = [
       NEXT_PUBLIC_APP_URL: appURL,
       // The public Wiki view is off by default; for the OKF picture it reads the checked-in `test-wiki/` bundle.
       BLOOMMD_WIKI_PUBLIC: "1",
+      // Released areas of the public Wiki (#950): the fixture bundle is meant to be public as a whole.
+      BLOOMMD_WIKI_PUBLIC_AREAS: "*",
       BLOOMMD_WIKI_DIR: `${repoRoot}test-wiki`,
     },
   },

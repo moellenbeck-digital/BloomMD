@@ -1,0 +1,11 @@
+Running 4 tests using 1 worker
+
+  ✘  1 [chromium-offline-cloud] › e2e/offline-collaboration.spec.ts:23:1 › @t261 two clients edit offline, conflict is visible and resolvable, nothing is lost (41.8s)
+  ✓  2 [chromium-offline-cloud] › e2e/offline-collaboration.spec.ts:212:1 › @t261 a conflict copy can be deleted instead: the node keeps its version (36.6s)
+  -  3 [chromium-offline-cloud] › e2e/offline-collaboration.spec.ts:274:1 › @t493 sync server restarts between the reconnects: conflict detected, nothing lost, both versions restorable
+  -  4 [chromium-offline-cloud] › e2e/offline-collaboration.spec.ts:331:1 › @t493 sync server restarts before any reconnect: both clients merge by rule A
+
+  1 failed
+    [chromium-offline-cloud] › e2e/offline-collaboration.spec.ts:23:1 › @t261 two clients edit offline, conflict is visible and resolvable, nothing is lost
+  2 skipped
+  1 passed (3.1m)

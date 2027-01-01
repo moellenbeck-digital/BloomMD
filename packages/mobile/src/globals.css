@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@bloommd/ui/workspace-nodes.css";
 
 /* Classes used only by the shared UI package (node editor, canvas) must be generated too. */
 @source "../../ui/src/**/*.{ts,tsx}";
@@ -8,6 +9,9 @@
   --color-bloom-end: #F7931E;
   --color-bloom-light: #FFF4EE;
   --color-bloom-muted: #FFD4BF;
+  --color-bloom-strong: #FF6B35;
+  --color-bloom-strong-edit: #E85A28;
+  --color-on-bloom: #FFFFFF;
   --color-ink: #1A1A1A;
   --color-ink-muted: #666666;
   --color-ink-faint: #999999;
@@ -125,4 +129,9 @@ body {
 
 ::-webkit-scrollbar {
   display: none;
+}
+
+/* Keep the zoom controls below the map's central row on narrow screens. */
+@media (pointer: coarse) {
+  .react-flow__controls { flex-direction: row; }
 }

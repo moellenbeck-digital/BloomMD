@@ -1,9 +1,14 @@
+import { reconcileDocumentIds } from "./reconcile-document";
 import { constants } from "node:fs";
-import { access, copyFile, mkdir, readdir, readFile, stat, writeFile, unlink  } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { access, chmod, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile, unlink  } from "node:fs/promises";
+import { FileLockUnavailableError, realPathOf, withFileLock } from "./file-lock";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { assertPathInDirectory, normalizeMarkdownFilename, resolveMarkdownPath, normalizeMarkdownPath, normalizeFolderPath, resolveFolderPath } from "./paths";
 import { parseFile, serializeToMarkdown } from "./parser";
+import { hasReadableFrontmatter } from "./frontmatter";
 import { NOTE_HISTORY_LIMIT, sortRevisionsNewestFirst, type NoteRevision } from "./note-history";
+import { moveSyncLineageFile, removeSyncLineageFile, syncLineageDirectory } from "./sync-lineage-file";
 import { DEFAULT_TEMPLATE_FOLDER, selectTemplatePaths, type CustomNoteTemplate } from "./note-templates";
 import { buildWorkspaceMindMap, WorkspaceDocumentCache } from "./workspace-document";
 import type {
@@ -12,6 +17,18 @@ import type {
   MindMapListEntry,
 } from "./types";
 import type { WorkspaceFileInput } from "./workspace-graph";
+
+export interface FileWriteOptions {
+  /**
+   * Runs under the file's lock, directly before the write, with the content then on disk (null: no
+   * file). Throw to abort: nothing is written or backed up and `write` rejects with that error. It
+   * must not take the lock of the same file again (no `FileStore` change, no `withFileLock`). If the
+   * lock folder cannot be used, it still runs, but without protection against other processes.
+   */
+  precondition?: (currentMarkdown: string | null) => void | Promise<void>;
+  /** Gets exactly the text that was written. Reading the file again could already see a later change. */
+  onWritten?: (markdown: string) => void;
+}
 
 /** Called only by explicitly tolerant readers; strict readers still reject failed entries. */
 export type FileReadIssueHandler = (path: string, error: unknown) => void;
@@ -25,6 +42,45 @@ function backupTimestampToIso(stamp: string): string | null {
   if (!match) return null;
   const iso = `${match[1]}:${match[2]}:${match[3]}.${match[4]}`;
   return Number.isNaN(Date.parse(iso)) ? null : iso;
+}
+
+/**
+ * Replaces the content through a temp file next to the target: a reader, also one that takes no lock,
+ * sees the old or the new content, never an empty or half written file. A link keeps pointing at its
+ * file, the file keeps its permissions and a read-only file is still refused. `mustExist` never
+ * creates the file (ENOENT instead).
+ */
+async function replaceFile(filePath: string, content: string | Buffer, mustExist = false): Promise<void> {
+  const resolved = await realPathOf(filePath).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && !mustExist) return null;
+    throw error;
+  });
+  if (resolved === null && mustExist) throw Object.assign(new Error(`ENOENT: no such file or directory, '${filePath}'`), { code: "ENOENT" });
+  const target = resolved ?? filePath;
+  const existing = await stat(target).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && !mustExist) return null;
+    throw error;
+  });
+  if (existing) await access(target, constants.W_OK);
+  // Hidden and not `.md`, so lists and watchers never take it for a note.
+  const temp = join(dirname(target), `.${randomUUID()}.bloommd-tmp`);
+  try {
+    // The target's permissions from the start; `chmod` below restores what the umask took away.
+    const handle = await open(temp, "wx", existing ? existing.mode & 0o777 : 0o666);
+    try {
+      await handle.writeFile(content);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    if (existing) await chmod(temp, existing.mode & 0o7777);
+    // Deleted by a program that takes no lock while the temp file was written: do not bring it back.
+    if (mustExist) await stat(target);
+    await rename(temp, target);
+  } finally {
+    // Gone after the rename; left over only when something failed.
+    await rm(temp, { force: true });
+  }
 }
 
 export class FileStore {
@@ -44,7 +100,8 @@ export class FileStore {
     }
     this.parsedFiles.delete(filename);
     try {
-      const document = parseFile(filePath, raw);
+      const parsed = parseFile(filePath, raw);
+      const document = cached && "document" in cached.result ? reconcileDocumentIds(parsed, cached.result.document) : parsed;
       this.parsedFiles.set(filename, { raw, result: { document } });
       return document;
     } catch (error) {
@@ -187,19 +244,106 @@ export class FileStore {
     return buildWorkspaceMindMap(files, { title, source: this.baseDir, parsedDocuments, cache: this.workspaceCache });
   }
 
-  async write(doc: MindMapDocument): Promise<void> {
+  async write(doc: MindMapDocument, options: FileWriteOptions = {}): Promise<void> {
+    await this.writeDocument(doc, false, options);
+  }
+
+  /**
+   * Reads, changes and writes a note under one lock, so no other change can fall in between. `change`
+   * gets the content on disk and returns what to save, or null to leave the file as it is. Like a
+   * precondition it must not take the lock of the same file again.
+   */
+  async update(filename: string, change: (current: MindMapDocument) => MindMapDocument | null): Promise<void> {
+    const filePath = resolveMarkdownPath(this.baseDir, normalizeMarkdownPath(filename));
+    await this.locked(filePath, async () => {
+      const next = change(await this.read(filename));
+      if (next) await this.commitDocument({ ...next, filePath }, filePath, false);
+    });
+  }
+
+  /**
+   * Like `write`, but never creates the file: false when it is not there (deleted or renamed since it
+   * was read). Checked under the lock, and again right before the file is replaced.
+   */
+  async overwrite(doc: MindMapDocument, options: FileWriteOptions = {}): Promise<boolean> {
+    try {
+      await this.writeDocument(doc, true, options);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  }
+
+  private async writeDocument(doc: MindMapDocument, mustExist: boolean, { precondition, onWritten }: FileWriteOptions): Promise<void> {
+    const filePath = assertPathInDirectory(this.baseDir, doc.filePath);
+    // An agent in another process must not write between its version check and this save (#1260).
+    await this.locked(filePath, async () => {
+      if (precondition) {
+        await precondition(await readFile(filePath, "utf-8").catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+          throw error;
+        }));
+      }
+      const markdown = await this.commitDocument(doc, filePath, mustExist);
+      onWritten?.(markdown);
+    });
+  }
+
+  /** The write itself; the caller holds the lock of `filePath`. */
+  private async commitDocument(doc: MindMapDocument, filePath: string, mustExist: boolean): Promise<string> {
     if (doc.derived?.kind === "workspace") {
       throw new Error("Workspace maps are derived views and cannot be saved as one Markdown file.");
     }
     const markdown = serializeToMarkdown(doc);
-    const filePath = assertPathInDirectory(this.baseDir, doc.filePath);
+    // A broken header means the editor never loaded this file, so saving would replace unseen content (#1261).
+    const existing = await readFile(filePath, "utf-8").catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+    if (existing !== null && !hasReadableFrontmatter(existing)) {
+      throw new Error("Not saved: the YAML header of this note is invalid. The file stays unchanged.");
+    }
     await this.backupExistingFile(filePath);
-    await writeFile(filePath, markdown, "utf-8");
+    await replaceFile(filePath, markdown, mustExist);
+    const filename = relative(resolve(this.baseDir), filePath).split("\\").join("/");
+    // This exact write, unlike an external change, proves identity even for identical duplicates.
+    const saved = structuredClone(doc);
+    saved.rawMarkdown = markdown;
+    saved.frontmatter.updated = parseFile(filePath, markdown).frontmatter.updated;
+    this.parsedFiles.set(filename, { raw: markdown, result: { document: saved } });
+    return markdown;
   }
 
   async delete(filename: string): Promise<void> {
     const filePath = resolveMarkdownPath(this.baseDir, filename);
-    await unlink(filePath);
+    await this.locked(filePath, () => unlink(filePath));
+    await this.followSyncHistory(normalizeMarkdownPath(filename), null);
+  }
+
+  /** Renames or moves a note. The caller has checked that nothing is at the target. */
+  async rename(filename: string, newFilename: string): Promise<void> {
+    const from = resolveMarkdownPath(this.baseDir, filename);
+    const to = resolveMarkdownPath(this.baseDir, newFilename);
+    // Both names share one lock when only case or Unicode form changes. Sorted, so two renames cannot wait for each other.
+    const [first, second] = [from, to].sort();
+    const move = () => rename(from, to);
+    await this.locked(first!, from.normalize("NFC").toLowerCase() === to.normalize("NFC").toLowerCase() ? move : () => this.locked(second!, move));
+    await this.followSyncHistory(normalizeMarkdownPath(filename), normalizeMarkdownPath(newFilename));
+  }
+
+  /**
+   * Removes or moves the sync server's history of a note (#986). The note itself is already deleted
+   * or renamed, so a failure is only logged: reporting it would call a done change failed.
+   */
+  private async followSyncHistory(filename: string, newFilename: string | null): Promise<void> {
+    const directory = syncLineageDirectory(this.baseDir);
+    try {
+      if (newFilename === null) await removeSyncLineageFile(directory, filename);
+      else await moveSyncLineageFile(directory, filename, newFilename);
+    } catch (error) {
+      console.warn("[BloomMD] Sync history file could not be cleaned up:", (error as NodeJS.ErrnoException).code ?? (error as Error).name);
+    }
   }
 
   /**
@@ -224,15 +368,64 @@ export class FileStore {
    * `id` is an entry of `listBackups`; anything else is refused, so it can never name a path.
    */
   async restoreBackup(filename: string, id: string): Promise<MindMapDocument> {
+    const restore = await this.beginRestore(filename, id);
+    await restore.commit();
+    return restore.document;
+  }
+
+  /**
+   * `restoreBackup` in two steps, for a caller that can still fail after the file was replaced (#562):
+   * the file is the restored version at once and the replaced one is in the history, but nothing is
+   * pruned yet. `undo` puts the file back exactly as it was and removes the history entry the restore
+   * made, so the history is what it was before and the restored version stays listed; `commit`
+   * applies `NOTE_HISTORY_LIMIT` as a normal write would.
+   */
+  async beginRestore(filename: string, id: string): Promise<{ document: MindMapDocument; undo(): Promise<void>; commit(): Promise<void> }> {
     const normalized = normalizeMarkdownPath(filename);
     const filePath = resolveMarkdownPath(this.baseDir, normalized);
     const markdown = await this.readBackup(normalized, id);
     if (markdown === null) throw new Error("BACKUP_NOT_FOUND");
     // A backup that no longer parses must not replace a note that does.
     parseFile(filePath, markdown);
-    await this.backupExistingFile(filePath, true);
-    await writeFile(filePath, markdown, "utf-8");
-    return this.read(normalized);
+    const { previous, created } = await this.locked(filePath, async () => {
+      const previous = await readFile(filePath).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      });
+      const created = await this.backupExistingFile(filePath, true, false);
+      await replaceFile(filePath, markdown);
+      return { previous, created };
+    });
+    const document = await this.read(normalized);
+    return {
+      document,
+      undo: async () => {
+        await this.locked(filePath, async () => {
+          if (previous) await replaceFile(filePath, previous);
+          else await unlink(filePath).catch(() => undefined);
+        });
+        if (created) {
+          await unlink(join(this.backupDirFor(filePath), created)).catch((error: unknown) => {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          });
+        }
+      },
+      commit: () => this.pruneBackups(filePath),
+    };
+  }
+
+  /**
+   * The lock the agents use, around one change of `filePath`. Without a usable lock folder (e.g. a
+   * container without a home folder) the change still happens: a user's save must not be lost.
+   */
+  private async locked<T>(filePath: string, task: () => Promise<T>): Promise<T> {
+    try {
+      return await withFileLock(filePath, task);
+    } catch (error) {
+      if (!(error instanceof FileLockUnavailableError)) throw error;
+      console.warn("[BloomMD] Saving without the cross-process lock:", error.message);
+      return task();
+    }
   }
 
   /**
@@ -275,32 +468,82 @@ export class FileStore {
    * Copies the file that is about to be overwritten to `.bloommd/backups` and keeps the newest
    * `NOTE_HISTORY_LIMIT` backups of that note; older ones are removed here, when a new one is made.
    */
-  private async backupExistingFile(filePath: string, force = false): Promise<void> {
-    if (!this.backupsEnabled && !force) return;
+  private async backupExistingFile(filePath: string, force = false, prune = true): Promise<string | null> {
+    if (!this.backupsEnabled && !force) return null;
 
     try {
       await access(filePath);
     } catch {
-      return;
+      return null;
     }
 
     const backupDir = this.backupDirFor(filePath);
     await mkdir(backupDir, { recursive: true });
 
+    const used = await this.createBackupFile(filePath, Date.now(), (target) => copyFile(filePath, target, constants.COPYFILE_EXCL));
+    if (used === null) return null;
+    if (prune) await this.pruneBackups(filePath);
+    return `${basename(filePath)}.${new Date(used).toISOString().replace(/[:.]/g, "-")}${BACKUP_SUFFIX}`;
+  }
+
+  /**
+   * Puts versions of a note into its history that were never the file on disk (#261): the two
+   * starting versions of an offline merge with a conflict. They are ordinary backups, so the history
+   * lists and restores them like any other and `NOTE_HISTORY_LIMIT` applies. They are written in the
+   * given order, each at least one millisecond after the one before, so the later one is the newer
+   * entry. Written even when automatic backups are off, like restoring does.
+   */
+  async addBackups(filename: string, versions: readonly string[], at: number = Date.now()): Promise<void> {
+    const filePath = resolveMarkdownPath(this.baseDir, filename);
+    await mkdir(this.backupDirFor(filePath), { recursive: true });
+    let from = at;
+    for (const markdown of versions) {
+      const used = await this.createBackupFile(filePath, from, (target) => writeFile(target, markdown, { encoding: "utf-8", flag: "wx" }));
+      if (used === null) throw new Error("The version could not be kept in the history.");
+      from = used + 1;
+    }
+    await this.pruneBackups(filePath);
+  }
+
+  /**
+   * Keeps a state that could not be written because its note is gone, as one entry of the note's
+   * history. Pass the returned value again to replace that entry with a newer state, so that further
+   * saves do not push older versions out of the history.
+   */
+  async keepUnwritten(filename: string, markdown: string, entry?: number): Promise<number> {
+    const filePath = resolveMarkdownPath(this.baseDir, filename);
+    const backupDir = this.backupDirFor(filePath);
+    await mkdir(backupDir, { recursive: true });
+    if (entry !== undefined) {
+      const timestamp = new Date(entry).toISOString().replace(/[:.]/g, "-");
+      await writeFile(join(backupDir, `${basename(filePath)}.${timestamp}${BACKUP_SUFFIX}`), markdown, "utf-8");
+      return entry;
+    }
+    const used = await this.createBackupFile(filePath, Date.now(), (target) => writeFile(target, markdown, { encoding: "utf-8", flag: "wx" }));
+    if (used === null) throw new Error("The unsaved state could not be kept.");
+    await this.pruneBackups(filePath);
+    return used;
+  }
+
+  /**
+   * Creates the next free backup file from `from` (epoch ms) on: two writes within one millisecond
+   * would share a name, the later one moves on to the next free one. Returns the millisecond used,
+   * null when the directory is gone.
+   */
+  private async createBackupFile(filePath: string, from: number, create: (target: string) => Promise<void>): Promise<number | null> {
+    const backupDir = this.backupDirFor(filePath);
     const filename = basename(filePath);
-    // Two writes within one millisecond would share a name; the later one moves on to the next free one.
-    for (let at = Date.now(); ; at += 1) {
+    for (let at = from; ; at += 1) {
       const timestamp = new Date(at).toISOString().replace(/[:.]/g, "-");
       try {
-        await copyFile(filePath, join(backupDir, `${filename}.${timestamp}${BACKUP_SUFFIX}`), constants.COPYFILE_EXCL);
-        break;
+        await create(join(backupDir, `${filename}.${timestamp}${BACKUP_SUFFIX}`));
+        return at;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
-        if (code === "ENOENT") return;
+        if (code === "ENOENT") return null;
         if (code !== "EEXIST") throw err;
       }
     }
-    await this.pruneBackups(filePath);
   }
 
   /** A backup that cannot be removed must not fail the save it belongs to; the next write retries. */

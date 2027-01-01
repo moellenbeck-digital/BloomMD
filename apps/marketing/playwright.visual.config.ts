@@ -34,6 +34,8 @@ export default defineConfig({
     env: {
       NEXT_PUBLIC_SITE_URL: baseURL,
       BLOOMMD_WIKI_PUBLIC: "1",
+      // Released areas of the public Wiki (#950): the fixture bundle is meant to be public as a whole.
+      BLOOMMD_WIKI_PUBLIC_AREAS: "*",
       BLOOMMD_WIKI_DIR: "./e2e/fixtures/wiki",
     },
   },

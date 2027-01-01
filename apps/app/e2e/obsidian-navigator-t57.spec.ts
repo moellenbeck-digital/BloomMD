@@ -165,7 +165,7 @@ test.describe("Obsidian-Navigator @t57", () => {
     }
     const pluginTarget = path.join(vault, ".obsidian/plugins/bloommd");
     await mkdir(pluginTarget, { recursive: true });
-    for (const file of ["manifest.json", "main.js", "shared-runtime.js", "styles.css"]) await cp(path.join(PLUGIN_DIR, file), path.join(pluginTarget, file));
+    for (const file of ["manifest.json", "main.js", "styles.css"]) await cp(path.join(PLUGIN_DIR, file), path.join(pluginTarget, file));
     await writeFile(path.join(vault, ".obsidian/community-plugins.json"), JSON.stringify(["bloommd"]));
     await writeFile(path.join(vault, ".obsidian/app.json"), JSON.stringify({ legacyEditor: false, livePreview: true }));
     await mkdir(profile, { recursive: true });
@@ -665,14 +665,14 @@ test.describe("Obsidian-Navigator @t57", () => {
   });
 
   // ── Zusatz zu K8 (Rerun nach Nacharbeit) ───────────────────────────────────────
-  // Je Tipptempo eine eigene Notiz (jede ohne IDs), weil die erste Bearbeitung die IDs in die Datei schreibt.
+  // Each typing speed gets a plain note; editing and undo must not write ID comments into it.
   const EDIT_CASES = [
     { delay: 0, note: `${ALPHA}/Plan 2.md`, label: "0 ms (sofort nach dem Doppelklick)" },
     { delay: 100, note: `${ALPHA}/Plan 10.md`, label: "100 ms" },
     { delay: 250, note: `${NAV}/Projekte/Beta/Notizen.md`, label: "250 ms" },
   ];
   for (const edit of EDIT_CASES) {
-    test(`K8 (Bearbeiten, ${edit.label}): Erst die Bearbeitung in der Map schreibt die bloommd:id-Kommentare, mit denselben IDs wie vorher in der Map; der Titel ist vollständig, Undo stellt den Text her @t57`, async () => {
+    test(`K8 (Bearbeiten, ${edit.label}): Bearbeiten hält die IDs in der Sitzung und die Datei frei von ID-Kommentaren; der Titel ist vollständig, Undo stellt den Text her @t57`, async () => {
       await openNavigatorViaRibbon();
       const note = path.join(vault, edit.note);
       const original = await readFile(note, "utf8");
@@ -697,20 +697,21 @@ test.describe("Obsidian-Navigator @t57", () => {
       // Bearbeiten: Überschrift „Details“ in der Map umbenennen; getippt wird sofort, sobald das Feld da ist.
       await page.locator(`.react-flow__node[data-id="${details!.id}"]`).dblclick();
       await expect(page.locator(".bloommd-inline-title")).toBeFocused();
-      await page.keyboard.press("Control+A");
+      await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
       await page.keyboard.type("Details neu", { delay: edit.delay });
       await page.keyboard.press("Enter");
-      await expect.poll(() => readFile(note, "utf8"), { timeout: 15_000 }).toMatch(/## .*neu <!-- bloommd:id=/);
+      await expect.poll(() => readFile(note, "utf8"), { timeout: 15_000 }).toMatch(/^## Details neu\s*$/m);
       const edited = await readFile(note, "utf8");
-      for (const node of nodes) expect(edited, `ID ${node.id} fehlt in der Datei`).toContain(`<!-- bloommd:id=${node.id} -->`);
-      expect((edited.match(/bloommd:id=/g) ?? []).length).toBe(3);
-      expect(edited, "Beim ersten Bearbeiten gehen getippte Zeichen verloren").toContain(`## Details neu <!-- bloommd:id=${details!.id} -->`);
+      expect(edited).not.toContain("bloommd:id=");
+      expect(edited, "Beim ersten Bearbeiten gehen getippte Zeichen verloren").toContain("## Details neu");
+      await expect.poll(async () => (await readNodes()).map((node) => node.id).sort()).toEqual(nodes.map((node) => node.id).sort());
       // Undo stellt den Text („Details“) wieder her; die IDs bleiben dieselben.
       await page.getByRole("button", { name: "Undo", exact: true }).click();
-      await expect.poll(() => readFile(note, "utf8"), { timeout: 15_000 }).toContain(`## Details <!-- bloommd:id=${details!.id} -->`);
+      await expect.poll(() => readFile(note, "utf8"), { timeout: 15_000 }).toBe(original);
       const undone = await readFile(note, "utf8");
       expect(undone).not.toContain("Details neu");
-      expect(undone.replace(/ <!-- bloommd:id=[0-9a-f]+ -->/g, "")).toBe(original);
+      expect(undone).toBe(original);
+      await expect.poll(async () => (await readNodes()).map((node) => node.id).sort()).toEqual(nodes.map((node) => node.id).sort());
     });
   }
 

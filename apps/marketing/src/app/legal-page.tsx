@@ -30,7 +30,8 @@ export function LegalPage({
         </div>
         <article className="rounded-xl border border-[#E8E4DF] bg-white p-6 shadow-sm sm:p-8">
           <p className="text-sm font-semibold uppercase tracking-wide text-[#B64A1F]">{eyebrow}</p>
-          <h1 className="mt-3 text-3xl font-semibold sm:text-4xl">{title}</h1>
+          {/* German compounds are wider than a small phone: hyphenate by `lang`, break anywhere as the fallback (#496). */}
+          <h1 className="mt-3 hyphens-auto break-words text-3xl font-semibold sm:text-4xl">{title}</h1>
           <div className="mt-8 space-y-7 text-sm leading-7 text-[#555555]">{children}</div>
         </article>
       </div>

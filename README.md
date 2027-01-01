@@ -35,13 +35,15 @@ You can explore raw sources visually, connect concepts across maps, drag branche
 
 BloomMD is becoming the visual layer for the **LLM Wiki pattern**: raw sources stay immutable, an interconnected Markdown wiki becomes the queryable knowledge layer, and human-defined conventions form the schema. Agents may later maintain the wiki, but every change remains reviewable Markdown rather than hidden model memory.
 
-The hosted app currently runs as an **invitation-only closed beta**. The code supports open
-self-registration when `BLOOMMD_BETA_ACCESS` is off, but the production gate remains on until the
-approved rollout. Email confirmation, consent, and signup limits apply in either mode. The demo,
+The hosted app at [bloommd.app](https://bloommd.app) is open for **self-registration**: anyone can
+sign up and gets a free trial account that runs for 30 days from email confirmation. The waitlist
+has ended; the production gate has been off since 4 November 2026 (rollout #164) and remains only a
+configuration option (`BLOOMMD_BETA_ACCESS`). Email confirmation, consent, and signup limits apply
+in either mode. The demo,
 templates, local Desktop builds, and local OKF/LLM-Wiki bundles need no BloomMD account. The
 separately released Obsidian plugin 0.7.1 is available on desktop, iPad, iPhone, and Android.
 
-**Available now:** invited Web/Cloud beta; local Desktop builds for macOS and Omarchy/Arch Linux;
+**Available now:** open Web/Cloud beta with self-registration; local Desktop builds for macOS and Omarchy/Arch Linux;
 local OKF/LLM-Wiki tools; Obsidian plugin beta on desktop and mobile. Collaboration remains a beta
 feature on one sync writer. **Not publicly available:** Windows Desktop beta, the standalone
 BloomMD mobile app in app stores, a general SaaS launch, billing, the template marketplace, the
@@ -106,7 +108,7 @@ source -> ingest -> proposed wiki changes -> human review -> query -> lint
 
 BloomMD's current release provides the Markdown editor, map navigation, links, backlinks, typed resources, local workspaces, and source-of-truth guarantees required by this model. The Core package now also provides an OKF v0.2 Wiki Bundle that still reads v0.1 bundles, deterministic index/log/status/lint operations, source-hash provenance, safe resource extraction, and an approval-gated Markdown proposal workflow. BloomMD will not silently rewrite a user's knowledge base.
 
-BloomMD reads and writes the [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf) at **v0.2** and still reads v0.1 bundles. New bundles declare `okf_version: 0.2` in the root `index.md`.
+BloomMD reads and writes the [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf) at **v0.2**, still reads v0.1 bundles and also reads [v0.3](https://github.com/open-knowledge-format/open-knowledge-format) bundles. New bundles declare `okf_version: 0.2` in the root `index.md`.
 
 OKF v0.2 trust signals are parsed, linted, and surfaced in the Wiki browser and the agent tools:
 
@@ -118,7 +120,7 @@ OKF v0.2 trust signals are parsed, linted, and surfaced in the Wiki browser and 
 | `status: draft \| stable \| deprecated` | How settled is it? |
 | `stale_after: YYYY-MM-DD` | Is it still current? |
 
-From `generated` and `verified` BloomMD derives a trust tier — `verified`, `generated`, or `unattributed` — so a consumer can decide how far to rely on a page. BloomMD's own `contentHash` per source is an optional extension that additionally enables drift detection against the raw source; a plain OKF bundle without it stays conformant. Per OKF §11 BloomMD degrades gracefully: unknown `status` values, missing optional fields, and absent index files are reported by `lint` but never reject a bundle.
+From `generated` and `verified` BloomMD derives a trust tier — `verified`, `outdated`, `generated`, or `unattributed` — so a consumer can decide how far to rely on a page. A review only holds for the text that was reviewed: a `verified` entry may carry `content_hash` (sha256 of the page text without frontmatter); when the newest entry no longer matches the page, the tier is `outdated` ("Prüfung überholt") and `lint` reports `outdated-verification`. Legacy entries without a hash hold until the page's `updated` is newer than their `at`. BloomMD's own `contentHash` per source is an optional extension that additionally enables drift detection against the raw source; a plain OKF bundle without it stays conformant. Per OKF §11 BloomMD degrades gracefully: unknown `status` values, missing optional fields, and absent index files are reported by `lint` but never reject a bundle.
 
 ### Local Wiki Workflow
 
@@ -129,12 +131,15 @@ bloommd-wiki init ./wiki "My Knowledge Wiki"
 bloommd-wiki index ./wiki
 bloommd-wiki status ./wiki ./source-hashes.json
 bloommd-wiki lint ./wiki ./source-hashes.json
+bloommd-wiki sources refresh ./wiki --sources ./sources            # preview: which contentHash would be added or changed
+bloommd-wiki sources refresh ./wiki --sources ./sources --write    # write them (only contentHash changes)
+bloommd-wiki sources refresh ./wiki --sources ./sources --hashes-out ./source-hashes.json
 bloommd-wiki propose ./wiki ./changes.json ./proposal.json
 bloommd-wiki approve ./proposal.json "reviewer"
 bloommd-wiki apply ./wiki ./proposal.json
 ```
 
-`apply` requires an explicit reviewer and rechecks the source hash before writing. Every approved apply regenerates `index.md` and appends an audit entry to `log.md`.
+Every page in a proposal has to cite at least one source (`sources:`, or `source:` for learnings); `propose` and `apply` refuse a page without one, name its path and write nothing. `sourceIds`, when given, must each match a source of the page. `apply` requires an explicit reviewer and rechecks the source hash before writing. Every approved apply refreshes the page list in `index.md` and appends an audit entry to `log.md`. `index` and `apply` manage only the block between `<!-- bloommd:index:start -->` and `<!-- bloommd:index:end -->` (and `updated` in the frontmatter); hand-written text, blocks of other tools and other frontmatter fields stay as they are. A missing `index.md` is created, an existing one without the block gets it appended, and unbalanced markers abort with an error and leave the file unchanged.
 
 ## Key Features
 
@@ -201,7 +206,7 @@ By default, the plugin keeps vault contents local and does not put Markdown cont
 
 | Area | Technology | Beta status |
 |---|---|
-| Web | Next.js 16 App Router with Turbopack | Hosted beta: invitation only with the gate on, open self-registration with the gate off |
+| Web | Next.js 16 App Router with Turbopack | Hosted beta: open self-registration in production; the optional `BLOOMMD_BETA_ACCESS=1` gate limits signup to invited accounts |
 | Desktop | Electrobun v1 | Local beta builds for macOS and Omarchy/Arch Linux, no account required |
 | OKF / LLM-Wiki | BloomMD CLI, MCP transport, `@bloommd/core` | Local and offline-capable |
 | Sync | Bun WebSocket service, Yjs, Postgres persistence | Beta, one writer replica only |
@@ -278,7 +283,7 @@ bun run build:release-artifacts     # builds agent/wiki single binaries and arti
 bun run build:desktop-macos         # builds the stable macOS BloomMD.app and DMG
 bun run verify:desktop-macos        # verifies the stable macOS DMG and app bundle signature
 
-# Optional mobile package, not part of the closed beta support scope
+# Optional mobile package, not part of the supported release scope
 bun run --cwd packages/mobile build
 ```
 
@@ -371,12 +376,12 @@ Copy `apps/app/.env.example` to `apps/app/.env.local` for local product developm
 `apps/marketing/.env.example` to `apps/marketing/.env.local` for the public site. A local app demo
 can run with file storage and auth bypass defaults; the hosted beta needs a stricter environment.
 
-Required for the hosted closed beta:
+Required for the hosted app (production):
 
 - `DATABASE_URL` with `sslmode=require` or `sslmode=verify-full`
 - `BLOOMMD_AUTH_SECRET`
 - `BLOOMMD_REQUIRE_AUTH=1`
-- `BLOOMMD_BETA_ACCESS=1` (closed-beta gate on: invitation only; any other value or unset: open
+- `BLOOMMD_BETA_ACCESS=1` (access gate on: registration only with an invitation; any other value or unset: open
   self-registration, then no invitation list is required)
 - `BLOOMMD_INTERNAL_INVITE_SECRET` for DB-backed beta invites (no longer used by the marketing app since the waitlist admin was removed)
 - optional fallback: `BLOOMMD_BETA_ALLOWED_EMAILS` or `BLOOMMD_BETA_INVITE_CODES`
@@ -589,7 +594,7 @@ app sends path-only pageviews and allowlisted, content-free demo events from
 Next.js images need to be built with the values present; changing only a runtime secret does not
 activate analytics in an already built browser bundle.
 
-Stripe credentials are intentionally not required for the closed beta. They are only demanded when
+Stripe credentials are intentionally not required while billing is off. They are only demanded when
 `BLOOMMD_BILLING_ENABLED=1`; while the flag is off, checkout, portal and webhook routes answer
 `404`.
 
@@ -618,7 +623,7 @@ be used — the product claim is that Markdown stays intact, so the demo has to 
 
 BloomMD's long-term direction is an open, locally usable knowledge and action layer built on portable Markdown. The [vision draft](docs/WISSENSPLATTFORM-VISION.md) describes this direction without making release commitments.
 
-The [knowledge platform planning inventory](docs/WISSENSPLATTFORM-ROADMAP.md) gives the complete German and English scope, dependencies, and open decisions for all ten themes. Each theme now has a [planning issue](https://github.com/moellenbeck-digital/BloomMD/issues/256) in the BloomMD project and a planning milestone. These milestones commit to testable scope decisions, not to shipping every proposed capability or to a date.
+The [knowledge platform planning inventory](docs/WISSENSPLATTFORM-ROADMAP.md) gives the complete German and English scope, dependencies, and open decisions for all ten themes. Each theme has a [planning issue](https://github.com/moellenbeck-digital/BloomMD/issues/256) in the BloomMD project. The single active [W0/W1 focus milestone](https://github.com/moellenbeck-digital/BloomMD/milestone/8) and [delivery contract #415](https://github.com/moellenbeck-digital/BloomMD/issues/415) define the bounded current work; the other themes remain backlog.
 
 | Theme | What we need to prove before implementation | Planning issue |
 | --- | --- | --- |
@@ -633,7 +638,9 @@ The [knowledge platform planning inventory](docs/WISSENSPLATTFORM-ROADMAP.md) gi
 | Transparency and trust | People can inspect sources, permissions, uncertainty, and external model use without leaking sensitive audit data. | [#267](https://github.com/moellenbeck-digital/BloomMD/issues/267) |
 | Operations and administration | A chosen pilot has measurable health, cost, limits, backup, and restore criteria. | [#268](https://github.com/moellenbeck-digital/BloomMD/issues/268) |
 
-The order follows dependencies: [W0: knowledge foundation and learnings pilot](https://github.com/moellenbeck-digital/BloomMD/milestone/4) first; [W1: sources and sync](https://github.com/moellenbeck-digital/BloomMD/milestone/5) next; [W2: identity, rights, and cited search](https://github.com/moellenbeck-digital/BloomMD/milestone/6) before cross-scope access; then [W3: lifecycle, workflows, governance, and operations](https://github.com/moellenbeck-digital/BloomMD/milestone/7). Work on the M1 macOS closed beta remains the priority. The [internal learnings pilot #116](https://github.com/moellenbeck-digital/BloomMD/issues/116) is the first backend use case; it does not make cloud access a prerequisite for BloomMD's local editor.
+**Aktueller Fokus / Current focus:** [W0/W1](https://github.com/moellenbeck-digital/BloomMD/milestone/8) bündelt den vorhandenen Learnings-Pilot, einen Offline-Konfliktfall mit zwei Clients und einer Markdown-Datei sowie eine lesende Nextcloud-Quelle im Desktop. Interner Zielzeitraum: 20.11.–03.12.2026; Aufgaben, Abnahme und täglicher Nachweis in [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415). W2/W3 bleiben Backlog. Die öffentliche Auslieferung braucht eine gesonderte Freigabe des konkreten Release-Kandidaten.
+
+The focus combines acceptance of the existing learnings pilot, one offline conflict scenario with two clients and one Markdown file, and a read-only Nextcloud source in Desktop. The internal target period is 20 November–3 December 2026; #415 owns acceptance and daily evidence. W2 identity/rights/search and W3 lifecycle/workflows/governance remain backlog. Public delivery requires separate approval of the concrete release candidate. Cloud access remains optional for BloomMD's local editor.
 
 The [public roadmap](https://bloommd.io/roadmap) summarizes work that is ready to share. Browse and report concrete requests in [GitHub Issues](https://github.com/moellenbeck-digital/BloomMD/issues); maintainers plan them in the internal project board.
 
@@ -657,7 +664,9 @@ BloomMD source from the Marketing 0.5.1 release commit onward is licensed under 
 [Elastic License 2.0](LICENSE). Earlier published versions, including Desktop
 `v0.5.14`, remain under their original MIT terms; the previous license text is
 preserved in [LICENSE-MIT-legacy](LICENSE-MIT-legacy). The separately released
-[Obsidian plugin](plugins/obsidian/LICENSE) remains under MIT in its current public 0.7.1 release.
+[Obsidian plugin](plugins/obsidian/LICENSE) is licensed under ELv2 from its next release; its
+published versions up to and including 0.8.2 remain under MIT
+([text](plugins/obsidian/LICENSE-MIT-legacy)).
 
 Historical binary releases and their license boundary are explained in
 [Release history](docs/RELEASE-HISTORY.md).

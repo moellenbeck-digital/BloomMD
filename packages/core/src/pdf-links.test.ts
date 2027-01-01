@@ -59,6 +59,11 @@ describe("extractPdfLinks", () => {
   test("reads the escaped form the editor may write", () => {
     expect(extractPdfLinks("\\[\\[a.pdf#page=5\\]\\]")[0]).toMatchObject({ file: "a.pdf", page: 5 });
   });
+
+  test("a page written as `page\\=3` by the editor is still page 3 (#5)", () => {
+    expect(extractPdfLinks("[[papers/smith.pdf#page\\=3]]")[0]).toMatchObject({ file: "papers/smith.pdf", page: 3 });
+    expect(extractPdfLinks("\\[\\[a.pdf#page\\=4\\&zoom\\=2]]")[0]).toMatchObject({ page: 4 });
+  });
 });
 
 describe("extractPdfCitations", () => {

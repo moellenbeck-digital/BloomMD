@@ -40,6 +40,7 @@ const MENU_COPY: Record<ApplicationMenuLocale, {
 let applicationName = "BloomMD";
 let menuLocale: ApplicationMenuLocale = "de";
 let aboutHandler: (() => void) | undefined;
+let closeWindowHandler: (() => void) | undefined;
 let menuListenerInstalled = false;
 
 export function getApplicationMenu(appName = applicationName, locale: ApplicationMenuLocale = menuLocale): Parameters<typeof ApplicationMenu.setApplicationMenu>[0] {
@@ -78,7 +79,8 @@ export function getApplicationMenu(appName = applicationName, locale: Applicatio
         { role: "zoom", label: copy.zoom },
         { role: "toggleFullScreen", label: copy.fullScreen },
         { type: "divider" },
-        { role: "close", label: copy.close, accelerator: "cmd+w" },
+        // A custom action, not the `close` role: the role closes natively and cannot wait for the save (#552).
+        { action: "close-window", label: copy.close, accelerator: "cmd+w" },
       ],
     },
   ];
@@ -96,13 +98,15 @@ export function getApplicationMenu(appName = applicationName, locale: Applicatio
  * and they keep working in every text field, present and future. About is intentionally a custom
  * action because it opens BloomMD's accessible in-app About dialog instead of the native default.
  */
-export function installApplicationMenu(appName = "BloomMD", onAbout?: () => void): void {
+export function installApplicationMenu(appName = "BloomMD", onAbout?: () => void, onCloseWindow?: () => void): void {
   applicationName = appName;
   aboutHandler = onAbout;
+  closeWindowHandler = onCloseWindow;
   if (!menuListenerInstalled) {
     ApplicationMenu.on("application-menu-clicked", (event) => {
       const menuEvent = event as { data?: { action?: string } };
       if (menuEvent.data?.action === "open-about") aboutHandler?.();
+      if (menuEvent.data?.action === "close-window") closeWindowHandler?.();
     });
     menuListenerInstalled = true;
   }

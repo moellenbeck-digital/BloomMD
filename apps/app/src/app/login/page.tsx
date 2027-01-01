@@ -4,6 +4,7 @@ import { getBuildInfo } from "../../lib/build-info";
 import { getWorkspaceInvitationPreviewById } from "../../lib/db";
 import { authCopy, formatAuthDate, getAuthLocale, languageLabel, localizeAuthError, otherAuthLocale, roleLabel } from "../../lib/auth-copy";
 import { appendAuthParams, parseWorkspaceInviteHandoff } from "../../lib/invite-intent";
+import { appStartPath } from "../../lib/locale";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -25,7 +26,7 @@ export default async function LoginPage({
   const params = await searchParams;
   const locale = getAuthLocale(params.lang);
   const copy = authCopy[locale];
-  const next = safeNextPath(params.next);
+  const next = safeNextPath(params.next, appStartPath(locale));
   const inviteHandoff = parseWorkspaceInviteHandoff(params.invite);
   const invitation = inviteHandoff ? await getWorkspaceInvitationPreviewById(inviteHandoff.invitationId) : null;
   const inviteInvalid = Boolean(params.invite) && (!inviteHandoff || !invitation);

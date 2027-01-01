@@ -6,14 +6,16 @@ order: 1
 
 # Erste Schritte
 
-BloomMD macht aus Markdown-Dateien eine Karte — und schreibt sie unverändert zurück. Kein eigenes
+BloomMD macht aus Markdown-Dateien eine Karte — und speichert Änderungen wieder als Markdown. Kein eigenes
 Dateiformat, kein Export nötig, keine Bindung an dieses Programm.
 
 ## Der wichtigste Punkt zuerst
 
 Deine Datei bleibt eine gewöhnliche Markdown-Datei. Du kannst sie parallel in Obsidian öffnen, nach
-git committen oder mit einem Texteditor bearbeiten. BloomMD fügt lediglich unsichtbare
-HTML-Kommentare für stabile Knoten-IDs hinzu; jeder Markdown-Renderer ignoriert sie.
+git committen oder mit einem Texteditor bearbeiten. BloomMD schreibt keine Knoten-ID-Kommentare.
+Bewusst angelegte Zusatzdaten wie Knotentypen, Querverbindungen und Layout bleiben erhalten.
+Beim Speichern kann sich die Markdown-Formatierung ändern. Verweise auf einzelne Knoten werden
+über Text und Struktur zugeordnet; bei mehrdeutigen externen Änderungen bleiben sie ungelöst.
 
 ## Womit anfangen
 

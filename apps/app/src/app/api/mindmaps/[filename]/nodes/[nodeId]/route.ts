@@ -8,7 +8,7 @@ interface RouteParams {
 /**
  * PATCH /api/mindmaps/:filename/nodes/:nodeId → change one node partially (agents).
  *
- * Body: `title`, `content` (+ `contentMode`), `kind`, `status`, `decision`, `due`, `assignee`, `note`,
+ * Body: `title`, `content` (+ `contentMode`), `kind`, `status`, `blockedBy`, `decision`, `due`, `assignee`, `note`,
  * `citation`, `url`, `relations` and/or `children` (new nodes, appended at the end of the node).
  * Fields that are not given stay as they are. Same rules as `POST …/nodes`: rights of the token,
  * proposal or direct write, change log, merge into the live document; it never replaces the map.

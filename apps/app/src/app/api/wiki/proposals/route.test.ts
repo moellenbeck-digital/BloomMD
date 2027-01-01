@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +16,7 @@ const discard = await import("./[id]/discard/route");
 const publicWiki = await import("../route");
 
 const ORIGIN = "https://app.bloommd.test";
-const ENV_KEYS = ["BLOOMMD_WIKI_PROPOSALS_DIR", "BLOOMMD_WIKI_DIR", "BLOOMMD_WIKI_SOURCE_HASHES", "BLOOMMD_WIKI_PUBLIC"] as const;
+const ENV_KEYS = ["BLOOMMD_WIKI_PROPOSALS_DIR", "BLOOMMD_WIKI_DIR", "BLOOMMD_WIKI_SOURCE_HASHES", "BLOOMMD_WIKI_PUBLIC", "BLOOMMD_WIKI_PUBLIC_AREAS"] as const;
 const savedEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
 
 const PAGE = "---\ntype: concept\ntitle: Launch\n---\n# Launch\n\nInitial.\n";
@@ -33,6 +33,16 @@ async function seed(content: string, path = "concepts/launch.md", extra: Record<
   await writeFile(join(proposalsDir, `${proposal.id}.json`), JSON.stringify({ ...proposal, ...extra }), "utf8");
   return proposal.id;
 }
+
+/** A proposal file without a source cannot come from `createWikiProposal` any more (#533); this is what a hand-made one looks like. */
+async function seedWithoutSource(): Promise<string> {
+  const content = "---\ntype: concept\n---\n# Bare\n";
+  const id = "22222222-2222-4222-8222-222222222222";
+  const proposal = { version: 1, id, createdAt: "2026-12-03T10:00:00.000Z", status: "open", changes: [{ path: "concepts/bare.md", content, reason: "r", beforeHash: null, afterHash: hashWikiContent(content) }] };
+  await writeFile(join(proposalsDir, `${id}.json`), JSON.stringify(proposal), "utf8");
+  return id;
+}
+
 
 const post = (handler: { POST: (request: Request, context: { params: Promise<{ id: string }> }) => Promise<Response> }, id: string, body?: unknown, headers: Record<string, string> = { Origin: ORIGIN }) =>
   handler.POST(
@@ -51,6 +61,7 @@ beforeEach(async () => {
   process.env.BLOOMMD_WIKI_DIR = wikiDir;
   delete process.env.BLOOMMD_WIKI_SOURCE_HASHES;
   delete process.env.BLOOMMD_WIKI_PUBLIC;
+  delete process.env.BLOOMMD_WIKI_PUBLIC_AREAS;
   session = { provider: "local", email: "ada@bloommd.test", name: "Ada Lovelace", createdAt: Date.now() };
 });
 
@@ -157,12 +168,15 @@ describe("GET /api/wiki/proposals", () => {
     expect(result.proposals[0].changes[0].before).toBeNull();
   });
 
-  test("a proposal without any source is recognisable", async () => {
-    const content = "---\ntype: concept\n---\n# Bare\n";
-    const proposal = await createWikiProposal(wikiDir, [{ path: "concepts/bare.md", content, reason: "r" }]);
-    await writeFile(join(proposalsDir, `${proposal.id}.json`), JSON.stringify(proposal), "utf8");
+  test("a proposal without any source shows the error with the page path and cannot be approved (#533)", async () => {
+    await seedWithoutSource();
     const body = await (await list.GET()).json() as Record<string, any>;
-    expect(body.proposals[0]).toMatchObject({ hasSources: false, sources: [] });
+    expect(body.proposals[0]).toMatchObject({ hasSources: false, sources: [], canApprove: false });
+    expect(body.proposals[0].validationErrors.join(" ")).toContain("No source cited for concepts/bare.md");
+  });
+
+  test("createWikiProposal no longer produces a proposal without a source (#533)", async () => {
+    await expect(createWikiProposal(wikiDir, [{ path: "concepts/bare.md", content: "---\ntype: concept\n---\n# Bare\n", reason: "r" }])).rejects.toThrow("No source cited for concepts/bare.md");
   });
 
   test("flags a proposal whose page changed since creation and blocks approval", async () => {
@@ -194,7 +208,59 @@ describe("GET /api/wiki/proposals", () => {
   });
 });
 
+describe("area boundary of the list (#958)", () => {
+  const TEAM = "team/plan.md";
+
+  async function seedAreas(reviewers: string | null) {
+    if (reviewers) {
+      const index = await readFile(join(wikiDir, "index.md"), "utf8");
+      await writeFile(join(wikiDir, "index.md"), index.replace(/^---\n/, `---\nreviewers: ${reviewers}\n`), "utf8");
+    }
+    await seed(proposedPage("Konzept."));
+    await mkdir(join(wikiDir, "team"), { recursive: true });
+    await seed(proposedPage("Teamplan."), TEAM);
+  }
+  const listed = async () => ((await (await list.GET()).json()) as { proposals: Array<{ changes: Array<{ path: string }> }> }).proposals.map((proposal) => proposal.changes.map((change) => change.path).join()).sort();
+
+  const cases: Array<[string, string | null, string | undefined, string[]]> = [
+    ["reviewer on the list", "[Ada Lovelace]", undefined, ["concepts/launch.md", TEAM]],
+    ["any signed-in user without a list", null, undefined, ["concepts/launch.md", TEAM]],
+    ["not on the list, nothing released", "[Grace Hopper]", undefined, []],
+    ["not on the list, one area released", "[Grace Hopper]", "concepts", ["concepts/launch.md"]],
+    ["not on the list, other area released", "[Grace Hopper]", "team", [TEAM]],
+    ["not on the list, whole bundle released", "[Grace Hopper]", "*", ["concepts/launch.md", TEAM]],
+  ];
+  for (const [actor, reviewers, areas, expected] of cases) {
+    test(actor, async () => {
+      if (areas !== undefined) process.env.BLOOMMD_WIKI_PUBLIC_AREAS = areas;
+      await seedAreas(reviewers);
+      expect(await listed()).toEqual(expected);
+    });
+  }
+
+  test("one page outside the boundary hides the whole proposal", async () => {
+    process.env.BLOOMMD_WIKI_PUBLIC_AREAS = "concepts";
+    const index = await readFile(join(wikiDir, "index.md"), "utf8");
+    await writeFile(join(wikiDir, "index.md"), index.replace(/^---\n/, "---\nreviewers: [Grace Hopper]\n"), "utf8");
+    await mkdir(join(wikiDir, "team"), { recursive: true });
+    const proposal = await createWikiProposal(wikiDir, ["concepts/launch.md", TEAM].map((path) => ({ path, content: proposedPage("Beides."), reason: "r", sourceIds: ["docs:launch"] })));
+    await writeFile(join(proposalsDir, `${proposal.id}.json`), JSON.stringify(proposal), "utf8");
+    expect(await listed()).toEqual([]);
+  });
+});
+
 describe("POST approve", () => {
+  test("a proposal without a source is refused with the page path and writes nothing (#533)", async () => {
+    const id = await seedWithoutSource();
+    const response = await post(approve, id);
+    expect(response.status).toBe(422);
+    const body = await response.json() as Record<string, any>;
+    expect(body.code).toBe("proposal-invalid");
+    expect(body.error).toContain("No source cited for concepts/bare.md");
+    await expect(readFile(join(wikiDir, "concepts/bare.md"), "utf8")).rejects.toThrow();
+    expect(JSON.parse(await readFile(join(proposalsDir, `${id}.json`), "utf8")).status).toBe("open");
+  });
+
   test("applies the proposal under the session name, marks it applied and logs the name", async () => {
     const id = await seed(proposedPage("Freigegeben."));
     const response = await post(approve, id, { reviewer: "Mallory" });
@@ -210,6 +276,63 @@ describe("POST approve", () => {
     expect(log).toContain(`[proposal: ${id}]`);
     expect(log).not.toContain("Mallory");
     expect(await readdir(proposalsDir)).toEqual([`${id}.json`]);
+  });
+
+  async function setReviewers(value: string) {
+    const index = await readFile(join(wikiDir, "index.md"), "utf8");
+    await writeFile(join(wikiDir, "index.md"), index.replace(/^---\n/, `---\nreviewers: ${value}\n`), "utf8");
+  }
+
+  /** What the operator sees when applying fails: `partial` and `cause.code`, nothing from the error itself (#982). */
+  async function failedApplyLog(breakBundle: () => Promise<unknown>): Promise<string[]> {
+    const id = await seed(proposedPage("Freigegeben."));
+    await breakBundle();
+    const spy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await post(approve, id);
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({ code: "apply-failed" });
+      return spy.mock.calls.map((call) => call.join(" ").replace(id, "<id>"));
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  test("logs partial=false without path or system text when applying fails before the first write (#982)", async () => {
+    const lines = await failedApplyLog(async () => {
+      const index = await readFile(join(wikiDir, "index.md"), "utf8");
+      await writeFile(join(wikiDir, "index.md"), `${index.replace(/<!-- bloommd:index:(start|end) -->/g, "")}\n<!-- bloommd:index:end -->\n`, "utf8");
+    });
+    expect(lines).toEqual(["[BloomMD] Wiki proposal <id> could not be applied: WikiApplyError partial=false cause.code=none"]);
+  });
+
+  test("logs partial=true and cause.code when applying fails after the first write (#982)", async () => {
+    const lines = await failedApplyLog(async () => {
+      await rm(join(wikiDir, "log.md"), { force: true });
+      await mkdir(join(wikiDir, "log.md"));
+    });
+    expect(lines).toEqual(["[BloomMD] Wiki proposal <id> could not be applied: WikiApplyError partial=true cause.code=EISDIR"]);
+  });
+
+  test("a signed-in user who is not on the reviewers list of index.md gets 403 and nothing changes (#531)", async () => {
+    await setReviewers("[Grace Hopper]");
+    const id = await seed(proposedPage("Freigegeben."));
+    const logBefore = await readFile(join(wikiDir, "log.md"), "utf8");
+    const response = await post(approve, id);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: "reviewer-not-allowed" });
+    expect(await readFile(join(wikiDir, "concepts/launch.md"), "utf8")).toBe(PAGE);
+    expect(await readFile(join(wikiDir, "log.md"), "utf8")).toBe(logBefore);
+    const stored = JSON.parse(await readFile(join(proposalsDir, `${id}.json`), "utf8"));
+    expect(stored.status).toBeUndefined();
+    expect(stored.approvedBy).toBeUndefined();
+  });
+
+  test("a signed-in user on the reviewers list can approve (#531)", async () => {
+    await setReviewers("[Ada Lovelace]");
+    const id = await seed(proposedPage("Freigegeben."));
+    expect((await post(approve, id)).status).toBe(200);
+    expect(await readFile(join(wikiDir, "log.md"), "utf8")).toContain("actor: Ada Lovelace");
   });
 
   test("falls back to the e-mail address when the session has no name", async () => {

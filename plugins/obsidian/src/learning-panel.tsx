@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { CalendarDays, SkipForward } from "lucide-react";
 import { examPlan, isMastered, type LearningEntry, type LearningSettings, type LearningSummary, type LevelCount, type StudyOrder } from "./learning";
 
@@ -81,6 +81,15 @@ export function LearningStatus(props: {
   const plan = examPlan(props.examDate ?? undefined, props.today, summary.total - summary.mastered);
   // The date field only takes room once an exam date is being set.
   const [pickExam, setPickExam] = useState(false);
+  // A segment was emptied and no complete date has followed.
+  const partDate = useRef(false);
+  // The field keeps its own value: writing it back on every redraw would undo a deleted segment (#1407).
+  const dateField = useRef<HTMLInputElement>(null);
+  const dateShown = Boolean(props.examDate || pickExam);
+  useLayoutEffect(() => {
+    const input = dateField.current;
+    if (input && input !== input.ownerDocument.activeElement) input.value = props.examDate ?? "";
+  }, [props.examDate, dateShown]);
   return (
     <div className="bloommd-learn-status">
       <span className="bloommd-learn-progress" title={`${summary.rated} of ${summary.total} rated`}>
@@ -93,15 +102,31 @@ export function LearningStatus(props: {
         ))}
       </select>
       <button type="button" aria-label="Next card" title="Next card" onClick={props.onNext ?? undefined} disabled={!props.onNext}><SkipForward size={14} /></button>
-      {props.examDate || pickExam ? (
+      {dateShown ? (
         <label className="bloommd-learn-exam" title="Exam date for this map">
           <input
+            ref={dateField}
             type="date"
             aria-label="Exam date"
             autoFocus={!props.examDate}
-            value={props.examDate ?? ""}
-            onChange={(event) => props.onExamDate(event.target.value || null)}
-            onBlur={(event) => { if (!event.target.value) setPickExam(false); }}
+            // An emptied segment reads "" with badInput: not "no date", so nothing is stored or closed (#1407).
+            onChange={(event) => {
+              partDate.current = Boolean(event.target.validity?.badInput);
+              if (!partDate.current) props.onExamDate(event.target.value || null);
+            }}
+            onBlur={(event) => {
+              // Removing a focused field blurs it too, possibly after the note changed: store nothing then.
+              if (dateField.current !== event.target || event.target.validity?.badInput) return;
+              if (!event.target.value) {
+                // Emptying the last segment leaves the value "", so no change event reports it.
+                if (partDate.current && props.examDate) props.onExamDate(null);
+                setPickExam(false);
+              } else {
+                // A date that arrived while the field had focus shows now.
+                event.target.value = props.examDate ?? "";
+              }
+              partDate.current = false;
+            }}
           />
           {plan && (
             <span>{plan.daysLeft < 0 ? "Exam passed" : plan.daysLeft === 0 ? `Exam today · ${plan.perDay} left` : `${plan.daysLeft} d left · ${plan.perDay}/day`}</span>

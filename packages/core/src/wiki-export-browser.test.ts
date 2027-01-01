@@ -117,7 +117,25 @@ async function waitFor(window: Window, selector: string, timeoutMs = 2000): Prom
 
 const text = (document: Window["document"], selector: string): string => document.querySelector(selector)?.textContent ?? "";
 
+async function waitForText(document: Window["document"], selector: string, expected: string, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (text(document, selector) !== expected) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${selector} = ${expected}; got ${text(document, selector)}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 describe("page view", () => {
+  test("judges stale_after when the page is opened, also with a time or an unreadable value", async () => {
+    // Exported before any of the dates, so only the browser can tell.
+    for (const [value, expired] of [["2026-02-01T10:00:00Z", true], ["2099-02-01T10:00:00Z", false], ["2026-02-01", true], ["bald", true], ["2099/02/01", false]] as const) {
+      await writeFile(join(sandbox, "bundle/concepts/alpha.md"), ALPHA.replace('stale_after: "2026-02-01"', `stale_after: "${value}"`));
+      await exportWikiBundle(join(sandbox, "bundle"), out, { now: new Date("2026-01-01T00:00:00Z"), overwrite: true });
+      const { document } = await openBrowser();
+      expect([value, document.querySelector('[data-testid="wiki-badge-expired"]') !== null]).toEqual([value, expired]);
+    }
+  });
+
   test("lists the pages and shows the first one with trust, lifecycle and expiry badges", async () => {
     const { document } = await openBrowser({ url: "https://wiki.test/share/index.html?lang=en" });
     expect(document.querySelectorAll('[data-testid="wiki-list-item"]')).toHaveLength(2);
@@ -140,6 +158,93 @@ describe("page view", () => {
     expect(text(document, '[data-testid="wiki-no-source"]')).toContain("cannot be verified");
   });
 
+  test("a deprecated page shows no trust badge, in the page view and the map; a stable verified one keeps it", async () => {
+    const bundle = join(sandbox, "bundle-deprecated");
+    await mkdir(bundle, { recursive: true });
+    const verified = `verified:\n  - by: alice\n    at: "2026-01-02"\n`;
+    await writeFile(join(bundle, "index.md"), `---\ntype: index\ntitle: Dep Wiki\nokf_version: "0.2"\n---\n# Dep Wiki\n`);
+    await writeFile(join(bundle, "old.md"), `---\ntype: concept\ntitle: Old\nstatus: deprecated\n${verified}---\n# Old\n\nReplaced.\n`);
+    await writeFile(join(bundle, "current.md"), `---\ntype: concept\ntitle: Current\nstatus: stable\n${verified}---\n# Current\n\nValid.\n`);
+    out = join(sandbox, "out-deprecated");
+    await exportWikiBundle(bundle, out, { now: NOW });
+
+    const { window, document } = await openBrowser({ url: "https://wiki.test/share/index.html?lang=en" });
+    window.location.hash = "#/page/" + encodeURIComponent("old.md");
+    await waitForText(document, '[data-testid="wiki-page"] h2', "Old");
+    expect(text(document, '[data-testid="wiki-badge-lifecycle"]')).toBe("deprecated");
+    expect(document.querySelectorAll('[data-testid="wiki-badge-trust"]')).toHaveLength(0);
+
+    window.location.hash = "#/page/" + encodeURIComponent("current.md");
+    await waitForText(document, '[data-testid="wiki-page"] h2', "Current");
+    expect(text(document, '[data-testid="wiki-badge-trust"]')).toBe("verified");
+    expect(text(document, '[data-testid="wiki-badge-lifecycle"]')).toBe("stable");
+
+    (document.querySelector('[data-testid="wiki-view-map"]') as unknown as HTMLElement).click();
+    await waitFor(window, '[data-testid="wiki-knowledge-map"]');
+    const items = [...document.querySelectorAll('[data-testid="wiki-knowledge-map"] li')].map((li) => li.textContent ?? "");
+    expect(items.find((item) => item.startsWith("Old"))).not.toContain("verified");
+    expect(items.find((item) => item.startsWith("Current"))).toContain("verified");
+  });
+
+  test("a replaced page names its replacement and is marked in the list; other pages show nothing (#1464)", async () => {
+    const bundle = join(sandbox, "bundle-superseded");
+    await mkdir(join(bundle, "concepts"), { recursive: true });
+    const pages: Record<string, string | null> = { "a-alt": "neu.md", "b-web": "https://example.org/neu", "c-fehlt": "fehlt.md", "d-skript": "javascript:alert(1)", "e-aussen": "../../geheim.md", neu: null };
+    await writeFile(join(bundle, "index.md"), `---\ntype: index\ntitle: Wiki\nokf_version: "0.3"\n---\n# Wiki\n`);
+    for (const [name, target] of Object.entries(pages)) {
+      await writeFile(join(bundle, `concepts/${name}.md`), `---\ntype: concept\ntitle: Seite ${name}\n${target ? `status: deprecated\nsuperseded_by: "${target}"\n` : ""}---\n# ${name}\n`);
+    }
+    out = join(sandbox, "out-superseded");
+    await exportWikiBundle(bundle, out, { now: NOW });
+
+    const { window, document } = await openBrowser({ url: "https://wiki.test/share/index.html?lang=de" });
+    const items = [...document.querySelectorAll('[data-testid="wiki-list-item"]')];
+    expect(items.map((item) => item.querySelector("b")!.textContent)).toEqual(Object.keys(pages).map((name) => `Seite ${name}`));
+    expect(items.map((item) => item.querySelector('[data-testid="wiki-superseded-badge"]') !== null)).toEqual([true, true, true, true, false, false]);
+
+    const show = async (name: string) => {
+      window.location.hash = "#/page/" + encodeURIComponent(`concepts/${name}.md`);
+      await waitForText(document, '[data-testid="wiki-page"] h2', `Seite ${name}`);
+      return document.querySelector('[data-testid="wiki-superseded-by"]');
+    };
+    const inside = await show("a-alt");
+    expect(inside?.textContent).toBe("Ersetzt durch Seite neu");
+    expect(inside?.querySelector("a")?.getAttribute("href")).toBe("#/page/" + encodeURIComponent("concepts/neu.md"));
+    const web = (await show("b-web"))?.querySelector("a");
+    expect(web?.getAttribute("href")).toBe("https://example.org/neu");
+    expect(web?.getAttribute("rel")).toBe("noopener noreferrer nofollow");
+    for (const [name, target] of [["c-fehlt", "concepts/fehlt.md"], ["d-skript", "javascript:alert(1)"]] as const) {
+      const notice = await show(name);
+      expect(notice?.textContent).toBe(`Ersetzt durch ${target}`);
+      expect(notice?.querySelector("a")).toBeNull();
+    }
+    expect(await show("e-aussen")).toBeNull();
+    expect(await show("neu")).toBeNull();
+  });
+
+  test("an outdated verification shows its own badge in the page view and the map, in both languages (#532)", async () => {
+    const bundle = join(sandbox, "bundle-outdated");
+    await mkdir(bundle, { recursive: true });
+    await writeFile(join(bundle, "index.md"), `---\ntype: index\ntitle: Out Wiki\nokf_version: "0.2"\n---\n# Out Wiki\n`);
+    await writeFile(join(bundle, "delta.md"), `---\ntype: concept\ntitle: Delta\nupdated: "2026-02-01T00:00:00Z"\nverified:\n  - by: reviewer-a\n    at: "2026-01-01T10:00:00Z"\n---\n# Delta\n\nThe limit is 9999.\n`);
+    out = join(sandbox, "out-outdated");
+    await exportWikiBundle(bundle, out, { now: NOW });
+
+    const en = await openBrowser({ url: "https://wiki.test/share/index.html?lang=en" });
+    en.window.location.hash = "#/page/" + encodeURIComponent("delta.md");
+    await waitForText(en.document, '[data-testid="wiki-page"] h2', "Delta");
+    expect(text(en.document, '[data-testid="wiki-badge-trust"]')).toBe("verification outdated");
+    expect(en.document.querySelector('[data-testid="wiki-badge-trust"]')?.className).toContain("b-outdated");
+
+    const de = await openBrowser({ url: "https://wiki.test/share/index.html?lang=de" });
+    de.window.location.hash = "#/page/" + encodeURIComponent("delta.md");
+    await waitForText(de.document, '[data-testid="wiki-page"] h2', "Delta");
+    expect(text(de.document, '[data-testid="wiki-badge-trust"]')).toBe("Prüfung überholt");
+    (de.document.querySelector('[data-testid="wiki-view-map"]') as unknown as HTMLElement).click();
+    await waitFor(de.window, '[data-testid="wiki-knowledge-map"]');
+    expect(de.document.querySelector('[data-testid="wiki-knowledge-map"]')?.textContent).toContain("Prüfung überholt");
+  });
+
   test("renders Markdown, wiki links between pages, and keeps broken ones visible", async () => {
     const { document } = await openBrowser({ url: "https://wiki.test/share/index.html?lang=en" });
     const md = document.querySelector(".md")!;
@@ -151,6 +256,19 @@ describe("page view", () => {
     expect(betaLink?.getAttribute("href")).toBe("#/page/concepts%2Fbeta.md");
     expect(md.querySelector(".broken")?.textContent).toBe("Missing page");
     expect(md.querySelector("img")?.getAttribute("src")).toBe("concepts/assets/diagram.png");
+  });
+
+  test("renders a link with a masked pipe in a table cell as one link (#1265)", async () => {
+    await writeFile(join(sandbox, "bundle/concepts/gamma.md"), "---\ntype: concept\ntitle: Gamma\n---\n# Gamma\n\n| Link | b |\n| - | - |\n| [[Beta\\|die Beta]] | x \\| y |\n");
+    await exportWikiBundle(join(sandbox, "bundle"), out, { now: NOW, sourceHashes: { "src-1": "sha256:bbb" }, overwrite: true });
+    const { document } = await openBrowser({ url: "https://wiki.test/share/index.html?lang=en#/page/concepts%2Fgamma.md" });
+    const cells = [...document.querySelectorAll(".md td")].map((cell) => cell.textContent);
+    expect(cells).toEqual(["die Beta", "x | y"]);
+  });
+
+  test("ships no lookbehind, which older Safari cannot parse (#1265)", async () => {
+    const html = await readFile(join(out, "index.html"), "utf8");
+    expect(/<script>([\s\S]*?)<\/script>/.exec(html)![1]).not.toMatch(/\(\?<[=!]/);
   });
 
   test("navigates between pages through the hash", async () => {

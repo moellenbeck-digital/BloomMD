@@ -7,13 +7,13 @@
  */
 import { ConfirmationModal, ItemView, Modal, Notice, Setting, type App, type EventRef, type Plugin, type WorkspaceLeaf } from "obsidian";
 import {
-  AGENT_ACCESS,
+  checkAccessConfig,
+  VAULT_ACCESS,
   AgentLedger,
   AgentProposalConflictError,
   outlineDiff,
-  parseAccessConfig,
   vaultArea,
-  type AgentAccess,
+  type VaultAccess,
   type AgentProposal,
   type AgentRequest,
 } from "./agent-ledger";
@@ -23,7 +23,8 @@ export const VIEW_TYPE_AGENT = "bloommd-agent-view";
 const POLL_MS = 20_000;
 type Tab = "proposals" | "requests" | "history" | "rights";
 
-const ACCESS_HELP: Record<AgentAccess, string> = {
+const ACCESS_HELP: Record<VaultAccess, string> = {
+  kein: "None: no access at all, the agent sees nothing (the default without rights).",
   read: "Read: the agent may only read and search.",
   propose: "Propose: changes wait here until you approve them.",
   write: "Write: the agent writes directly, with log and undo (suggested for your own agent).",
@@ -375,22 +376,23 @@ class AgentView extends ItemView {
     const { hub } = this;
     const ledger = hub.ledger();
     const raw = await ledger.files.read("agent.json");
-    const config = parseAccessConfig(raw);
+    const { config, problem } = checkAccessConfig(raw);
     const help = body.createEl("ul", { cls: "bloommd-agent-help" });
-    for (const access of AGENT_ACCESS) help.createEl("li", { text: ACCESS_HELP[access] });
-    if (raw === null) body.createEl("p", { text: "No rights set yet, so the agent may only propose. For your own agent, “write” is the usual choice.", cls: "bloommd-agent-empty" });
+    for (const access of VAULT_ACCESS) help.createEl("li", { text: ACCESS_HELP[access] });
+    if (raw === null) body.createEl("p", { text: "No rights set yet, so the agent has no access. For your own agent, “write” is the usual choice.", cls: "bloommd-agent-empty" });
+    else if (problem) body.createEl("p", { text: "agent.json is invalid: the agent has no access until you save rights here (or run `agent setup`).", cls: "bloommd-agent-empty" });
     new Setting(body).setName("Your name").setDesc("Recorded as reviewer when you approve, reject or ask.").addText((text) => text.setPlaceholder("Owner").setValue(hub.reviewer.get()).onChange((name) => void hub.reviewer.set(name.trim())));
     const save = () => hub.act(() => ledger.setRights(config), "Agent rights saved");
-    const options = Object.fromEntries(AGENT_ACCESS.map((access) => [access, access]));
+    const options = Object.fromEntries(VAULT_ACCESS.map((access) => [access, access]));
     new Setting(body).setName("Default").setDesc("For notes outside the folders below.").addDropdown((dropdown) => dropdown.addOptions(options).setValue(config.access).onChange((value) => {
-      config.access = value as AgentAccess;
+      config.access = value as VaultAccess;
       void save();
     }));
     const folders = this.app.vault.getRoot().children.filter((entry) => "children" in entry && !entry.name.startsWith(".")).map((entry) => entry.name);
     const areas = config.areas ?? {};
     for (const area of [...new Set([...folders, ...Object.keys(areas)])].sort()) {
       new Setting(body).setName(area).addDropdown((dropdown) => dropdown.addOptions({ "": "default", ...options }).setValue(areas[area] ?? "").onChange((value) => {
-        if (value) areas[area] = value as AgentAccess;
+        if (value) areas[area] = value as VaultAccess;
         else delete areas[area];
         config.areas = areas;
         void save();

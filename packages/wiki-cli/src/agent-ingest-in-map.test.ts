@@ -6,6 +6,7 @@ import { lintWorkspace } from "@bloommd/core";
 import { parseFile } from "@bloommd/core/parser";
 import { AGENT_USAGE, learningDeps, runAgentCli } from "./agent-cli";
 import { EXIT, runLearningCommand } from "./agent-learnings";
+import { planIngestInMap } from "./ingest-in-map";
 import { knowledgeServerOptions, KNOWLEDGE_TOOLS } from "./knowledge-mcp";
 import { INGEST_MAX_NODES, INGEST_MAX_TEXT_CHARS, KnowledgeService, normalizeKnowledgeTitle } from "./knowledge-service";
 import { VaultKnowledgeStore, writeAccessConfig } from "./knowledge-store";
@@ -178,6 +179,33 @@ describe("agent ingest --in-map: a second meeting supplements the map", () => {
     expect(nodes.find((node) => node.title === "Ankündigung vorbereiten")!.metadata).toMatchObject({ kind: "task", status: "open", assignee: "Entwicklung" });
   });
 
+  test("blockedBy naming a ref of an existing node is stored as its id, forward references included", async () => {
+    const root = await vault();
+    await create(root);
+    const sections = [
+      // names a ref that only comes later and matches an existing node
+      { parent: "aufgaben", title: "Antrag einreichen", status: "blocked", blockedBy: " spaeter " },
+      { ref: "spaeter", parent: "aufgaben", title: "Ankündigung vorbereiten" },
+      // existing node, named after its ref
+      { ref: "t1", parent: "themen", title: "Release-Termin" },
+      { parent: "aufgaben", title: "Hinweise schreiben", status: "blocked", blockedBy: "t1" },
+      // forward reference to a new node, and plain text
+      { parent: "aufgaben", title: "Versenden", status: "blocked", blockedBy: "neu" },
+      { ref: "neu", parent: "aufgaben", title: "Freigabe holen" },
+      { parent: "aufgaben", title: "Drucken", status: "blocked", blockedBy: "Angebot von Ida" },
+    ];
+    const run = await supplement(root, {}, sections);
+    expect(run.err).toBe("");
+    expect(run.code).toBe(EXIT.ok);
+    const nodes = nodesOf(await read(root));
+    const idOf = (title: string) => nodes.find((node) => node.title === title)!.id;
+    const blocker = (title: string) => nodes.find((node) => node.title === title)!.metadata!.blockedBy;
+    expect(blocker("Antrag einreichen")).toBe(idOf("Ankündigung vorbereiten"));
+    expect(blocker("Hinweise schreiben")).toBe(idOf("Release-Termin"));
+    expect(blocker("Versenden")).toBe(idOf("Freigabe holen"));
+    expect(blocker("Drucken")).toBe("Angebot von Ida");
+  });
+
   test("the result has no lint findings", async () => {
     const root = await vault();
     await create(root);
@@ -295,6 +323,17 @@ describe("agent ingest --in-map: relations and [[links]]", () => {
     // [[Keine Notiz]] is an ordinary note link: no hint, content unchanged
     expect(nodes.find((node) => node.title === "Release-Hinweis klären")!.content).toContain("[[Keine Notiz]]");
     expect(run.json.hinweise.join("\n")).not.toContain("Keine Notiz");
+  });
+
+  test("a [[Name\\|alias]] link in a table cell is named without the backslash (#1265)", () => {
+    const plan = planIngestInMap({
+      path: MAP,
+      markdown: "# Map\n\n## Budget\n\n## Budget\n",
+      sections: [{ title: "Tabelle", content: "| Link |\n| - |\n| [[Budget\\|Plan]] |" }],
+      sourceRef: "quelle.txt",
+      citation: "quelle.txt",
+    });
+    expect(plan.hinweise.join()).toContain("[[Budget]]");
   });
 
   test("a ref of the list and a node id of the map also work as relation targets", async () => {

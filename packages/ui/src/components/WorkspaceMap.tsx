@@ -14,6 +14,7 @@ import { layoutWorkspaceMap } from "../hooks/useWorkspaceMapLayout";
 import { GraphLayerControls } from "./GraphLayerControls";
 import { WorkspaceMapNode } from "./WorkspaceMapNode";
 import { useLocale } from "../i18n/LocaleContext";
+import { useMindMapStore } from "../hooks/useMindMapStore";
 
 const nodeTypes: NodeTypes = { workspace: WorkspaceMapNode };
 
@@ -23,6 +24,16 @@ export interface WorkspaceMapProps {
   workspaceKey: string;
   /** Called when a file node is activated, so the host can open its document map. */
   onOpenFile?: (path: string) => void;
+  /** View of an earlier visit: restored instead of fitting again (same pattern as `restoreViewport` in MindMapCanvas). */
+  viewport?: WorkspaceMapViewport | null;
+  /** Reports the view after every pan or zoom, so the host can hand it back on the next visit. */
+  onViewportChange?: (viewport: WorkspaceMapViewport) => void;
+}
+
+export interface WorkspaceMapViewport {
+  x: number;
+  y: number;
+  zoom: number;
 }
 
 const STORAGE_PREFIX = "bloommd:graph-layers:";
@@ -52,10 +63,14 @@ function loadLayers(workspaceKey: string): GraphLayers {
   }
 }
 
-function WorkspaceMapInner({ files, workspaceKey, onOpenFile }: WorkspaceMapProps) {
+function WorkspaceMapInner({ files, workspaceKey, onOpenFile, viewport, onViewportChange }: WorkspaceMapProps) {
+  // Only the view at mount counts: later pans must not feed back into the controlled default.
+  const [restoredViewport] = useState(viewport ?? null);
   const { t } = useLocale();
   const [layers, setLayers] = useState<GraphLayers>(DEFAULT_GRAPH_LAYERS);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const statusMessage = useMindMapStore((state) => state.statusMessage);
+  const setStatusMessage = useMindMapStore((state) => state.setStatusMessage);
 
   // Read after mount: localStorage is unavailable during server rendering, and seeding state from
   // it directly would make the first client render disagree with the server's.
@@ -88,7 +103,9 @@ function WorkspaceMapInner({ files, workspaceKey, onOpenFile }: WorkspaceMapProp
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
-        fitView
+        fitView={!restoredViewport}
+        defaultViewport={restoredViewport ?? undefined}
+        onMoveEnd={(_, view) => onViewportChange?.(view)}
         minZoom={0.1}
         panOnDrag
         panOnScroll
@@ -109,6 +126,14 @@ function WorkspaceMapInner({ files, workspaceKey, onOpenFile }: WorkspaceMapProp
         <Panel position="top-left">
           <GraphLayerControls layers={layers} counts={counts} onChange={updateLayers} hasSelection={selectedId !== null} />
         </Panel>
+        {statusMessage && (
+          <Panel position="top-center" className="mt-14">
+            <div role="status" className="flex items-center gap-3 rounded-md border border-[#FF6B35] bg-[var(--color-surface-raised)] px-3 py-1.5 text-xs text-[var(--color-ink)] shadow-md">
+              <span>{statusMessage}</span>
+              <button type="button" onClick={() => setStatusMessage(null)} aria-label={t.dismissMessage} className="text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] pointer-coarse:min-h-11 pointer-coarse:min-w-11">×</button>
+            </div>
+          </Panel>
+        )}
         {isEmpty && (
           <Panel position="top-center">
             <p className="rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-4 py-2 text-sm text-[var(--color-ink-muted)]">

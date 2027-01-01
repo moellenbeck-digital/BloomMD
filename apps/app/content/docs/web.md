@@ -48,8 +48,8 @@ oder als Kopie sichern.
 
 ## Feedback geben
 
-Eingeloggte Nutzerinnen und Nutzer des Testaccounts nutzen den Feedback-Button in der App. Ein Screenshot ist Pflicht, ein
-kurzes Video ist optional. Bitte keine privaten Markdown-Inhalte, Zugangsdaten oder personenbezogene
+Eingeloggte Nutzerinnen und Nutzer des Testaccounts nutzen den Feedback-Button in der App. Screenshot und kurzes Video
+sind freiwillig, helfen aber. Bitte keine privaten Markdown-Inhalte, Zugangsdaten oder personenbezogene
 Daten Dritter hochladen. Wenn Login oder App nicht erreichbar sind, schreibe an
 `feedback@bloommd.io`. GitHub ist nur unser internes
 Triage-Ziel.

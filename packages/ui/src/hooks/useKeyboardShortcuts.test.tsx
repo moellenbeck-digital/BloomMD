@@ -174,6 +174,7 @@ describe("useKeyboardShortcuts node creation", () => {
   beforeEach(() => {
     installDom();
     useMindMapStore.getState().setDocument(createDocument());
+    useMindMapStore.getState().setEditorVisible(false);
   });
 
   afterEach(async () => {
@@ -255,6 +256,52 @@ describe("useKeyboardShortcuts node creation", () => {
     expect(dispatchKey(editor, "Escape").defaultPrevented).toBe(false);
     expect(onImport).not.toHaveBeenCalled();
     expect(onToggleCommandPalette).not.toHaveBeenCalled();
+  });
+
+  test("Cmd+Enter waits for a lazy editor and cancels pending node auto-edit", async () => {
+    const doc = useMindMapStore.getState().document!;
+    const rendered = renderHarness(doc.rootId);
+    root = rendered.root;
+    const node = nodeElement(rendered.container, doc.rootId)!;
+    node.focus();
+    useMindMapStore.getState().setAutoEditNodeId(doc.rootId);
+
+    const event = dispatchKey(node, "Enter", { metaKey: true });
+    expect(event.defaultPrevented).toBe(true);
+    expect(useMindMapStore.getState().editorVisible).toBe(true);
+    expect(useMindMapStore.getState().autoEditNodeId).toBeNull();
+
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    const wrapper = document.createElement("div");
+    wrapper.className = "mdxeditor";
+    const editor = document.createElement("div");
+    editor.contentEditable = "true";
+    wrapper.appendChild(editor);
+    rendered.container.appendChild(wrapper);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(document.activeElement).toBe(editor);
+  });
+
+  test("closing the editor focuses the node before the next Tab shortcut", () => {
+    const doc = useMindMapStore.getState().document!;
+    const rendered = renderHarness(doc.rootId);
+    root = rendered.root;
+    const node = nodeElement(rendered.container, doc.rootId)!;
+    flushSync(() => useMindMapStore.getState().setEditorVisible(true));
+    const wrapper = document.createElement("div");
+    wrapper.className = "mdxeditor";
+    const editor = document.createElement("div");
+    editor.contentEditable = "true";
+    wrapper.appendChild(editor);
+    rendered.container.appendChild(wrapper);
+    editor.focus();
+
+    dispatchKey(editor, "Enter", { metaKey: true });
+    expect(document.activeElement).toBe(node);
+    expect(useMindMapStore.getState().editorVisible).toBe(false);
+    const before = useMindMapStore.getState().document!.nodes.size;
+    dispatchKey(document.activeElement as HTMLElement, "Tab");
+    expect(useMindMapStore.getState().document!.nodes.size).toBe(before + 1);
   });
 
   test("dialogs and IME composition do not trigger map editing", () => {
@@ -432,6 +479,27 @@ describe("useKeyboardShortcuts node creation", () => {
     expect(inputs).toHaveLength(1);
     expect(inputs[0]?.value).toBe("Second");
     expect(inputs[0]?.closest("[data-node-id]")?.getAttribute("data-node-id")).toBe(secondId);
+  });
+
+  test("a newer selection cancels a pending creation rename", async () => {
+    const store = useMindMapStore.getState();
+    const doc = store.document!;
+    const child = store.addChildNode(doc.rootId, "New")!;
+    store.setSelectedNodeId(child);
+    store.requestAutoEditNode(child);
+    store.setSelectedNodeId(doc.rootId);
+    await tick();
+    expect(useMindMapStore.getState().selectedNodeId).toBe(doc.rootId);
+    expect(useMindMapStore.getState().autoEditNodeId).toBeNull();
+  });
+
+  test("changing files cancels rename even when the destination contains the same node ID", async () => {
+    const store = useMindMapStore.getState();
+    const doc = store.document!;
+    store.requestAutoEditNode(doc.rootId);
+    store.setDocument({ ...doc, filePath: "another.md", nodes: new Map(doc.nodes) });
+    await tick();
+    expect(useMindMapStore.getState().autoEditNodeId).toBeNull();
   });
 
   test("keeps the rename flow working after deleting nodes before creating a child", async () => {

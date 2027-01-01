@@ -47,7 +47,7 @@ Optional cloud sign-in (browser, authorization code with PKCE)
 4. "Sign out" revokes the access on the server and deletes the token on the device (it is kept in the iOS keychain).
 5. Account deletion (Guideline 5.1.1(v)): when signed in, "Manage or delete account" opens the account page of the server; "Delete account permanently" is there. Accounts can also be created on the sign-in page; creating one requires confirming the e-mail address, so please use the demo account.
 
-Data: nothing leaves the device without the optional sign-in. After sign-in the app sends the e-mail address and the maps opened in a cloud workspace to the BloomMD server (see the privacy manifest and the App Privacy answers). Encryption: only HTTPS/TLS and the system keychain (ITSAppUsesNonExemptEncryption = NO). The app asks for no system permissions. Runs on iPad, iPhone and Apple silicon Macs. Support: https://bloommd.io/docs/ipad
+Data: nothing leaves the device without the optional sign-in. After sign-in the app sends the e-mail address and the maps opened in a cloud workspace to the BloomMD server (see the privacy manifest and the App Privacy answers). Encryption: only HTTPS/TLS and the system keychain (ITSAppUsesNonExemptEncryption = NO). The app asks for no system permissions. Runs on iPad, iPhone and Apple silicon Macs. Support: https://bloommd.io/docs/fehlerbehebung
 <!-- paste:end -->
 
 ## paste: Google Play "App access" (short version)

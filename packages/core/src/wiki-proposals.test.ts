@@ -143,7 +143,7 @@ describe("loadWikiProposal", () => {
     const dir = await makeDir();
     const bundle = await makeDir();
     await mkdir(join(bundle, "concepts"), { recursive: true });
-    const created = await createWikiProposal(bundle, [{ path: "concepts/new.md", content: "---\ntype: concept\n---\n# New\n", reason: "r", sourceIds: ["s1"] }]);
+    const created = await createWikiProposal(bundle, [{ path: "concepts/new.md", content: "---\ntype: concept\nsources:\n  - id: s1\n---\n# New\n", reason: "r", sourceIds: ["s1"] }]);
     await store(dir, created, created.id);
     const loaded = await loadWikiProposal(dir, created.id);
     expect(loaded?.status).toBe("open");

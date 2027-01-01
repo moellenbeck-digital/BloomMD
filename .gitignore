@@ -91,6 +91,7 @@ next-env.d.ts
 **/playwright-report-*/
 **/test-results/
 **/test-results-testsystem/
+**/test-results-testsystem-auth/
 # Graphify analysis output is local working data, not a release or source artifact.
 graphify-out/
 plugins/obsidian/release/

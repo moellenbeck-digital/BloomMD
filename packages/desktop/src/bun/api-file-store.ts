@@ -1,4 +1,4 @@
-import { parseFile, serializeToMarkdown } from "@bloommd/core";
+import { parseFile, serializeForTransport } from "@bloommd/core";
 import type { MindMapDocument, MindMapListEntry, MindMapNode, NoteRevision } from "@bloommd/core";
 
 export interface ApiFileStoreConfig {
@@ -17,6 +17,13 @@ export interface ApiWorkspaceInfo {
 export interface ApiWorkspaceContext {
   workspace: ApiWorkspaceInfo | null;
   workspaces: ApiWorkspaceInfo[];
+}
+
+/** The server refused a save because the note moved on; `theirs` is what it holds now. */
+export class FileConflictError extends Error {
+  constructor(readonly theirs: string) {
+    super("VERSION_CONFLICT");
+  }
 }
 
 export class ApiFileStore {
@@ -110,7 +117,7 @@ export class ApiFileStore {
     return data.files;
   }
 
-  async read(filename: string): Promise<MindMapDocument> {
+  async read(filename: string): Promise<MindMapDocument & { fileRevision?: string }> {
     const res = await fetch(
       `${this.baseUrl}/api/mindmaps/${encodeURIComponent(filename)}`,
       { headers: this.headers({ includeWorkspace: true }) },
@@ -127,9 +134,11 @@ export class ApiFileStore {
       rootId: string;
       preamble?: string;
       storage?: MindMapDocument["storage"];
+      fileRevision?: string;
     };
 
     return {
+      fileRevision: data.fileRevision,
       filePath: data.filePath,
       frontmatter: data.frontmatter,
       nodes: new Map(Object.entries(data.nodes)),
@@ -140,8 +149,8 @@ export class ApiFileStore {
     };
   }
 
-  async write(doc: MindMapDocument): Promise<void> {
-    const markdown = serializeToMarkdown(doc);
+  async write(doc: MindMapDocument, options: { baseRevisions?: string[]; overwrite?: boolean } = {}): Promise<string | undefined> {
+    const markdown = serializeForTransport(doc);
     const filename = doc.filePath.split("/").pop() ?? "";
 
     const res = await fetch(
@@ -149,19 +158,24 @@ export class ApiFileStore {
       {
         method: "PUT",
         headers: this.headers({ includeWorkspace: true }),
-        body: JSON.stringify({ markdown, expectedVersion: doc.storage?.version }),
+        body: JSON.stringify(options.overwrite
+          ? { markdown, overwrite: true }
+          : { markdown, expectedVersion: doc.storage?.version, baseRevisions: options.baseRevisions }),
       },
     );
 
     if (!res.ok) {
-      const payload = await res.json().catch(() => ({})) as { code?: string; error?: string };
+      const payload = await res.json().catch(() => ({})) as { code?: string; error?: string; conflict?: { markdown: string } };
+      // Only a save that named its base asks for the dialog; a room note keeps its old error.
+      if (options.baseRevisions && res.status === 409 && payload.conflict) throw new FileConflictError(payload.conflict.markdown);
       if (payload.code === "SYNC_ROOM_ACTIVE" || payload.code === "SYNC_ROOM_PENDING" || payload.code === "SYNC_ROOM_DEGRADED") throw new Error(payload.code);
       if (payload.code === "SYNC_ROOM_SAVE_FAILED") throw new Error("SYNC_ROOM_SAVE_FAILED");
       if (payload.code === "SYNC_MUTATION_UNAVAILABLE") throw new Error("SYNC_MUTATION_UNAVAILABLE");
       throw new Error(payload.error || `API write failed: ${res.status} ${res.statusText}`);
     }
-    const data = (await res.json()) as { storage?: MindMapDocument["storage"] };
+    const data = (await res.json()) as { storage?: MindMapDocument["storage"]; fileRevision?: string };
     if (data.storage) doc.storage = data.storage;
+    return data.fileRevision;
   }
 
   /** The version history of a note on the server: its versions, newest first, and whether this user may restore one. */

@@ -64,6 +64,6 @@ export function hubEntryNodes(markdown: string, entry: HubEntry): KnowledgeNodeI
   const wanted = new Set([entry.title, entry.link].map(normalizeKnowledgeTitle));
   const linked = outline.nodes
     .filter((node) => node.parentId === maps.id)
-    .some((node) => wanted.has(normalizeKnowledgeTitle(node.title)) || [...node.content.matchAll(WIKILINK_RE)].some((match) => wanted.has(normalizeKnowledgeTitle(match[1]!.split(/[|#]/)[0]!))));
+    .some((node) => wanted.has(normalizeKnowledgeTitle(node.title)) || [...node.content.matchAll(WIKILINK_RE)].some((match) => wanted.has(normalizeKnowledgeTitle(match[1]!.split(/\\?\||#/)[0]!))));
   return linked ? [] : [{ parent: maps.id, title: entry.title, content: `[[${entry.link}]]` }];
 }

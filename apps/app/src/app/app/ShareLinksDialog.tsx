@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Copy, Link2, Trash2, X } from "lucide-react";
+import { copyText } from "../../lib/copy-text";
 
 interface ShareLink {
   id: string;
@@ -19,6 +20,7 @@ const TEXT = {
     days: (days: number) => (days === 1 ? "1 Tag" : `${days} Tage`),
     create: "Neuen Link erstellen",
     created: "Link kopiert. Er wird nur jetzt angezeigt:",
+    copyFailed: "Link erstellt, aber Kopieren war nicht möglich. Markiere ihn und kopiere ihn von Hand. Er wird nur jetzt angezeigt:",
     copy: "Kopieren",
     empty: "Noch keine Lese-Links für diese Map.",
     active: "Aktiv bis",
@@ -37,6 +39,7 @@ const TEXT = {
     days: (days: number) => (days === 1 ? "1 day" : `${days} days`),
     create: "Create new link",
     created: "Link copied. It is shown only now:",
+    copyFailed: "Link created, but copying was not possible. Select it and copy it by hand. It is shown only now:",
     copy: "Copy",
     empty: "No read-only links for this map yet.",
     active: "Active until",
@@ -59,6 +62,7 @@ export function ShareLinksDialog({ filename, workspaceId, locale, onClose }: { f
   const [links, setLinks] = useState<ShareLink[]>([]);
   const [days, setDays] = useState(30);
   const [createdUrl, setCreatedUrl] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const formatDate = (value: string | null) => (value ? new Date(value).toLocaleDateString(locale === "de" ? "de-DE" : "en-US", { dateStyle: "medium" }) : text.never);
@@ -98,7 +102,7 @@ export function ShareLinksDialog({ filename, workspaceId, locale, onClose }: { f
     const body = await response.json().catch(() => ({})) as { url?: string; error?: string };
     if (!response.ok || !body.url) throw new Error(body.error || text.failed);
     setCreatedUrl(body.url);
-    await navigator.clipboard.writeText(body.url).catch(() => undefined);
+    setCopyFailed(!(await copyText(body.url)));
   });
 
   const revoke = (id: string) => run(async () => {
@@ -132,10 +136,10 @@ export function ShareLinksDialog({ filename, workspaceId, locale, onClose }: { f
           </div>
           {createdUrl && (
             <div className="grid gap-2 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-sunken)] p-3 text-sm">
-              <span>{text.created}</span>
+              <span role={copyFailed ? "alert" : undefined}>{copyFailed ? text.copyFailed : text.created}</span>
               <div className="flex gap-2">
                 <input readOnly value={createdUrl} onFocus={(event) => event.currentTarget.select()} className="h-9 min-w-0 flex-1 rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 font-mono text-xs" aria-label={text.title} />
-                <button type="button" onClick={() => void navigator.clipboard.writeText(createdUrl).catch(() => undefined)} className="inline-flex h-9 items-center gap-1 rounded border border-[var(--color-border)] px-2 text-xs font-semibold"><Copy size={14} aria-hidden="true" />{text.copy}</button>
+                <button type="button" onClick={() => void copyText(createdUrl).then((ok) => setCopyFailed(!ok))} className="inline-flex h-9 items-center gap-1 rounded border border-[var(--color-border)] px-2 text-xs font-semibold"><Copy size={14} aria-hidden="true" />{text.copy}</button>
               </div>
             </div>
           )}

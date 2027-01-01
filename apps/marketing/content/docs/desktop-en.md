@@ -32,6 +32,16 @@ download link does not work, contact `feedback@bloommd.io`.
 If something does not work as described, see [Troubleshooting](/docs/fehlerbehebung?lang=en). Everything stays on your computer. What stays local, and what only goes to the cloud after an
 explicit choice, is explained in [Local or cloud](/docs/lokal-oder-cloud?lang=en).
 
+## Folders, files and content in 0.6.0
+
+- **Folders** have a dashed outline. Select a folder and **New file** to create a Markdown file there; the dialog preselects the destination folder.
+- **Markdown files** have a subtle blue border and display their relative path. **Open** opens the editable file.
+- **Content previews** are headings inside a file. Select a preview and **Edit section** to open that exact section in the editor.
+
+![Native macOS app showing the selected Ziele section and its text in the editor for Team/Projektplan.md](/releases/desktop-0.6.0-editor.png)
+
+The folder overview is for navigation. Edit nodes and content in the source file. **Back to folder overview** saves changes and restores selection, expanded branches and the view. If saving fails, the file stays open and shows the error. If external changes made a preview stale, BloomMD opens the file and reports the changed section instead of editing a different one.
+
 ## Working with nodes from 0.5.14
 
 Clicking a node selects it without recentering the visible map. Arrow keys move between parents,
@@ -40,13 +50,13 @@ children and siblings; an offscreen target is brought into view. In an open Mark
 confirms and **Escape** cancels the edit. **Tab** creates a child and shows its title field.
 
 Use **Open resource** to open linked files. In the read-only workspace overview,
-**Open source file** on a file node or heading takes you to the editable file. In the node editor,
+**Open** / **Edit section** on a file node or heading takes you to the editable file. In the node editor,
 **Cmd+I** and **Cmd+K** apply italics and open the link editor; on the map **Cmd+K** opens the
 command palette. On Linux, use the corresponding **Ctrl** shortcuts.
 
 ## Editing and saving files from 0.5.13
 
-The folder overview is read-only. Select a file node and **Open resource**, or open the file
+The folder overview is read-only. Select a file node and **Open**, or open the file
 in the file browser. Creating a mind map opens its editable file view directly. Add your nodes
 and save with **Cmd+S** (macOS) or **Ctrl+S** (Linux).
 
@@ -56,6 +66,18 @@ Compare both versions before saving or reloading.
 
 When a file title matches a single top-level heading, the folder overview shows one file node
 with its children. The Markdown file remains unchanged.
+
+### Closing and quitting save your changes
+
+**Cmd+W**, the **Close Window** menu, **Cmd+Q** and the **Quit** menu save pending changes at once and close only afterwards;
+without pending changes there is no dialog. This also applies when you have switched automatic saving off. If saving fails, the
+window stays open and a dialog shows the error: **Cancel** keeps the window open and your change, **Close without saving** or
+**Quit without saving** discards it.
+
+**Known limitation — the title-bar close button:** The red close button in the title bar cannot be intercepted with the
+Electrobun version in use (1.18.1). BloomMD therefore saves early: as soon as the pointer leaves the view or the window loses
+focus. The window closes without asking here; if the early save fails, no dialog appears. To be safe, close with **Cmd+W** or
+**Cmd+Q**. The fix follows with [ticket #824](https://github.com/moellenbeck-digital/BloomMD/issues/824).
 
 ## Large local workspaces from 0.5.12
 
@@ -123,8 +145,15 @@ The full flow is described under [Collaboration](/docs/collaboration?lang=en).
 ## Connecting to the Web app
 
 Local work needs no account. To collaborate with someone in a cloud file, create a personal token
-under [Account](/account?lang=en), open **Connect to server** in the desktop app, enter
+under [Account](https://bloommd.app/account), open **Connect to server** in the desktop app, enter
 `https://bloommd.app`, paste the token, and open the same cloud file.
 
 Windows is intentionally outside this beta. A separate release follows after installer, OS
 handoff, keyboard, and platform testing.
+
+
+## Find nodes and loading notices — Desktop 0.6.1
+
+Use **Find node** (magnifying glass above the map) to search titles or file paths. Selecting a result expands folded ancestors and centers it. The crosshair brings the selected node back into view. Search covers nodes in the current map or loaded folder overview.
+
+Open **Details** in a loading notice for the cause. For YAML errors, line and column refer to the YAML block, not the entire file. Dismiss with ×, reopen via **Show loading issues**, and use **Retry** after correcting the file in a text editor. Files that failed to load have no node yet.

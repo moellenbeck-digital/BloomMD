@@ -1,0 +1,9 @@
+Running 14 tests using 1 worker
+
+  ✓   1 [chromium-mobile] › e2e/mobile-matrix.spec.ts:125:5 › touch targets, portrait @t66 › map (2.4s)
+  -   2 [chromium-mobile] › e2e/mobile-matrix.spec.ts:142:5 › toolbar menus in portrait @t66
+  ✓   3 [chromium-mobile] › e2e/mobile-matrix.spec.ts:125:5 › touch targets, landscape @t66 › map (1.8s)
+  -  12 [chromium-mobile] › e2e/mobile-matrix.spec.ts:322:8 › pinch with both fingers on the same node zooms @t66
+
+  2 skipped
+  12 passed (41.6s)

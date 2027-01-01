@@ -35,3 +35,13 @@ describe("sharedMapView", () => {
     expect(view.nodes.find((node) => node.id === view.rootId)?.children).toContain(task!.id);
   });
 });
+
+describe("sharedMapView: blocked tasks", () => {
+  test("reveals the status and the reason, without hidden comments", () => {
+    const view = sharedMapView("plan.md", `# Plan <!-- bloommd:id=root -->
+
+## Antrag <!-- bloommd:id=t1 --> <!-- bloommd:meta={"kind":"task","status":"blocked","blockedBy":"Unterschrift <!-- intern --\\u003e"} -->
+`);
+    expect(view.nodes.find((node) => node.id === "t1")?.metadata).toEqual({ kind: "task", status: "blocked", blockedBy: "Unterschrift" });
+  });
+});

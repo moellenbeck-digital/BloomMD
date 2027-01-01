@@ -5,13 +5,13 @@
  *  K1  Seitenliste: „Quelle verändert“ und „Quelle fehlt“ nur an der betroffenen Seite, nicht an der unauffälligen.
  *  K2  Geöffnete Seite: Badges „Quelle hat sich geändert“ (gelb), „Quelle fehlt“ (rot), „nicht überwacht“; `ok` ohne Badge.
  *  K3  Filter „Nur Seiten mit Problemen“ zeigt die Seite mit nur fehlender Quelle und blendet die unauffällige aus.
- *  K4  Dieselben Texte auf Englisch („Source has changed“, „Source is missing“, „not watched“). Derzeit `test.fixme`, siehe „Nicht geprüft“.
+ *  K4  Dieselben Texte auf Englisch („Source has changed“, „Source is missing“, „not watched“). Über `?lang=en` (`app/wiki/layout.tsx`, #709).
  *  K5  Keine schreibenden Aufrufe auf `/api/wiki/**` (Kriterium „keine Agent-Schreibzugriffe außerhalb von
  *      Vorschlag/Freigabe/Anwenden“); die Seite liest ausschließlich die Mock-Antwort.
  *
  * Das Dev-System hat weder ein Wiki-Bundle noch einen Quellordner (`BLOOMMD_WIKI_DIR=/tmp/wiki` liegt im App-Pod,
  * `BLOOMMD_WIKI_SOURCES_DIR` ist nicht gesetzt), und `wiki.spec.ts` ist in den Configs per `testIgnore`
- * ausgeschlossen. Die Seite `/wiki` ist client-seitig: Der Test ersetzt `GET /api/wiki` per `page.route` durch eine
+ * ausgeschlossen. In CI läuft dieser Spec in der Wiki-Suite (`playwright.wiki.config.ts`). Die Seite `/wiki` ist client-seitig: Der Test ersetzt `GET /api/wiki` per `page.route` durch eine
  * feste Antwort im Format von `src/app/api/wiki/route.ts` (Muster: `website-preview-t91.spec.ts`). So prüft er die
  * echte Oberfläche deterministisch, auch gegen `playwright.config.ts`, wo das Wiki abgeschaltet ist: Die Mock-Antwort
  * übersteuert das. `/api/wiki/proposals` bleibt echt und wird nur mitgezählt.
@@ -20,10 +20,6 @@
  *  - Das echte Erkennen einer geänderten oder gelöschten Quelldatei im Pod. Dieser Spec belegt nur, wie die Oberfläche
  *    eine fertige Antwort darstellt. Das Erkennen decken `route.test.ts` (API), `wiki-sources.test.ts` (Kern) und
  *    `watch.test.ts` (CLI) ab, nicht dieser Spec. Am Dev-System ist es offen und nicht nachgewiesen.
- *  - K4 (englische Texte „Source has changed“, „Source is missing“, „not watched“): Englische Texte auf /wiki nicht prüfbar,
- *    weil /wiki keinen LocaleProvider hat. `/wiki` liegt außerhalb von `app/app/layout.tsx`, `useLocale()` liefert dort immer „de“,
- *    auch mit `?lang=en` oder `bloommd-locale=en` im localStorage. Der Fall bleibt als `test.fixme` stehen und läuft, sobald
- *    `/wiki` einen `LocaleProvider` hat. Am Dev-System ist Englisch auf `/wiki` offen und nicht nachgewiesen.
  */
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -234,7 +230,6 @@ test.describe("Wiki: Quellenstatus ohne echtes Bundle", () => {
   });
 
   test("K4: dieselben Texte erscheinen auf Englisch @t87", async ({ page }) => {
-    test.fixme(true, "/wiki liegt außerhalb von app/app/layout.tsx, useLocale() liefert dort immer „de“");
     await openWiki(page, "en");
     await expect(page.getByLabel(COPY.en.problems)).toBeVisible();
 

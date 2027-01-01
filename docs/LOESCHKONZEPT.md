@@ -18,9 +18,10 @@ entscheiden muss, steht in Abschnitt 6.
 | Zähler der Anfrage-Begrenzung (nur Hash) | 7 Tage nach letzter Änderung | `maintenance.ts` | `db:maintenance` |
 | Gelöschte Dokumente (samt Revisionen, Share-Links) | 30 Tage nach dem Löschen, `BLOOMMD_DELETED_DOCUMENT_RETENTION_DAYS` | `maintenance.ts` | `db:maintenance` |
 | Audit-Ereignisse | 365 Tage, `BLOOMMD_AUDIT_EVENT_RETENTION_DAYS` | `maintenance.ts` | `db:maintenance` |
-| Stripe-Ereignisse | 180 Tage, `BLOOMMD_STRIPE_EVENT_RETENTION_DAYS` | `maintenance.ts` | `db:maintenance` (Billing ist aus, im öffentlichen Text nicht genannt) |
-| Wartelisten-Einträge | 90 Tage nach der letzten Einladungs-E-Mail | `apps/marketing/src/lib/waitlist-retention.ts` | **manuell:** `bun run --cwd apps/marketing waitlist purge --apply` (verweigert vor Ablauf der Frist) |
+| Stripe-Ereignisse | 180 Tage, `BLOOMMD_STRIPE_EVENT_RETENTION_DAYS` | `maintenance.ts` | `db:maintenance`; im öffentlichen Text genannt („Speicherdauer und Löschung“: 180 Tage nach der Verarbeitung), der Test `legal-pages-consistency` prüft den Wert (#381) |
+| Wartelisten-Einträge | 90 Tage nach der letzten Einladungs-E-Mail | `apps/marketing/src/lib/waitlist-retention.ts` | `waitlist purge-due --apply` (täglich planen; löscht erst nach Ablauf der Frist, davor Exit 0 ohne Löschen; Runbook: `docs/WAITLIST-PURGE.md`) |
 | Feedback (Datenbank, Ticket, Anhänge im Objektspeicher) | **keine Löschung im Repo.** Anhänge bekommen `retention_expires_at` (Standard 90 Tage, `BLOOMMD_FEEDBACK_ATTACHMENT_RETENTION_DAYS`), es löscht sie aber nichts | `apps/app/src/app/api/feedback/feedback-handler.ts` | nichts |
+| Historien-Datei des Sync-Servers (nur **Datei-Modus**, lokal im Datenverzeichnis unter `.bloommd/sync-lineage/`, Rechte 0700/0600; #493) | So lange wie das Dokument. Die Datei enthält den Yjs-Zustand des Dokuments (ganzer Inhalt) und die Gerätenamen der Autoren. Löschen in BloomMD (Web-App, Desktop-App) löscht sie mit, Umbenennen benennt sie mit um (#986). **Grenzen:** Wird eine Notiz außerhalb von BloomMD gelöscht oder umbenannt (z. B. Finder, Obsidian), bleibt die Datei liegen; schon früher liegengebliebene Dateien werden nicht nachträglich entfernt; schlägt das Aufräumen fehl, wird die Notiz trotzdem gelöscht (Warnung im Log). Im Cloud-/DB-Modus gibt es die Datei nicht | `packages/core/src/sync-lineage-file.ts`, `packages/core/src/fileStore.ts`, `packages/sync/src/lineage.ts` | das Löschen oder Umbenennen in BloomMD; Reste in den Grenzfällen von Hand löschen |
 
 Die Zahlen im öffentlichen Text sind die Standardwerte. `scripts/qa/legal-pages-consistency.test.ts`
 prüft, dass Text und Code übereinstimmen.
@@ -29,13 +30,14 @@ prüft, dass Text und Code übereinstimmen.
 
 Ein abgelaufener Testaccount wird **nicht automatisch gelöscht**. Mit `BLOOMMD_TRIAL_READONLY=1` ist er nur
 lesbar, der Export (`GET /api/account/export`) und das Löschen des Kontos bleiben möglich (`docs/TRIAL.md`).
+Konten mit aktivem Tarif sind von der Sperre ausgenommen und bleiben schreibbar (#378).
 Ohne den Schalter (Standard) ist das Konto weiter voll nutzbar. Konto und Inhalte bleiben bestehen, bis die
 Nutzerin oder der Nutzer das Konto löscht. Die Texte beschreiben das so.
 
 ## 3. Konto-Löschung durch die Nutzer (`deleteAccountData`)
 
 Auslöser: `/account` (E-Mail-Adresse und Passwort zur Bestätigung), Route `POST /api/account/delete`. Laufende
-Stripe-Abonnements werden vorher gekündigt. Die Löschung wirkt sofort in einer Transaktion
+Stripe-Abonnements werden vorher bei Stripe beendet; schlägt das fehl, wird das Konto nicht gelöscht. Die Löschung wirkt sofort in einer Transaktion
 (`apps/app/src/lib/db.ts`).
 
 **Wird gelöscht** (Fremdschlüssel `on delete cascade` auf `bloom_users`): das Konto, Sitzungen, Auth-Tokens,
@@ -53,15 +55,16 @@ Inhalt, `created_by`, `updated_by` und `saved_by` werden leer (`on delete set nu
 | Daten | Was passiert | Frist |
 | --- | --- | --- |
 | Audit-Ereignisse | Bezug zum Konto entfällt (`actor_user_id` leer), Eintrag bleibt | 365 Tage nach dem Ereignis |
-| Zahlungsdatensätze (`bloom_subscriptions`) | `raw` wird geschwärzt, Stripe-Kundennummer entfernt, Bezug zum Konto entfällt | keine Frist im Code (Billing ist aus, es gibt keine) |
+| Abo-Datensatz (`bloom_subscriptions`) | `raw` wird geschwärzt, `stripe_customer_id` entfernt, Bezug zum Konto entfällt (`user_id` leer); Tarif, Status, Stripe-Abo- und Checkout-Kennung, Periodenende und Zeitstempel bleiben. Öffentlich beschrieben unter „Zahlung und Abo“ und „Speicherdauer und Löschung“ (#381) | **keine Frist im Code** (`maintenance.ts` löscht `bloom_subscriptions` nicht); der Text sagt „derzeit nicht vorgesehen“ |
+| Rechnungs- und Zahlungsdaten (Buchführung, Stripe) | nicht im Code; Konto-Löschung berührt sie nicht, den Stripe-Kunden löscht sie nicht | gesetzliche Aufbewahrung; Text nennt keine Dauer (offen, siehe `docs/BILLING.md`) |
 | Feedback (`bloom_feedback`) | Bezug zum Konto entfällt, `user_email` und Text bleiben; GitHub-Ticket und Anhänge bleiben | **keine Frist** |
-| Wartelisten-Eintrag (Marketing-Datenbank, eigene Datenbank) | wird von der Konto-Löschung nicht berührt | 90 Tage nach der letzten Einladungs-E-Mail, manuell |
+| Wartelisten-Eintrag (Marketing-Datenbank, eigene Datenbank) | wird von der Konto-Löschung nicht berührt | 90 Tage nach der letzten Einladungs-E-Mail, `waitlist purge-due --apply` (täglich planen) |
 
 ## 4. Was Ops vor dem Go einrichten muss
 
 - `bun run --cwd apps/app db:maintenance` täglich planen (z. B. Kubernetes-CronJob mit dem App-Image und der
   Datenbank-Verbindung der App). Im Repo gibt es dafür keinen Zeitplan. Ohne ihn gelten die Fristen im Text nicht.
-- `waitlist purge` (Marketing) nach Ablauf der 90 Tage von Hand ausführen oder planen.
+- `bun run --cwd apps/marketing waitlist purge-due --apply` täglich planen (z. B. Kubernetes-CronJob mit dem Marketing-Image und `BLOOMMD_WAITLIST_DATABASE_URL`). Der Job löscht erst nach Ablauf der 90 Tage und ist davor grün (Exit 0, eine JSON-Zeile ohne Adressen). Erst Dry-Run, Prüfung und Aufräumen: `docs/WAITLIST-PURGE.md`.
 - `BLOOMMD_TRIAL_READONLY=1` und `BLOOMMD_TRIAL_REMINDERS_EXISTING=1` nur nach Admin-Go (`docs/TRIAL.md`).
 
 ## 5. Pflege
@@ -105,3 +108,4 @@ Diese Punkte stehen bewusst **nicht** als Platzhalter im öffentlichen Text.
     eigener Abschnitt mit Zweck und Rechtsgrundlage. Rechtsgrundlagen sind weiter nur allgemein genannt.
 12. **Store-Formulare:** Google Play „Data safety“ und Apple App Privacy erst nach den Entscheidungen zu 5 bis 9 ausfüllen
     (`packages/mobile/store/PRIVACY-ANSWERS.md`).
+13. **Zahlung und Abo (#381):** Die zehn offenen Rechtsfragen zum Cloud-Tarif (Aufbewahrungsdauer der Rechnungsdaten, Löschfrist des Abo-Datensatzes, Stripe-Kunde bei Konto-Löschung, Stripes Rolle, Widerruf, Erstattung und weitere) stehen in `docs/BILLING.md`, Abschnitt „Offen — Rechtsprüfung vor Admin-Go“. Sie werden hier nicht wiederholt.

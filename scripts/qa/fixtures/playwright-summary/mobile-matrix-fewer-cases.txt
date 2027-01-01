@@ -1,0 +1,7 @@
+Running 12 tests using 1 worker
+
+  -   1 [chromium-mobile] › toolbar menus in portrait @t66
+  -   2 [chromium-mobile] › pinch with both fingers on the same node zooms @t66
+
+  2 skipped
+  10 passed (33.0s)

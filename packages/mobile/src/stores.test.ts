@@ -64,6 +64,33 @@ describe("folder store", () => {
     again.nodes.set(edited.rootId, { ...root, content: "Zweite Änderung." });
     await expect(store.save(next!, again)).rejects.toBeInstanceOf(StoreConflictError);
   });
+
+  test("rejects stale edits after migrating legacy IDs, saving and reopening a note", async () => {
+    const path = "Schule/Physik.md";
+    const legacy = note.replace("## Thermodynamik", "## Thermodynamik <!-- bloommd:id=thermo1 -->");
+    const { plugin, files, writes } = fakeFolder({ [path]: { data: legacy, modified: 1 } });
+    const store = createFolderStore(plugin, "Obsidian Vault");
+    const original = await store.read(path);
+    const document = { ...original.document, nodes: new Map(original.document.nodes) };
+    const oldNode = document.nodes.get("thermo1")!;
+    document.nodes.set(oldNode.id, { ...oldNode, content: "Wärme und Arbeit." });
+    expect(await store.save(original, document)).not.toBeNull();
+    expect(files[path]!.data).not.toContain("bloommd:id=");
+
+    const reopened = await store.read(path);
+    expect(reopened.document.nodes.has("thermo1")).toBe(false);
+    const node = [...reopened.document.nodes.values()].find((entry) => entry.title === "Thermodynamik")!;
+    expect(node.content).toBe("Wärme und Arbeit.");
+    const edited = { ...reopened.document, nodes: new Map(reopened.document.nodes) };
+    edited.nodes.set(node.id, { ...node, content: "Vom iPad." });
+    const external = { data: `${files[path]!.data}\nVom Mac.\n`, modified: 99_999 };
+    files[path] = external;
+
+    await expect(store.save(reopened, edited)).rejects.toBeInstanceOf(StoreConflictError);
+    expect(files[path]).toEqual(external);
+    expect(writes).toHaveLength(1);
+    expect(edited.nodes.get(node.id)?.content).toBe("Vom iPad.");
+  });
 });
 
 describe("app links", () => {

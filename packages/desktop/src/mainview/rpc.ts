@@ -9,19 +9,30 @@ type ExternalOpen = { kind: "file" | "folder" | null; filename: string | null; n
 type ExternalOpenCallback = (open: ExternalOpen) => void;
 type ConnectionModeChangedCallback = (data: { type: "local" | "remote"; profileId?: string; syncUrl?: string }) => void;
 type AboutRequestedCallback = () => void;
+type HoldForExternalOpenCallback = () => Promise<{ saved: boolean }>;
 type UpdateStatusCallback = (status: DesktopUpdateStatus) => void;
+type CloseRequestedCallback = (intent: "close" | "quit") => void;
 let onFileChangedCallback: FileChangedCallback | null = null;
 let onConnectionModeChangedCallback: ConnectionModeChangedCallback | null = null;
 let onExternalFileOpenedCallback: ExternalOpenCallback | null = null;
 let onAboutRequestedCallback: AboutRequestedCallback | null = null;
 let onUpdateStatusCallback: UpdateStatusCallback | null = null;
+let onCloseRequestedCallback: CloseRequestedCallback | null = null;
+let onHoldForExternalOpenCallback: HoldForExternalOpenCallback | null = null;
+let onExternalOpenAbortedCallback: ((reason?: "no-answer") => void) | null = null;
 
 // Native dialogs wait for a person and must not run into this timeout: see `nativeDialogs` below.
 const rpc = Electroview.defineRPC<BloomMDRPC>({
   maxRequestTime: RPC_MAX_REQUEST_TIME_MS,
   handlers: {
-    requests: {},
+    requests: {
+      // Without a handler nothing is known about unsaved input, so the workspace stays.
+      holdForExternalOpen: async () => (await onHoldForExternalOpenCallback?.()) ?? { saved: false },
+    },
     messages: {
+      externalOpenAborted: ({ reason }) => {
+        onExternalOpenAbortedCallback?.(reason);
+      },
       filesChanged: ({ filenames }) => {
         for (const filename of filenames) onFileChangedCallback?.(filename);
       },
@@ -42,6 +53,9 @@ const rpc = Electroview.defineRPC<BloomMDRPC>({
       },
       aboutRequested: () => {
         onAboutRequestedCallback?.();
+      },
+      closeRequested: ({ intent }) => {
+        onCloseRequestedCallback?.(intent);
       },
       nativeDialogResult: (message) => {
         nativeDialogs.handleResult(message);
@@ -69,8 +83,24 @@ export function onExternalFileOpened(callback: ExternalOpenCallback) {
   onExternalFileOpenedCallback = callback;
 }
 
+export function onHoldForExternalOpen(callback: HoldForExternalOpenCallback) {
+  onHoldForExternalOpenCallback = callback;
+}
+
+export function onExternalOpenAborted(callback: (reason?: "no-answer") => void) {
+  onExternalOpenAbortedCallback = callback;
+}
+
 export function onAboutRequested(callback: AboutRequestedCallback | null) {
   onAboutRequestedCallback = callback;
+}
+
+export function onCloseRequested(callback: CloseRequestedCallback | null) {
+  onCloseRequestedCallback = callback;
+}
+
+export async function answerClose(intent: "close" | "quit", proceed: boolean) {
+  return electrobun.rpc!.request.answerClose({ intent, proceed });
 }
 
 export function onUpdateStatus(callback: UpdateStatusCallback | null) {
@@ -89,12 +119,21 @@ export async function openWorkspace() {
   return electrobun.rpc!.request.openWorkspace({});
 }
 
-export async function saveMindmap(filePath: string, markdown: string, storage?: import("@bloommd/core/browser").MindMapDocument["storage"]) {
-  return electrobun.rpc!.request.saveMindmap({ filePath, markdown, storage });
+export async function saveMindmap(
+  filePath: string,
+  markdown: string,
+  storage?: import("@bloommd/core/browser").MindMapDocument["storage"],
+  version?: { baseRevisions?: string[]; overwrite?: boolean },
+) {
+  return electrobun.rpc!.request.saveMindmap({ filePath, markdown, storage, ...version });
 }
 
 export async function listNoteHistory(filePath: string) {
   return electrobun.rpc!.request.listNoteHistory({ filePath });
+}
+
+export async function backupNote(filePath: string, markdown: string) {
+  return electrobun.rpc!.request.backupNote({ filePath, markdown });
 }
 
 export async function restoreNoteVersion(filePath: string, revisionId: string) {

@@ -12,6 +12,14 @@
       "import": "./src/browser.ts",
       "types": "./src/browser.ts"
     },
+    "./transport-security": {
+      "import": "./src/transport-security.ts",
+      "types": "./src/transport-security.ts"
+    },
+    "./ids": {
+      "import": "./src/ids.ts",
+      "types": "./src/ids.ts"
+    },
     "./asset-path": {
       "import": "./src/asset-path.ts",
       "types": "./src/asset-path.ts"
@@ -40,6 +48,14 @@
       "import": "./src/learning.ts",
       "types": "./src/learning.ts"
     },
+    "./account-quota": {
+      "import": "./src/account-quota.ts",
+      "types": "./src/account-quota.ts"
+    },
+    "./agent-gate-finish": {
+      "import": "./src/agent-gate-finish.ts",
+      "types": "./src/agent-gate-finish.ts"
+    },
     "./agent-ledger": {
       "import": "./src/agent-ledger.ts",
       "types": "./src/agent-ledger.ts"
@@ -47,6 +63,18 @@
     "./knowledge": {
       "import": "./src/knowledge.ts",
       "types": "./src/knowledge.ts"
+    },
+    "./knowledge-reviewers": {
+      "import": "./src/knowledge-reviewers.ts",
+      "types": "./src/knowledge-reviewers.ts"
+    },
+    "./knowledge-lesestand": {
+      "import": "./src/knowledge-lesestand.ts",
+      "types": "./src/knowledge-lesestand.ts"
+    },
+    "./knowledge-release": {
+      "import": "./src/knowledge-release.ts",
+      "types": "./src/knowledge-release.ts"
     },
     "./knowledge-yjs": {
       "import": "./src/knowledge-yjs.ts",
@@ -64,9 +92,17 @@
       "import": "./src/parser.ts",
       "types": "./src/parser.ts"
     },
+    "./sync-lineage-file": {
+      "import": "./src/sync-lineage-file.ts",
+      "types": "./src/sync-lineage-file.ts"
+    },
     "./file-store": {
       "import": "./src/fileStore.ts",
       "types": "./src/fileStore.ts"
+    },
+    "./file-lock": {
+      "import": "./src/file-lock.ts",
+      "types": "./src/file-lock.ts"
     },
     "./paths": {
       "import": "./src/paths.ts",
@@ -104,6 +140,10 @@
       "import": "./src/wiki-sources.ts",
       "types": "./src/wiki-sources.ts"
     },
+    "./wiki-boundary": {
+      "import": "./src/wiki-boundary.ts",
+      "types": "./src/wiki-boundary.ts"
+    },
     "./wiki-agent": {
       "import": "./src/wiki-agent.ts",
       "types": "./src/wiki-agent.ts"
@@ -139,6 +179,38 @@
     "./workspace-index": {
       "import": "./src/workspace-index.ts",
       "types": "./src/workspace-index.ts"
+    },
+    "./citation": {
+      "import": "./src/citation.ts",
+      "types": "./src/citation.ts"
+    },
+    "./hybrid-ranking": {
+      "import": "./src/hybrid-ranking.ts",
+      "types": "./src/hybrid-ranking.ts"
+    },
+    "./knowledge-similar": {
+      "import": "./src/knowledge-similar.ts",
+      "types": "./src/knowledge-similar.ts"
+    },
+    "./search-hint": {
+      "import": "./src/search-hint.ts",
+      "types": "./src/search-hint.ts"
+    },
+    "./chunking": {
+      "import": "./src/chunking.ts",
+      "types": "./src/chunking.ts"
+    },
+    "./agent-loop": {
+      "import": "./src/agent-loop.ts",
+      "types": "./src/agent-loop.ts"
+    },
+    "./embedding": {
+      "import": "./src/embedding.ts",
+      "types": "./src/embedding.ts"
+    },
+    "./read-boundary": {
+      "import": "./src/read-boundary.ts",
+      "types": "./src/read-boundary.ts"
     },
     "./workspace-search": {
       "import": "./src/workspace-search.ts",

@@ -7,12 +7,12 @@ test("parses the M1 UI-QA matrix with stable status counts", async () => {
   const cases = parseUiMatrix(markdown);
   const summary = summarizeMatrix(cases);
 
-  expect(summary.total).toBe(108);
+  expect(summary.total).toBe(115);
   expect(summary.byStatus).toEqual({
-    Auto: 81,
+    Auto: 82,
     Gap: 0,
-    Hybrid: 17,
-    Manual: 10,
+    Hybrid: 22,
+    Manual: 11,
   });
   expect(cases.every((testCase) => testCase.section.length > 0)).toBe(true);
   expect(cases.every((testCase) => testCase.evidence.length > 0)).toBe(true);
@@ -52,7 +52,7 @@ test("requires concrete manual reasons and linked issues in automation metadata"
   const manualCases = cases.filter((testCase) => testCase.status === "Manual");
   const gapCases = cases.filter((testCase) => testCase.status === "Gap");
 
-  expect(manualCases.length).toBe(10);
+  expect(manualCases.length).toBe(11);
   expect(manualCases.every((testCase) => testCase.automation.manualReason !== "n/a")).toBe(true);
   expect(gapCases.every((testCase) => {
     const issue = testCase.automation.issue;

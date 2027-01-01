@@ -3,7 +3,7 @@
  * accounts, idempotent), the single setting of trial_ends_at on confirmation and waitlist
  * activation, and the claim/release of the reminders. Runs only with BLOOMMD_TEST_DATABASE_URL (a
  * throwaway database; it is migrated here), e.g.
- * `docker run -d -e POSTGRES_PASSWORD=qa -p 55434:5432 postgres:17-alpine`.
+ * `docker run -d -e POSTGRES_PASSWORD=qa -p 55434:5432 pgvector/pgvector:pg17`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { testDatabaseUrl } from "./db-test-url";
@@ -144,6 +144,11 @@ describe.skipIf(!url)("trial period (Postgres)", () => {
     const entry = listed.find((candidate) => candidate.userId === user.id);
     expect(entry).toMatchObject({ locale: "en", existingAccount: false, claimed: [] });
     expect(listed.some((candidate) => candidate.userId === unconfirmed.id)).toBe(false);
+
+    // Narrowed to one account (job option --konto): only that account, none for an unknown or malformed id.
+    expect((await db.listTrialReminderCandidates(now, { userId: user.id })).map((candidate) => candidate.userId)).toEqual([user.id]);
+    expect(await db.listTrialReminderCandidates(now, { userId: unconfirmed.id })).toEqual([]);
+    expect(await db.listTrialReminderCandidates(now, { userId: "not-a-uuid" })).toEqual([]);
 
     expect(await db.claimTrialReminder(user.id, "15", now)).toBe(true);
     expect(await db.claimTrialReminder(user.id, "15", now)).toBe(false);

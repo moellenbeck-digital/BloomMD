@@ -1,14 +1,19 @@
 "use client";
 
+import { ReplacedTitleNotice } from "./ReplacedTitleNotice";
+import { randomUuid } from "@bloommd/core/ids";
 import {
   ReactFlow,
   Background,
   Controls,
+  ControlButton,
   MiniMap,
   Panel,
   useNodesState,
   useEdgesState,
   useReactFlow,
+  useStoreApi,
+  useUpdateNodeInternals,
   ReactFlowProvider,
   PanOnScrollMode,
   type NodeTypes,
@@ -18,14 +23,19 @@ import {
   type Viewport,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { keepMeasuredSizes, nodeIdsWithoutHandleBounds } from "./canvas-measured";
 import {
   BookmarkPlus,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   ClipboardCopy,
   ClipboardPaste,
   Focus,
   ListTree,
+  Maximize,
+  LocateFixed,
+  Search,
   Network,
   Pencil,
   Presentation,
@@ -33,16 +43,25 @@ import {
   Redo2,
   Undo2,
 } from "lucide-react";
-import { useEffect, useCallback, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useCallback, useMemo, useRef, useState } from "react";
+import { usePlatform } from "../platform/PlatformContext";
+import { useWorkspaceSource } from "../hooks/useWorkspaceSource";
 import { MindMapNode } from "./MindMapNode";
 import { WebsitePreviewCard } from "./WebsitePreviewCard";
 import { MindMapEdge } from "./MindMapEdge";
+import { ReadingBackBar } from "./ReadingBackBar";
+import { OverviewLabels } from "./OverviewLabels";
+import { useOverviewZoom } from "../hooks/useOverviewZoom";
 import { useMindMapStore, type LocalViewState } from "../hooks/useMindMapStore";
 import type { RootRenameEvent } from "../hooks/useMindMapLayout";
 import { dropTargetToMoveIntent, findCanvasDropTarget, type CanvasDropTarget } from "../utils/canvas-drag";
-import { isNodeVisibleInViewport, focusNodeElement, isCurrentNodeFocusRequest, type NodeFocusRequest } from "../utils/nodeFocus";
+import { isNodeVisibleInViewport, focusNodeElement, hasMovedToField, isCurrentNodeFocusRequest, type NodeFocusRequest } from "../utils/nodeFocus";
 import { useLocale } from "../i18n/LocaleContext";
 import { CANVAS_ZOOM_VAR } from "../utils/canvas-zoom";
+import { useInitialCanvasViewport } from "../hooks/useInitialCanvasViewport";
+
+// The reading view brings the Markdown parser (unified, remark); only a document that is read pays for it.
+const ReadingView = lazy(() => import("./ReadingView").then((module) => ({ default: module.ReadingView })));
 
 const nodeTypes: NodeTypes = { mindmap: MindMapNode };
 const edgeTypes: EdgeTypes = { mindmap: MindMapEdge };
@@ -150,6 +169,7 @@ function PresentationView() {
 }
 
 export interface MindMapCanvasProps {
+  onSearchNodes?: () => void;
   /** Mount only nodes intersecting the viewport (enabled by the desktop host). */
   onlyRenderVisibleElements?: boolean;
   onRootRename?: (event: RootRenameEvent) => void;
@@ -159,11 +179,15 @@ export interface MindMapCanvasProps {
   agentActivity?: { queuedOrRunning: number; pendingProposals: number };
 }
 
-function MindMapCanvasInner({ onRootRename, onAskAgent, agentActivity, onlyRenderVisibleElements = false }: MindMapCanvasProps) {
+function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActivity, onlyRenderVisibleElements = false }: MindMapCanvasProps) {
   const { t } = useLocale();
+  const platform = usePlatform();
+  const workspaceSource = useWorkspaceSource();
   const storeNodes = useMindMapStore((state) => state.nodes);
   const storeEdges = useMindMapStore((state) => state.edges);
   const document = useMindMapStore((state) => state.document);
+  const isOverview = document?.derived?.kind === "workspace";
+  const readOnly = useMindMapStore((state) => state.readOnly);
   const selectedNodeId = useMindMapStore((state) => state.selectedNodeId);
   const selectedNodeIds = useMindMapStore((state) => state.selectedNodeIds);
   const setSelectedNodeId = useMindMapStore((state) => state.setSelectedNodeId);
@@ -175,6 +199,8 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, agentActivity, onlyRende
   const canvasMode = useMindMapStore((state) => state.canvasMode);
   const exportRenderAll = useMindMapStore((state) => state.exportRenderAll);
   const setCanvasMode = useMindMapStore((state) => state.setCanvasMode);
+  const setMapViewport = useMindMapStore((state) => state.setMapViewport);
+  const restoreViewport = useMindMapStore((state) => state.restoreViewport);
   const focusNodeId = useMindMapStore((state) => state.focusNodeId);
   const setFocusNodeId = useMindMapStore((state) => state.setFocusNodeId);
   const collapsedIds = useMindMapStore((state) => state.collapsedIds);
@@ -196,23 +222,33 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, agentActivity, onlyRende
   const [savedViews, setSavedViews] = useState<SavedLocalView[]>([]);
   const [selectedViewId, setSelectedViewId] = useState("");
   const draggedNodeRef = useRef<string | null>(null);
-  const fittedDocumentRef = useRef<string | null>(null);
   const pendingFocusRef = useRef<NodeFocusRequest | null>(null);
-  const { fitView, getNode, getViewport, setCenter, setViewport } = useReactFlow();
+  const rfStore = useStoreApi();
+  const updateNodeInternals = useUpdateNodeInternals();
+  const { getNode, getViewport, getNodesBounds, fitBounds, setCenter, setViewport } = useReactFlow();
   // Node controls cancel the zoom on touch screens (see `CANVAS_ZOOM_VAR`), so the variable follows every viewport change.
   const publishZoom = useCallback((_event: unknown, viewport: Viewport) => {
     window.document.getElementById("mindmap-canvas")?.style.setProperty(CANVAS_ZOOM_VAR, String(viewport.zoom));
   }, []);
   const viewStorageKey = `bloommd:views:${document?.frontmatter.id || document?.filePath || "none"}`;
   const documentViewKey = document ? `${document.frontmatter.id}:${document.filePath}` : null;
+  const initialViewportReady = useInitialCanvasViewport(documentViewKey, canvasMode, isOverview, storeNodes, layoutPending, onlyRenderVisibleElements);
+  const overviewZoom = useOverviewZoom(nodes, documentViewKey);
 
-  useEffect(() => { setNodes(storeNodes); setEdges(storeEdges); }, [storeNodes, storeEdges, setNodes, setEdges]);
   useEffect(() => {
-    if (canvasMode !== "map" || !documentViewKey || storeNodes.length === 0 || fittedDocumentRef.current === documentViewKey) return;
-    fittedDocumentRef.current = documentViewKey;
-    const frame = requestAnimationFrame(() => { void fitView({ padding: 0.3, duration: 0 }); });
-    return () => cancelAnimationFrame(frame);
-  }, [canvasMode, documentViewKey, fitView, storeNodes.length]);
+    // The store builds its nodes without a measured size. Taking them over as they are drops the sizes React Flow
+    // has just measured. If that happens in the same tick as the measurement, the node counts as unmeasured, its size
+    // does not change, nothing measures it again, and its edges stay hidden (#1131). So keep the measured size.
+    setNodes((current) => keepMeasuredSizes(current, storeNodes));
+    setEdges(storeEdges);
+  }, [storeNodes, storeEdges, setNodes, setEdges]);
+  useEffect(() => {
+    // Replacing the nodes in the same tick as the first measurement can leave a node with a size but without handle
+    // bounds. React Flow hides its edges and measures it again only on a size change, so measure it by hand (#1135).
+    // This effect runs after the effects of React Flow, which have taken the nodes over by then.
+    const unmeasured = nodeIdsWithoutHandleBounds(rfStore.getState().nodeLookup);
+    if (unmeasured.length > 0) updateNodeInternals(unmeasured);
+  }, [nodes, rfStore, updateNodeInternals]);
   useEffect(() => {
     if (canvasMode !== "map") return;
     const nodesContainer = window.document.querySelector<HTMLElement>("#mindmap-canvas .react-flow__nodes");
@@ -227,20 +263,23 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, agentActivity, onlyRende
   }, [canvasMode, t.mindMap]);
   useEffect(() => {
     const focusNode = (event: Event) => {
-      const { nodeId, requestId, reveal } = (event as CustomEvent<Partial<NodeFocusRequest>>).detail ?? {};
+      const { nodeId, requestId, reveal, center, activeAtRequest = null } = (event as CustomEvent<Partial<NodeFocusRequest>>).detail ?? {};
       if (!nodeId || typeof requestId !== "number" || !isCurrentNodeFocusRequest(requestId)) return;
-      pendingFocusRef.current = { nodeId, requestId, reveal };
-      requestAnimationFrame(() => {
+      pendingFocusRef.current = { nodeId, requestId, reveal, center, activeAtRequest };
+      if (!initialViewportReady || layoutPending) return;
+      // The pan takes a moment: whoever clicked into a field meanwhile keeps the focus.
+      const focusTarget = () => { if (!hasMovedToField(activeAtRequest)) focusNodeElement(nodeId); };
+      const revealTarget = () => {
         if (!isCurrentNodeFocusRequest(requestId)) return;
-        focusNodeElement(nodeId);
+        focusTarget();
         if (reveal === false) { pendingFocusRef.current = null; return; }
         const node = getNode(nodeId);
         if (!node) return;
-        const width = node.measured?.width ?? node.width ?? 180;
-        const height = node.measured?.height ?? node.height ?? 54;
+        const width = node.measured?.width ?? node.width ?? node.initialWidth ?? 180;
+        const height = node.measured?.height ?? node.height ?? node.initialHeight ?? 54;
         const viewport = getViewport();
-        const canvas = window.document.getElementById("mindmap-canvas");
-        if (canvas && isNodeVisibleInViewport(
+        const canvas = window.document.querySelector<HTMLElement>("#mindmap-canvas .react-flow");
+        if (!center && canvas && isNodeVisibleInViewport(
           { ...node.position, width, height }, viewport,
           { width: canvas.clientWidth, height: canvas.clientHeight },
         )) {
@@ -248,18 +287,20 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, agentActivity, onlyRende
           return;
         }
         void setCenter(node.position.x + width / 2, node.position.y + height / 2, {
-          duration: 250,
-          zoom: viewport.zoom,
+          duration: center ? 0 : 250,
+          zoom: center ? Math.max(0.8, viewport.zoom) : viewport.zoom,
         }).then(() => {
           // A culled node mounts after the viewport reaches it. Focus only the current request.
-          requestAnimationFrame(() => {
+          window.setTimeout(() => {
             if (isCurrentNodeFocusRequest(requestId)) {
-              focusNodeElement(nodeId);
+              focusTarget();
               pendingFocusRef.current = null;
             }
-          });
+          }, 0);
         });
-      });
+      };
+      if (center) revealTarget();
+      else requestAnimationFrame(revealTarget);
     };
     if (pendingFocusRef.current) {
       const pending = pendingFocusRef.current;
@@ -269,7 +310,7 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, agentActivity, onlyRende
     }
     window.addEventListener("bloommd:focus-node", focusNode);
     return () => window.removeEventListener("bloommd:focus-node", focusNode);
-  }, [getNode, getViewport, setCenter, storeNodes]);
+  }, [getNode, getViewport, initialViewportReady, layoutPending, nodes, setCenter, storeNodes]);
   useEffect(() => {
     try { setSavedViews(JSON.parse(localStorage.getItem(viewStorageKey) ?? "[]") as SavedLocalView[]); }
     catch { setSavedViews([]); }
@@ -295,7 +336,7 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, agentActivity, onlyRende
 
   const saveLocalView = useCallback(() => {
     const next: SavedLocalView = {
-      id: crypto.randomUUID(),
+      id: randomUuid(),
       name: `View ${savedViews.length + 1}`,
       viewport: getViewport(),
       focusNodeId,
@@ -349,12 +390,18 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, agentActivity, onlyRende
     },
   })), [agentActivity, document?.rootId, dropTarget, nodes, onAskAgent, onRootRename, selectedNodeId]);
 
-  const modeToolbar = (
-    <div className="absolute left-3 top-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-1 shadow-sm" aria-label={t.canvasModes} data-testid="view-mode-toggle">
+  // Back from the reading mode is always visible and is the only control there: no map, editor or node actions.
+  const modeToolbar = canvasMode === "reading" ? (
+    <ReadingBackBar />
+  ) : (
+    <div className="relative z-20 mx-3 my-2 flex w-fit max-w-[calc(100%-1.5rem)] shrink-0 group-has-[[data-replaced-title]]/canvas:min-h-[calc(2.5rem+2px)] pointer-coarse:group-has-[[data-replaced-title]]/canvas:min-h-[calc(3.25rem+2px)] group-has-[[data-replaced-title]]/canvas:shrink group-has-[[data-replaced-title]]/canvas:overflow-y-auto flex-wrap items-center gap-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-1 shadow-sm" aria-label={t.canvasModes} data-testid="view-mode-toggle">
       <button type="button" className={iconButton(canvasMode === "map")} onClick={() => setCanvasMode("map")} title={t.mindMap} aria-label={t.mindMap} data-testid="view-mode-map"><Network size={16} /></button>
       <button type="button" className={iconButton(canvasMode === "outline")} onClick={() => setCanvasMode("outline")} title={t.outline} aria-label={t.outline} data-testid="view-mode-outline"><ListTree size={16} /></button>
       <button type="button" className={iconButton(canvasMode === "presentation")} onClick={() => setCanvasMode("presentation")} title={t.presentation} aria-label={t.presentation} data-testid="view-mode-presentation"><Presentation size={16} /></button>
+      <button type="button" className={`${iconButton(false)} max-sm:h-11 max-sm:w-11`} onClick={() => setCanvasMode("reading")} title={`${t.readingMode} (Alt+L)`} aria-label={t.readingMode} data-testid="view-mode-reading"><BookOpen size={16} /></button>
       <span className="mx-1 h-5 w-px bg-[var(--color-border)]" />
+      {onSearchNodes && <button type="button" style={{ width: "auto" }} className={`${iconButton(false)} gap-2 px-2 pointer-coarse:min-w-11`} onClick={onSearchNodes} title={t.searchNodes} aria-label={t.searchNodes}><Search size={16} /><span className="hidden sm:inline text-xs">{t.searchNodes}</span></button>}
+      <button type="button" className={iconButton(false)} disabled={!selectedNodeId} onClick={() => { if (selectedNodeId) useMindMapStore.getState().revealNode(selectedNodeId); }} title={t.showSelectedNode} aria-label={t.showSelectedNode}><LocateFixed size={16} /></button>
       <label className="sr-only" htmlFor="edge-mode">{t.edgeMode}</label>
       <select id="edge-mode" className="h-8 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-xs text-[var(--color-ink)]" value={edgeMode} onChange={(event) => setEdgeMode(event.target.value as typeof edgeMode)} aria-label={t.edgeMode} data-testid="edge-mode">
         <option value="hierarchy">{t.structure}</option>
@@ -363,12 +410,12 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, agentActivity, onlyRende
         <option value="all">{t.allRelations}</option>
       </select>
       <span className="mx-1 h-5 w-px bg-[var(--color-border)]" />
-      <button type="button" className={iconButton()} disabled={!canUndo} onClick={undo} title={`${t.undo} (Cmd/Ctrl+Z)`} aria-label={t.undo} data-testid="canvas-undo"><Undo2 size={16} /></button>
-      <button type="button" className={iconButton()} disabled={!canRedo} onClick={redo} title={`${t.redo} (Cmd/Ctrl+Shift+Z)`} aria-label={t.redo} data-testid="canvas-redo"><Redo2 size={16} /></button>
+      {!readOnly && <><button type="button" className={iconButton()} disabled={!canUndo} onClick={undo} title={`${t.undo} (Cmd/Ctrl+Z)`} aria-label={t.undo} data-testid="canvas-undo"><Undo2 size={16} /></button>
+      <button type="button" className={iconButton()} disabled={!canRedo} onClick={redo} title={`${t.redo} (Cmd/Ctrl+Shift+Z)`} aria-label={t.redo} data-testid="canvas-redo"><Redo2 size={16} /></button></>}
       <span className="mx-1 h-5 w-px bg-[var(--color-border)]" />
       <button type="button" className={iconButton(Boolean(focusNodeId))} disabled={!selectedNodeId} onClick={() => setFocusNodeId(focusNodeId ? null : selectedNodeId)} title={focusNodeId ? t.exitFocus : t.focusBranch} aria-label={focusNodeId ? t.exitFocus : t.focusBranch} data-testid="canvas-focus"><Focus size={16} /></button>
-      <button type="button" className={iconButton()} disabled={selectedNodeIds.length === 0} onClick={() => copyBranches()} title={t.copyBranches} aria-label={t.copyBranches} data-testid="canvas-copy"><ClipboardCopy size={16} /></button>
-      <button type="button" className={iconButton()} onClick={() => pasteBranches()} title={t.pasteBranches} aria-label={t.pasteBranches} data-testid="canvas-paste"><ClipboardPaste size={16} /></button>
+      {!isOverview && <button type="button" className={iconButton()} disabled={selectedNodeIds.length === 0} onClick={() => copyBranches()} title={t.copyBranches} aria-label={t.copyBranches} data-testid="canvas-copy"><ClipboardCopy size={16} /></button>}
+      {!readOnly && <button type="button" className={iconButton()} onClick={() => pasteBranches()} title={t.pasteBranches} aria-label={t.pasteBranches} data-testid="canvas-paste"><ClipboardPaste size={16} /></button>}
       <button type="button" className={iconButton()} onClick={saveLocalView} title={t.saveLocalView} aria-label={t.saveLocalView}><BookmarkPlus size={16} /></button>
       {savedViews.length > 0 && <>
         <select className="h-8 pointer-coarse:h-11 max-w-32 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-xs text-[var(--color-ink)]" value={selectedViewId} onChange={(event) => { setSelectedViewId(event.target.value); loadView(event.target.value); }} aria-label={t.loadSavedView}><option value="" disabled>{t.views}</option>{savedViews.map((view) => <option key={view.id} value={view.id}>{view.name}</option>)}</select>
@@ -380,32 +427,64 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, agentActivity, onlyRende
 
   return (
     <div
-      className="relative h-full w-full"
+      // A size container: the replaced-title notice (#1306) turns compact by the height of this column, not of the window.
+      className="group/canvas relative flex h-full w-full flex-col [container:canvas/size]"
       id="mindmap-canvas"
       tabIndex={-1}
       data-testid="mindmap-canvas"
+      // "true" once the initial view of this document is applied (fit or restored); lets E2E wait for it instead of guessing.
+      data-viewport-fitted={initialViewportReady ? "true" : "false"}
+      // Whatever the user does next (drag, zoom, fit, expand) drops a jump from the overview that still waits; keys do
+      // so in the hook itself.
+      // A click that asks for a jump again comes after its pointerdown.
+      onPointerDownCapture={overviewZoom.cancel}
+      onKeyDown={(event) => {
+        if (isOverview && event.key === "Enter" && event.target === event.currentTarget && selectedNodeId && !event.repeat && !event.nativeEvent.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+          event.preventDefault();
+          void workspaceSource.open(selectedNodeId);
+        }
+      }}
       onClickCapture={(event) => {
         const target = event.target as HTMLElement | null;
         if (target?.closest('[data-testid="node-action-ask-agent"]')) {
           onAskAgent?.();
           return;
         }
+        // On touch screens Chrome moves a tap near a node onto the node's action bar (touch adjustment). The bar
+        // is no empty canvas: such a click must keep the node selected.
+        if (target?.closest('[data-testid="node-action-toolbar"]')) return;
+        const labelled = canvasMode === "map" ? overviewZoom.onLabelClick(event) : null;
+        if (labelled) {
+          setSelectedNodeId(labelled);
+          return;
+        }
         if (target?.closest(".react-flow__pane")) setSelectedNodeId(null);
       }}
+      // A double click on an overview label must not rename or open the node under it (#1268).
+      onDoubleClickCapture={(event) => { if (canvasMode === "map") overviewZoom.onLabelClick(event); }}
     >
+      {isOverview && <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface-raised)] px-4 py-3" data-testid="workspace-overview-banner">
+        <div>
+          <div className="text-sm font-semibold text-[var(--color-ink)]">{t.folderOverview}</div>
+          <p className="mt-0.5 text-xs text-[var(--color-ink-muted)]">{platform.workspace?.canEdit === false ? t.folderOverviewReadHint : t.folderOverviewHint}</p>
+        </div>
+      </div>}
       {modeToolbar}
       {(layoutPending || layoutFailed) && <div role="status" className="absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-md bg-[var(--color-surface-raised)] px-3 py-2 text-sm text-[var(--color-ink)] shadow-md">
         {layoutPending ? t.layoutInProgress : t.layoutFailed}
         {layoutFailed && <button type="button" onClick={relayout} className="ml-3 underline pointer-coarse:min-h-11 pointer-coarse:min-w-11">{t.retryLayout}</button>}
       </div>}
-      {canvasMode === "outline" ? <OutlineView /> : canvasMode === "presentation" ? <PresentationView /> : (
+      {/* With the notice (#1306) the map keeps at least one row of zoom buttons. */}
+      <div className="relative min-h-0 flex-1 group-has-[[data-replaced-title]]/canvas:min-h-[52px] [container:flow/size]">
+      {canvasMode === "reading" ? <Suspense fallback={null}><ReadingView /></Suspense> : canvasMode === "outline" ? <OutlineView /> : canvasMode === "presentation" ? <PresentationView /> : (
         <ReactFlow
             onlyRenderVisibleElements={onlyRenderVisibleElements && !exportRenderAll}
             nodes={styledNodes}
             edges={edges}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
-            onNodeClick={(_, node) => setSelectedNodeId(node.id)}
+            onNodeClick={(event, node) => { setSelectedNodeId(node.id); overviewZoom.onNodeClick(event, node); }}
+            onNodeDoubleClick={overviewZoom.cancel}
             onPaneClick={() => setSelectedNodeId(null)}
             onSelectionChange={({ nodes: selected }) => {
             // React Flow can briefly emit an empty selection while nodes are being replaced after a Yjs edit.
@@ -433,12 +512,21 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, agentActivity, onlyRende
             }}
             onInit={(instance) => publishZoom(null, instance.getViewport())}
             onMove={publishZoom}
+            // The user pans or zooms on their own: a pending jump from the overview is dropped.
+            onMoveStart={(event) => { if (event) overviewZoom.cancel(); }}
             onNodeDragStart={onNodeDragStart}
             onNodeDrag={onNodeDrag}
             onNodeDragStop={onNodeDragStop}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
-            fitView
+            edgesFocusable={!isOverview}
+            edgesReconnectable={!readOnly}
+            nodesDraggable={!readOnly}
+            nodesConnectable={!readOnly}
+            // "Back to map" from the reading mode returns to the exact pan/zoom instead of fitting the whole map.
+            fitView={!restoreViewport}
+            defaultViewport={restoreViewport ?? undefined}
+            onMoveEnd={(_, viewport) => setMapViewport(viewport)}
             fitViewOptions={{ padding: 0.3 }}
             minZoom={0.1}
             maxZoom={2}
@@ -458,8 +546,15 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, agentActivity, onlyRende
             proOptions={{ hideAttribution: true }}
           >
             <Background color="#D8D4CE" gap={24} size={1} />
-            <Controls position="bottom-right" data-testid="react-flow-controls" />
-            <MiniMap data-testid="react-flow-minimap" className="hidden sm:block" position="bottom-left" nodeColor={(node) => (node.data as { metadata?: { kind?: string } }).metadata?.kind === "portal" ? "#2684FF" : "#FF6B35"} maskColor="rgba(26,26,26,0.06)" />
+            <OverviewLabels nodes={nodes} />
+            <Controls showFitView={!onlyRenderVisibleElements} fitViewOptions={isOverview && typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches ? { padding: 0.6 } : undefined} showInteractive={!isOverview} position="bottom-right" data-testid="react-flow-controls" className="[@container_flow_(max-height:210px)]:m-1! [@container_flow_(max-height:210px)]:flex-row!">
+              {onlyRenderVisibleElements && <ControlButton className="react-flow__controls-fitview" title={t.canvasFitView} aria-label={t.canvasFitView} onClick={() => {
+                if (storeNodes.length === 0) return;
+                void fitBounds(getNodesBounds(storeNodes), { padding: isOverview && window.matchMedia?.("(pointer: coarse)").matches ? 0.6 : 0.3 })
+                  .catch((error: unknown) => console.error("[BloomMD] Canvas fit failed:", error));
+              }}><Maximize /></ControlButton>}
+            </Controls>
+            <MiniMap data-testid="react-flow-minimap" className="hidden sm:block [@container_flow_(max-height:210px)_and_(max-width:420px)]:hidden!" position="bottom-left" nodeColor={(node) => (node.data as { metadata?: { kind?: string } }).metadata?.kind === "portal" ? "#2684FF" : "var(--color-bloom-strong)"} />
             {dropTarget && <Panel position="bottom-center"><div className="rounded-md border border-[#FF6B35] bg-[var(--color-surface-raised)] px-3 py-1.5 text-xs font-semibold text-[var(--color-ink)] shadow-md">{dropPositionLabel}</div></Panel>}
             {statusMessage && (
               <Panel position="top-center" className="mt-14">
@@ -471,6 +566,8 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, agentActivity, onlyRende
             )}
         </ReactFlow>
       )}
+      </div>
+      <ReplacedTitleNotice />
     </div>
   );
 }

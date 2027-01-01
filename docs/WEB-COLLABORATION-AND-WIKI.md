@@ -35,6 +35,19 @@ BLOOMMD_WIKI_PUBLIC=1
 BLOOMMD_WIKI_DIR=/srv/bloommd/wiki
 ```
 
+The public route answers an anonymous reader, and an anonymous reader has no rights in the area model (fallback `kein`, see `RECHTE-UND-DELEGATION.md`). Nothing is released unless the operator names the areas (the folders of the bundle) that may be read:
+
+```env
+BLOOMMD_WIKI_PUBLIC_AREAS=handbuch,faq/oeffentlich   # only these areas; a sub-folder belongs to its area
+BLOOMMD_WIKI_PUBLIC_AREAS=*                          # the whole bundle (the behavior before #950)
+```
+
+Pages at the top level of the bundle are released by `*` only; an entry without a folder name such as `/` or `.` releases nothing. Unset or empty: the route answers with an empty bundle. The same filter applies to pages, `index`/`log` (withheld as soon as one page is not released), the Knowledge Map, status counts, lint issues, cited sources and the availability of referenced files.
+
+For agents the same rule applies to `bloommd-wiki mcp <wiki>`: with `BLOOMMD_AGENT_KEY` the server answers with the areas that agent may read (rights from `<wiki>/.bloommd/agents.json`, set with `bloommd-wiki agent setup <wiki> --agent <name> --area <bereich>=<recht>`); an unknown key gets `kein`. Without a key the server is the person's and unrestricted. `propose` needs `propose` or `write` in the area of each page, `apply` needs `write`.
+
+`knowledge_wiki_approve` and `knowledge_wiki_apply` check in a fixed order for an agent with rights: (1) `write` on every page of the proposal, which needs at least one page and a path per entry; (2) a non-empty reviewer name (`reviewer` for approve, `approvedBy` for apply); (3) the `reviewers` list in `index.md`. `apply` then validates approval, sources and page hashes and writes. A call that fails at step 1 never reads the list. A refusal at step 3 is the same message for every cause. The acting agent's own name plays no part in step 3.
+
 For deterministic source drift checks, provide a server-side JSON register. The file is never sent directly to the browser:
 
 ```env
@@ -58,7 +71,11 @@ BLOOMMD_WIKI_SOURCES_DIR=/srv/bloommd/wiki-sources
 
 `/api/wiki` and `/wiki` then show "Quelle geändert" / "Source has changed" and "Quelle fehlt" / "Source is missing" per page and citation; `status` adds `missingSourceFileCount` and `unmonitoredSourceCount`, and `sourceMode` is `live`. `http(s)` sources are not watched. A path that is not a folder is logged and treated as if the variable were unset. The same check is available as `bloommd-wiki status|lint|watch|mcp --sources <folder>`.
 
+To create or refresh the `contentHash` values themselves, use `bloommd-wiki sources refresh <wiki> --sources <folder>`. It shows first which citations would get a hash (`hinzugefügt`), which hash would be replaced (`geändert`) and which sources are skipped with a reason (`übersprungen`: missing, `http(s)`, unsafe path); it writes only with `--write`, and then changes nothing but `sources[].contentHash`. `--hashes-out <file>` writes the current hashes of all cited sources as the JSON register shown above. `status`, `lint`, `watch` and `mcp` never refresh on their own.
+
 Without this register the UI explicitly reports that provenance is not verified. It must not claim that a page is fresh merely because the current source index is unavailable.
+
+When the Wiki counts as correct is fixed by the acceptance criteria K1–K10 (approved 08.12.2026, #698). `bun run wiki:abnahme` measures them against a reference bundle in a temp directory and exits 0 passed, 1 hard limit violated, 2 measurement invalid, 3 minimum or maximum missed. Criteria, run and limits: [`LLM-WIKI-ABNAHME.md`](LLM-WIKI-ABNAHME.md); first run: [`nachweise/t698.md`](nachweise/t698.md).
 
 ### Reviewing proposals in the app
 
@@ -73,7 +90,7 @@ Without `BLOOMMD_WIKI_PROPOSALS_DIR` (and `BLOOMMD_WIKI_DIR`) the whole feature 
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/wiki/proposals` | Open proposals with before/after per page, cited sources (hash status `unchanged`, `changed`, `no-hash`, `unverified` against `BLOOMMD_WIKI_SOURCE_HASHES`) and whether the page changed since creation. 401 without session. |
+| `GET /api/wiki/proposals` | Open proposals with before/after per page, cited sources (hash status `unchanged`, `changed`, `no-hash`, `unverified` against `BLOOMMD_WIKI_SOURCE_HASHES`) and whether the page changed since creation. 401 without session. A signed-in user who is not on a `reviewers` list of `index.md` gets only the proposals whose pages all lie in `BLOOMMD_WIKI_PUBLIC_AREAS`. |
 | `POST /api/wiki/proposals/<id>/approve` | `approveWikiProposal` for the session name (name, else email) directly followed by `applyWikiProposal`; the Wiki log names the reviewer. 409 `wiki-page-changed` when the page changed; the bundle stays untouched. |
 | `POST /api/wiki/proposals/<id>/discard` | Body `{ "reason": "…" }`, mandatory. The bundle is not changed. |
 

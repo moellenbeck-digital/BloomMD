@@ -10,8 +10,8 @@ export type {
   FileStoreConfig,
 } from "./types";
 
-export { HeadingDepthError, MAX_HEADING_LEVEL } from "./types";
-export { parseFile, serializeToMarkdown } from "./parser";
+export { clipText, HeadingDepthError, MAX_HEADING_LEVEL } from "./types";
+export { parseFile, serializeToMarkdown, serializeForTransport, stripBloomMdComments } from "./parser";
 export { exportOpml, exportOpmlOutline, importOpml, OpmlError, type OpmlErrorCode, type OpmlImportResult, type OpmlOutlineNode } from "./opml";
 export {
   CONFLICT_COPY_LABELS,
@@ -22,9 +22,11 @@ export {
   type ConflictCopyInfo,
   type ConflictCopyLabel,
 } from "./conflict-copy";
+export { QUOTA_EXCEEDED_CLOSE_CODE, QUOTA_EXCEEDED_CODE } from "./account-quota";
 export { NOTE_HISTORY_LIMIT, sortRevisionsNewestFirst, type NoteHistorySource, type NoteRevision } from "./note-history";
 export { collapseUnchanged, diffLines, diffStats, type DiffKind, type DiffLine, type DiffStats } from "./diff";
 export { addNode, deleteNode, moveNode, renameNode } from "./operations";
+export { contentRevision, fileRevisionOf, overwritesForeignChange } from "./file-revision";
 export { documentToYDoc, yDocToDocument } from "./yjs-bridge";
 export {
   yAddNode,
@@ -35,6 +37,7 @@ export {
   yUpdateContent,
   yUpdateFrontmatter,
 } from "./yjs-operations";
+export { TREE_REPAIR_ORIGIN, touchesTree, yEnsureTree } from "./yjs-tree-repair";
 export { yUpdateContentDiff } from "./yjs-content-sync";
 export {
   SHARED_DOCUMENT_BINDING_SCHEMA_VERSION,
@@ -83,6 +86,7 @@ export {
   FILE_NODE_PREFIX,
   FOLDER_NODE_PREFIX,
   type WorkspaceGraph,
+  type WorkspaceGraphOptions,
   type WorkspaceNode,
   type WorkspaceNodeKind,
   type WorkspaceEdge,
@@ -127,6 +131,10 @@ export {
 } from "./bibliography";
 export {
   lintWorkspace,
+  knowledgeOwnershipFindings,
+  teamBereichFolders,
+  teamTemplateFindings,
+  inTeamBereich,
   checkRoundtrip,
   type LintFinding,
   type LintResult,
@@ -147,6 +155,8 @@ export {
   type IndexBacklink,
   type IndexBacklinks,
 } from "./workspace-index";
+export { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "./read-boundary";
+export { lineCitation, nodeCitations, type Citation, type CitationSection, type CitableDocument } from "./citation";
 export {
   searchWorkspace,
   backlinksFor,
@@ -159,6 +169,7 @@ export {
   callWorkspaceAgentTool,
   type WorkspaceAgentToolName,
   type WorkspaceAgentResult,
+  type WorkspaceAgentContext,
 } from "./workspace-agent";
 export {
   IMAGE_EXTENSIONS,
@@ -188,9 +199,14 @@ export {
   metadataEquals,
   moveHeadingBranch,
   parseHeadingTree,
+  parseCrossMapRelationTarget,
   renameHeading,
+  resolveCrossMapNode,
   updateHeadingContent,
   updateHeadingMetadata,
+  withTaskStatus,
+  type CrossMapRelationTarget,
+  type CrossMapResolution,
   type MarkdownHeadingNode,
   type MarkdownNodeKind,
   type MarkdownNodeMetadata,
@@ -210,3 +226,31 @@ export {
   type NoteTemplate,
   type NoteTemplateLocale,
 } from "./note-templates";
+export {
+  CONFLICT_RELATION_LABEL,
+  CONFLICT_TITLE_PREFIX,
+  UNKNOWN_DEVICE,
+  OfflineIdentityConflictError,
+  OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE,
+  conflictCopyTitle,
+  formatConflictTime,
+  listConflictCopies,
+  parseConflictCopyTitle,
+  planOfflineMerge,
+  yCreateConflictCopy,
+  yResolveConflict,
+  type ConflictAuthor,
+  type NodeConflict,
+  type OfflineMergeInput,
+  type OfflineMergePlan,
+  type ConflictCopyInfo as OfflineConflictCopy,
+} from "./offline-conflict";
+
+export { workspaceLoadIssue, type WorkspaceLoadIssue } from "./workspace-load-issue";
+
+export { matchTextNodes, derivedNodeIds, encodeTextAnchor, decodeTextAnchor, resolveTextAnchor, textAnchor } from "./node-identity";
+
+export { reconcileDocumentIds } from "./reconcile-document";
+export { isQuestionLike, KEYWORD_SEARCH_HINTS, type KeywordSearchHintLocale } from "./search-hint";
+export { hasReadableFrontmatter, parseFrontmatter, withNewDocumentId } from "./frontmatter";
+export { keepSource } from "./keep-source";

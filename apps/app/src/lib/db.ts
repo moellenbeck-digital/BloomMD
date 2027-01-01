@@ -1,10 +1,12 @@
 import { createSqlClient, type SqlClient } from "./sql-client";
 import { canonicalEmail } from "./email-canonical";
 import { TRIAL_DAYS, TRIAL_REMINDER_DAYS, TRIAL_REMINDER_KINDS, type TrialReminderKind } from "./trial";
+import { planTrialEnd, reminderKindsToReset, trialExceptionKey } from "./trial-admin";
 import { createHash, randomBytes } from "node:crypto";
 import { parseFile, serializeToMarkdown } from "@bloommd/core/parser";
 import { NOTE_HISTORY_LIMIT } from "@bloommd/core/note-history";
-import { AGENT_ACCESS, areaKey, normalizeAreaPath, type AgentAccess, type AgentAccessConfig } from "@bloommd/core/agent-ledger";
+import { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError, decideQuotaWrite, isAccountQuotaEnforced, quotaBytes } from "@bloommd/core/account-quota";
+import { areaKey, AREA_REQUEST_TOOL, CLOUD_ACCESS, storedAreaName, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   hashSecret,
   isValidAuthCode,
@@ -137,6 +139,15 @@ export function __setMarketSqlForTest(sql: SqlClient | null) {
   schemaPromise = null;
 }
 
+/**
+ * The SQL client for a module that owns one query and must not reach into this file (semantic search, #694): the
+ * schema is ensured first, the pool is the one of every other call. Nothing here adds a rule or a cache.
+ */
+export async function getMarketSql(): Promise<SqlClient> {
+  await ensureMarketSchema();
+  return getSql();
+}
+
 export function normalizeUuid(value: string | null | undefined) {
   if (!value) return null;
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -195,7 +206,8 @@ async function verifyMarketSchema() {
       to_regclass('public.bloom_mail_budget') as mail_budget,
       to_regclass('public.bloom_waitlist_transfers') as waitlist_transfers,
       to_regclass('public.bloom_document_revisions') as document_revisions,
-      to_regclass('public.bloom_trial_reminders') as trial_reminders
+      to_regclass('public.bloom_trial_reminders') as trial_reminders,
+      to_regclass('public.bloom_trial_exceptions') as trial_exceptions
   `;
   const row = rows[0] as Record<string, string | null> | undefined;
   const missing = Object.entries(row ?? {})
@@ -604,6 +616,9 @@ async function createMarketSchema() {
     where kind = 'personal'
   `;
 
+  // The storage quota (#380) sums the documents of all workspaces an account owns.
+  await sql`create index if not exists bloom_workspaces_owner_idx on bloom_workspaces(owner_user_id)`;
+
   await sql`
     create table if not exists bloom_workspace_members (
       workspace_id uuid not null references bloom_workspaces(id) on delete cascade,
@@ -713,6 +728,23 @@ async function createMarketSchema() {
   await sql`alter table bloom_documents add column if not exists sync_persistence_operation_id uuid`;
   await sql`alter table bloom_documents add column if not exists sync_persistence_base_version bigint`;
 
+  // Comments of workspace members on one node of a cloud map (#469); see db/025_node_comments.sql, which explains the table.
+  await sql`
+    create table if not exists bloom_node_comments (
+      id uuid primary key default gen_random_uuid(),
+      workspace_id uuid not null references bloom_workspaces(id) on delete cascade,
+      document_path text not null,
+      node_id text not null,
+      body text not null,
+      author_id uuid references bloom_users(id) on delete set null,
+      created_at timestamptz not null default now()
+    )
+  `;
+  await sql`create index if not exists bloom_node_comments_node_idx on bloom_node_comments(workspace_id, lower(document_path), node_id, created_at)`;
+  // Replies (#469, PR 2); see db/026_node_comment_replies.sql. An optional column, existing rows stay top-level comments.
+  await sql`alter table bloom_node_comments add column if not exists parent_id uuid references bloom_node_comments(id) on delete cascade`;
+  await sql`create index if not exists bloom_node_comments_parent_idx on bloom_node_comments(parent_id) where parent_id is not null`;
+
   // A task retains the human request and bounded document context. The agent never receives a
   // mutation credential; a reviewer later applies a proposal through the sync server.
   await sql`
@@ -779,11 +811,11 @@ async function createMarketSchema() {
     create table if not exists bloom_agent_token_rights (
       access_token_id uuid not null references bloom_access_tokens(id) on delete cascade,
       workspace_id uuid not null references bloom_workspaces(id) on delete cascade,
-      default_access text not null default 'propose',
+      default_access text not null default 'kein',
       updated_by uuid references bloom_users(id) on delete set null,
       updated_at timestamptz not null default now(),
       primary key (access_token_id, workspace_id),
-      check (default_access in ('read', 'propose', 'write'))
+      check (default_access in ('kein', 'read', 'propose', 'write'))
     )
   `;
   await sql`
@@ -794,10 +826,36 @@ async function createMarketSchema() {
       area text not null,
       access text not null,
       primary key (access_token_id, workspace_id, area_key),
-      check (access in ('read', 'propose', 'write')),
+      check (access in ('kein', 'read', 'propose', 'write')),
       check (length(area) between 1 and 200)
     )
   `;
+  // #598: `kein` joined the allowed agent rights. Tables created before carry the old check; replace it once
+  // (the lookup keeps this a no-op on every later start, so no lock is taken). Drop and add are one statement
+  // (#943), here and for the event check below: a failed add must not leave the table without its check.
+  const staleRightChecks = new Set(
+    (await sql`
+      select conname from pg_constraint
+      where conname in ('bloom_agent_token_rights_default_access_check', 'bloom_agent_token_area_rights_access_check')
+        and pg_get_constraintdef(oid) not like '%kein%'
+    `).map((row) => (row as { conname: string }).conname),
+  );
+  if (staleRightChecks.has("bloom_agent_token_rights_default_access_check")) {
+    await sql`alter table bloom_agent_token_rights drop constraint bloom_agent_token_rights_default_access_check, add constraint bloom_agent_token_rights_default_access_check check (default_access in ('kein', 'read', 'propose', 'write'))`;
+  }
+  if (staleRightChecks.has("bloom_agent_token_area_rights_access_check")) {
+    await sql`alter table bloom_agent_token_area_rights drop constraint bloom_agent_token_area_rights_access_check, add constraint bloom_agent_token_area_rights_access_check check (access in ('kein', 'read', 'propose', 'write'))`;
+  }
+  // E4 = V2 (#705): a row without an explicit right defaults to `kein` (db/022_agent_rights_default_kein.sql; the create
+  // table above has it for new databases; the alter below catches up older ones). Only the column default changes, no stored row: a token the owner set to
+  // `propose` keeps it. The lookup keeps this a no-op on every later start, so no lock is taken.
+  const [rightsDefault] = await sql`
+    select column_default from information_schema.columns
+    where table_schema = current_schema() and table_name = 'bloom_agent_token_rights' and column_name = 'default_access'
+  `;
+  if (rightsDefault && !String((rightsDefault as { column_default: string | null }).column_default ?? "").includes("'kein'")) {
+    await sql`alter table bloom_agent_token_rights alter column default_access set default 'kein'`;
+  }
   await sql`
     create table if not exists bloom_agent_token_proposals (
       id uuid primary key default gen_random_uuid(),
@@ -822,6 +880,8 @@ async function createMarketSchema() {
     )
   `;
   await sql`create index if not exists bloom_agent_token_proposals_workspace_idx on bloom_agent_token_proposals(workspace_id, status, created_at desc)`;
+  // Area requests of agents (#1297); see db/027_agent_area_requests.sql. An optional column, proposals of maps keep null.
+  await sql`alter table bloom_agent_token_proposals add column if not exists requested_access text check (requested_access is null or requested_access in ('read', 'propose', 'write'))`;
   await sql`
     create table if not exists bloom_agent_token_changes (
       id uuid primary key default gen_random_uuid(),
@@ -848,6 +908,18 @@ async function createMarketSchema() {
       check (origin in ('agent', 'approved', 'owner'))
     )
   `;
+  // #599: start notes of `agent gate start` (event gate_start, refusals as gate_denied) carry task, access and maps in `details`;
+  // #600: finish notes of `agent gate finish` (event gate_finish) carry task, result, maps and findings.
+  // Tables created before have neither the column nor the wider check; see db/019_agent_gate_start.sql and db/020_agent_gate_finish.sql (the lookup keeps this a no-op later).
+  await sql`alter table bloom_agent_token_changes add column if not exists details jsonb`;
+  const staleEventCheck = await sql`
+    select conname from pg_constraint
+    where conrelid = 'bloom_agent_token_changes'::regclass and conname = 'bloom_agent_token_changes_event_check'
+      and pg_get_constraintdef(oid) not like '%gate_finish%'
+  `;
+  if (staleEventCheck.length > 0) {
+    await sql`alter table bloom_agent_token_changes drop constraint bloom_agent_token_changes_event_check, add constraint bloom_agent_token_changes_event_check check (event in ('written', 'proposed', 'approved', 'rejected', 'undone', 'renamed', 'deleted', 'gate_start', 'gate_denied', 'gate_finish'))`;
+  }
   await sql`create index if not exists bloom_agent_token_changes_workspace_idx on bloom_agent_token_changes(workspace_id, created_at desc)`;
   await sql`create index if not exists bloom_agent_token_changes_token_idx on bloom_agent_token_changes(access_token_id, workspace_id, created_at desc)`;
 
@@ -1002,6 +1074,108 @@ async function createMarketSchema() {
 
   // Existing accounts get 60 instead of 30 days; see db/015_trial_legacy_60_days.sql, which explains the statement.
   await sql`update bloom_users set trial_ends_at = '2027-01-14T00:00:00Z' where trial_legacy and trial_ends_at = '2026-12-15T00:00:00Z'`;
+
+  // Exceptions of the mailbox rule, set only by the operator command; see db/016_trial_exceptions.sql, which explains the table.
+  await sql`
+    create table if not exists bloom_trial_exceptions (
+      email_hash text primary key,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      expires_at timestamptz not null,
+      check (email_hash ~ '^[0-9a-f]{64}$')
+    )
+  `;
+
+  // Data basis of the semantic search (#691): extension, chunk index (no text, no rights, no ANN index), queue, switch per
+  // workspace and the trigger that fills the queue; see db/021_embedding_index.sql, which explains the statements.
+  await sql`create extension if not exists vector`;
+  await sql`alter table bloom_workspaces add column if not exists semantic_search_enabled boolean not null default false`;
+  await sql`
+    create table if not exists bloom_embedding_chunks (
+      id uuid primary key default gen_random_uuid(),
+      workspace_id uuid not null,
+      document_id uuid not null,
+      document_version bigint not null,
+      node_id text not null,
+      chunk_no int not null,
+      content_hash text not null,
+      model_id text not null,
+      embedding vector(1024) not null,
+      created_at timestamptz not null default now(),
+      unique (document_id, model_id, node_id, chunk_no),
+      constraint bloom_embedding_chunks_document_workspace_fk
+        foreign key (document_id, workspace_id)
+        references bloom_documents (id, workspace_id)
+        on delete cascade
+    )
+  `;
+  await sql`
+    create index if not exists bloom_embedding_chunks_workspace_model_idx
+      on bloom_embedding_chunks(workspace_id, model_id)
+  `;
+  await sql`
+    create table if not exists bloom_embedding_queue (
+      id bigint generated always as identity primary key,
+      workspace_id uuid not null,
+      document_id uuid not null,
+      document_version bigint not null,
+      enqueued_at timestamptz not null default now(),
+      unique (document_id, document_version),
+      constraint bloom_embedding_queue_document_workspace_fk
+        foreign key (document_id, workspace_id)
+        references bloom_documents (id, workspace_id)
+        on delete cascade
+    )
+  `;
+  await sql`
+    create index if not exists bloom_embedding_queue_enqueued_idx
+      on bloom_embedding_queue(enqueued_at, id)
+  `;
+  // Operation of the semantic search (#800): a failed attempt is kept on its queue row as a counter and the last error code
+  // (a code only, never a message); the row is deleted on success as before.
+  await sql`alter table bloom_embedding_queue add column if not exists failed_attempts int not null default 0`;
+  await sql`alter table bloom_embedding_queue add column if not exists last_error_code text`;
+  await sql`
+    create or replace function bloom_embedding_enqueue() returns trigger language plpgsql as $$
+    begin
+      if new.deleted_at is null and exists (
+        select 1 from bloom_workspaces w where w.id = new.workspace_id and w.semantic_search_enabled
+      ) then
+        insert into bloom_embedding_queue (workspace_id, document_id, document_version)
+        values (new.workspace_id, new.id, new.version)
+        on conflict (document_id, document_version) do nothing;
+      end if;
+      return null;
+    end
+    $$
+  `;
+  await sql`
+    create or replace trigger bloom_documents_embedding_insert_trg
+      after insert on bloom_documents
+      for each row execute function bloom_embedding_enqueue()
+  `;
+  await sql`
+    create or replace trigger bloom_documents_embedding_update_trg
+      after update of version on bloom_documents
+      for each row when (old.version is distinct from new.version) execute function bloom_embedding_enqueue()
+  `;
+  // History of a document's room, for the sync server (#861, migration 024). Additive; nothing reads it but the sync server.
+  await sql`
+    create table if not exists bloom_document_lineage (
+      document_id uuid primary key,
+      workspace_id uuid not null,
+      lineage_id uuid not null,
+      version bigint not null,
+      fingerprint text not null,
+      state bytea not null,
+      authors jsonb not null default '[]'::jsonb,
+      updated_at timestamptz not null default now(),
+      constraint bloom_document_lineage_document_workspace_fk
+        foreign key (document_id, workspace_id)
+        references bloom_documents (id, workspace_id)
+        on delete cascade
+    )
+  `;
 }
 
 export interface WorkspaceRecord {
@@ -2450,6 +2624,149 @@ export async function readCloudDocument(
   };
 }
 
+/**
+ * Many maps of one workspace in one round trip (#1364): the same rule as `readCloudDocument` for each name
+ * (`lower(filename)` match, not deleted), one workspace lookup and one query for all of them. One entry per name,
+ * in the order given, `null` where no map matches. The names are matched by Postgres itself (`unnest … with ordinality`),
+ * so a name means here exactly what it means for the single read.
+ */
+export async function readCloudDocuments(
+  userId: string,
+  filenames: readonly string[],
+  workspaceId?: string | null,
+): Promise<Array<CloudDocumentRecord | null>> {
+  const workspace = await getWorkspaceForUser(userId, workspaceId);
+  const result: Array<CloudDocumentRecord | null> = filenames.map(() => null);
+  if (filenames.length === 0) return result;
+  const rows = await getSql()`
+    select q.ord, d.id, d.workspace_id, d.filename, d.markdown, d.frontmatter, d.version, d.updated_at
+    from unnest(${filenames as string[]}::text[]) with ordinality as q(name, ord)
+    join bloom_documents d
+      on d.workspace_id = ${workspace.id}
+     and lower(d.filename) = lower(q.name)
+     and d.deleted_at is null
+  `;
+  for (const row of rows) {
+    const item = row as unknown as {
+      ord: string | number;
+      id: string;
+      workspace_id: string;
+      filename: string;
+      markdown: string;
+      frontmatter: Record<string, unknown>;
+      version: string | number;
+      updated_at: string;
+    };
+    result[Number(item.ord) - 1] = {
+      id: item.id,
+      workspaceId: item.workspace_id,
+      filename: item.filename,
+      markdown: item.markdown,
+      frontmatter: readJsonbObject(item.frontmatter),
+      version: Number(item.version),
+      updatedAt: item.updated_at,
+    };
+  }
+  return result;
+}
+
+export const NODE_COMMENT_MAX_LENGTH = 4000;
+
+export interface NodeCommentRecord {
+  id: string;
+  nodeId: string;
+  /** The comment this one replies to; null for a comment on the top level. Replies have one level only. */
+  parentId: string | null;
+  body: string;
+  /** Display name of the author: name, else the part of the address before the `@`; null once the account is gone. */
+  authorName: string | null;
+  createdAt: string;
+}
+
+function nodeCommentTarget(filename: string, nodeId: string) {
+  const path = typeof filename === "string" ? filename.trim() : "";
+  const node = typeof nodeId === "string" ? nodeId.trim() : "";
+  if (!path || path.length > 512 || !/^[A-Za-z0-9_-]{1,128}$/.test(node)) throw new Error("Invalid comment target.");
+  return { path, node };
+}
+
+function nodeCommentFromRow(row: { id: string; node_id: string; parent_id: string | null; body: string; author_name: string | null; author_email: string | null; created_at: Date | string }): NodeCommentRecord {
+  const email = row.author_email?.trim();
+  return {
+    id: row.id,
+    nodeId: row.node_id,
+    parentId: row.parent_id ?? null,
+    body: row.body,
+    authorName: row.author_name?.trim() || (email ? email.split("@")[0]! : null),
+    createdAt: toIsoStringOrNull(row.created_at)!,
+  };
+}
+
+/**
+ * Comments on one node of a cloud map, oldest first (#469). The node is addressed by its stable `bloommd:id`, not by its
+ * heading; the Markdown never holds a comment. Every workspace member (owner, editor, viewer) may read; the workspace is
+ * resolved from the caller's membership, so a non-member gets "Workspace not found or access denied." and no row.
+ */
+export async function listNodeComments(input: { userId: string; workspaceId: string; filename: string; nodeId: string }): Promise<NodeCommentRecord[]> {
+  const workspace = await getWorkspaceForUser(input.userId, input.workspaceId);
+  const { path, node } = nodeCommentTarget(input.filename, input.nodeId);
+  const rows = await getSql()`
+    select c.id, c.node_id, c.parent_id, c.body, c.created_at, u.name as author_name, u.email as author_email
+    from bloom_node_comments c
+    left join bloom_users u on u.id = c.author_id
+    where c.workspace_id = ${workspace.id} and lower(c.document_path) = lower(${path}) and c.node_id = ${node}
+    order by c.created_at asc, c.id asc
+  `;
+  return (rows as unknown as Array<Parameters<typeof nodeCommentFromRow>[0]>).map(nodeCommentFromRow);
+}
+
+/**
+ * Adds a comment to a node of an existing cloud map (#469). Every member may comment, viewers included: a comment changes
+ * neither the map nor its version. Empty text (after trimming) and text over `NODE_COMMENT_MAX_LENGTH` characters are refused.
+ * With `parentId` the new comment is a reply: the parent must be a top-level comment of the same workspace, map and node
+ * (replies have one level; a reply to a reply, a foreign or an unknown parent is "Comment parent not found.").
+ */
+export async function createNodeComment(input: { userId: string; workspaceId: string; filename: string; nodeId: string; body: string; parentId?: string | null }): Promise<NodeCommentRecord> {
+  const workspace = await getWorkspaceForUser(input.userId, input.workspaceId);
+  const { path, node } = nodeCommentTarget(input.filename, input.nodeId);
+  const body = typeof input.body === "string" ? input.body.trim() : "";
+  if (body.length < 1 || body.length > NODE_COMMENT_MAX_LENGTH) throw new Error("Comment must contain between 1 and 4000 characters.");
+  const authorId = normalizeUuid(input.userId);
+  const sql = getSql();
+  const documents = await sql`
+    select filename from bloom_documents
+    where workspace_id = ${workspace.id} and lower(filename) = lower(${path}) and deleted_at is null
+    limit 1
+  `;
+  const document = documents[0] as { filename: string } | undefined;
+  if (!document) throw new Error("Comment document not found.");
+  let parentId: string | null = null;
+  if (input.parentId !== undefined && input.parentId !== null) {
+    parentId = normalizeUuid(input.parentId);
+    if (!parentId) throw new Error("Comment parent not found.");
+    const parents = await sql`
+      select id from bloom_node_comments
+      where id = ${parentId} and workspace_id = ${workspace.id} and lower(document_path) = lower(${document.filename})
+        and node_id = ${node} and parent_id is null
+      limit 1
+    `;
+    if (!parents[0]) throw new Error("Comment parent not found.");
+  }
+  const rows = await sql`
+    with inserted as (
+      insert into bloom_node_comments (workspace_id, document_path, node_id, body, author_id, parent_id)
+      values (${workspace.id}, ${document.filename}, ${node}, ${body}, ${authorId}, ${parentId})
+      returning id, node_id, parent_id, body, author_id, created_at
+    )
+    select i.id, i.node_id, i.parent_id, i.body, i.created_at, u.name as author_name, u.email as author_email
+    from inserted i
+    left join bloom_users u on u.id = i.author_id
+  `;
+  const row = rows[0] as Parameters<typeof nodeCommentFromRow>[0] | undefined;
+  if (!row) throw new Error("Comment could not be stored.");
+  return nodeCommentFromRow(row);
+}
+
 export interface CloudRevisionSummary {
   id: string;
   version: number;
@@ -2519,6 +2836,66 @@ export async function readCloudRevisionMarkdown(
 }
 
 /**
+ * Storage usage of an account (#380): the UTF-8 bytes of `markdown` of all documents that are not
+ * deleted, in all workspaces the account owns. One aggregate; the workspaces are found through
+ * `bloom_workspaces_owner_idx`, their documents through `bloom_documents_workspace_updated_idx`.
+ * Revisions and the front matter column do not count. 0 without a database.
+ */
+export async function getAccountStorageUsage(userId: string): Promise<number> {
+  if (!isDatabaseConfigured()) return 0;
+  const dbUserId = normalizeUuid(userId);
+  if (!dbUserId) return 0;
+  await ensureMarketSchema();
+
+  const rows = await getSql()`
+    select coalesce(sum(octet_length(d.markdown)), 0)::bigint as used
+    from bloom_workspaces w
+    join bloom_documents d on d.workspace_id = w.id and d.deleted_at is null
+    where w.owner_user_id = ${dbUserId}
+  `;
+  return Number((rows[0] as { used?: string | number } | undefined)?.used ?? 0);
+}
+
+/**
+ * Usage of every account, for the ops report (`db:quota-report`): account id and bytes, no address.
+ * Accounts without documents are listed with 0, so the number of accounts is complete.
+ */
+export async function listAccountStorageUsage(): Promise<Array<{ accountId: string; usedBytes: number }>> {
+  if (!isDatabaseConfigured()) return [];
+  await ensureMarketSchema();
+
+  const rows = await getSql()`
+    select u.id, coalesce(sum(octet_length(d.markdown)), 0)::bigint as used
+    from bloom_users u
+    left join bloom_workspaces w on w.owner_user_id = u.id
+    left join bloom_documents d on d.workspace_id = w.id and d.deleted_at is null
+    group by u.id
+  `;
+  return (rows as unknown as Array<{ id: string; used: string | number }>).map((row) => ({ accountId: row.id, usedBytes: Number(row.used) }));
+}
+
+/** The quota check of `writeCloudDocument` (verification-only path; runtime writes are checked in the sync server). */
+async function assertQuotaAllowsWrite(workspaceId: string, filename: string, markdown: string, limitBytes: number = ACCOUNT_QUOTA_BYTES): Promise<void> {
+  if (!isAccountQuotaEnforced()) return;
+  const newBytes = quotaBytes(markdown);
+  const current = await getSql()`
+    select octet_length(markdown)::bigint as bytes
+    from bloom_documents
+    where workspace_id = ${workspaceId} and lower(filename) = lower(${filename}) and deleted_at is null
+  `;
+  const oldBytes = Number((current[0] as { bytes?: string | number } | undefined)?.bytes ?? 0);
+  if (newBytes <= oldBytes) return;
+  const usage = await getSql()`
+    select coalesce(sum(octet_length(d.markdown)), 0)::bigint as used
+    from bloom_workspaces w
+    join bloom_documents d on d.workspace_id = w.id and d.deleted_at is null
+    where w.owner_user_id = (select owner_user_id from bloom_workspaces where id = ${workspaceId})
+  `;
+  const usedBytes = Number((usage[0] as { used?: string | number } | undefined)?.used ?? 0);
+  if (!decideQuotaWrite({ usedBytes, oldBytes, newBytes, limitBytes }).allowed) throw new AccountQuotaExceededError(usedBytes, limitBytes);
+}
+
+/**
  * Verification-only database primitives used by `scripts/verify-database.ts`.
  * Runtime cloud document mutations must go through the Sync-Server command API;
  * these helpers are intentionally kept for isolated migration/release checks and
@@ -2531,6 +2908,8 @@ export async function writeCloudDocument(input: {
   markdown: string;
   frontmatter: Record<string, unknown>;
   expectedVersion?: number | null;
+  /** Only for tests of the quota (#380): a smaller limit than the 100 MB, used with BLOOMMD_ACCOUNT_QUOTA=1. */
+  quotaLimitBytes?: number;
 }): Promise<CloudDocumentRecord> {
   const dbUserId = normalizeUuid(input.userId);
   if (!dbUserId)
@@ -2538,6 +2917,7 @@ export async function writeCloudDocument(input: {
   const workspace = await getWorkspaceForUser(dbUserId, input.workspaceId);
   if (workspace.role === "viewer")
     throw new Error("This workspace is read-only.");
+  await assertQuotaAllowsWrite(workspace.id, input.filename, input.markdown, input.quotaLimitBytes);
 
   let rows;
   if (input.expectedVersion != null) {
@@ -3360,25 +3740,50 @@ type AuditEventType =
   | "document.share_link.revoked"
   | "mobile_app.connected"
   | "mobile_app.disconnected"
-  | "mobile_app.code_replayed";
+  | "mobile_app.code_replayed"
+  | "trial.extended"
+  | "trial.guard_released"
+  | "trial.exception_granted";
+
+type AuditTargetType =
+  | "access_token"
+  | "auth_token"
+  | "session"
+  | "workspace"
+  | "workspace_invitation"
+  | "workspace_member"
+  | "document"
+  | "workspace_agent"
+  | "agent_task"
+  | "agent_proposal"
+  | "agent_token_proposal"
+  | "share_link"
+  | "account"
+  | "trial_exception";
+
+interface AuditRow {
+  actorUserId: string | null;
+  actorAgentId: string | null;
+  eventType: AuditEventType;
+  targetType?: AuditTargetType;
+  targetId: string | null;
+  details?: Record<string, string>;
+}
+
+/** The one INSERT into bloom_audit_events; `sql` is the client or a transaction. Throws when it fails. */
+async function insertAuditRow(sql: Sql, row: AuditRow) {
+  // sql.json stores an object; JSON.stringify(...)::jsonb would store a JSON string instead.
+  await sql`
+    insert into bloom_audit_events (actor_user_id, actor_agent_id, event_type, target_type, target_id, details)
+    values (${row.actorUserId}, ${row.actorAgentId}, ${row.eventType}, ${row.targetType ?? null}, ${row.targetId}, ${row.details ? sql.json(row.details) : null})
+  `;
+}
 
 async function recordAuditEvent(input: {
   actorUserId?: string;
   actorAgentId?: string;
   eventType: AuditEventType;
-  targetType?:
-    | "access_token"
-    | "auth_token"
-    | "session"
-    | "workspace"
-    | "workspace_invitation"
-    | "workspace_member"
-    | "document"
-    | "workspace_agent"
-    | "agent_task"
-    | "agent_proposal"
-    | "agent_token_proposal"
-    | "share_link";
+  targetType?: AuditTargetType;
   targetId?: string | null;
   details?: Record<string, string>;
 }) {
@@ -3394,12 +3799,7 @@ async function recordAuditEvent(input: {
 
   try {
     await ensureMarketSchema();
-    const sql = getSql();
-    // sql.json stores an object; JSON.stringify(...)::jsonb would store a JSON string instead.
-    await sql`
-      insert into bloom_audit_events (actor_user_id, actor_agent_id, event_type, target_type, target_id, details)
-      values (${actorUserId}, ${actorAgentId}, ${input.eventType}, ${input.targetType ?? null}, ${targetId}, ${input.details ? sql.json(input.details) : null})
-    `;
+    await insertAuditRow(getSql(), { actorUserId, actorAgentId, eventType: input.eventType, targetType: input.targetType, targetId, details: input.details });
     return true;
   } catch {
     console.error("BloomMD security audit event could not be persisted.");
@@ -3955,6 +4355,7 @@ function isUniqueViolation(error: unknown) {
 /**
  * Is there a confirmed account with the same canonical address but another address (#277)? Only
  * confirmed accounts count: an unconfirmed one must not be able to occupy somebody else's address.
+ * An address with a valid exception of the operator command (`db:trial-admin`) has no twin.
  */
 export async function hasConfirmedMailboxTwin(email: string): Promise<boolean> {
   if (!isDatabaseConfigured()) return false;
@@ -3966,9 +4367,24 @@ export async function hasConfirmedMailboxTwin(email: string): Promise<boolean> {
     where email_canonical = ${canonicalEmail(email)}
       and lower(email) <> ${email.trim().toLowerCase()}
       and email_verified_at is not null
+      and not exists (
+        select 1 from bloom_trial_exceptions x
+        where x.email_hash = ${trialExceptionKey(email)} and x.expires_at > now()
+      )
     limit 1
   `;
   return rows.length > 0;
+}
+
+/**
+ * SQL condition (for the row `u` of bloom_users): a valid exception of the operator command exists
+ * for the address of `u`. The key is the same SHA-256 as `trialExceptionKey` in trial-admin.ts.
+ */
+function trialExceptionExists(sql: Sql) {
+  return sql`exists (
+    select 1 from bloom_trial_exceptions x
+    where x.email_hash = encode(sha256(convert_to(lower(btrim(u.email)), 'UTF8')), 'hex') and x.expires_at > now()
+  )`;
 }
 
 /**
@@ -3990,11 +4406,14 @@ export async function markEmailVerified(userId: string): Promise<"ok" | "duplica
       update bloom_users u
       set email_verified_at = coalesce(u.email_verified_at, now()),
         trial_ends_at = coalesce(u.trial_ends_at, coalesce(u.email_verified_at, now()) + (${TRIAL_DAYS} * interval '1 day')),
+        -- An address with a valid exception leaves the mailbox rule (and so the unique index) for good.
+        trial_guarded = u.trial_guarded and not ${trialExceptionExists(getSql())},
         updated_at = now()
       where u.id = ${dbUserId}
         and (
           u.email_verified_at is not null
           or not u.trial_guarded
+          or ${trialExceptionExists(getSql())}
           or not exists (
             select 1 from bloom_users o
             where o.email_canonical = u.email_canonical and o.id <> u.id and o.email_verified_at is not null
@@ -4018,6 +4437,161 @@ export async function markEmailVerified(userId: string): Promise<"ok" | "duplica
     eventType: "email.verified",
   });
   return "ok";
+}
+
+// ---------------------------------------------------------------- operator command for the trial (#277)
+//
+// Only `scripts/trial-admin.ts` calls these three functions: there is no route, no UI, no token for
+// them, so an account can never change its own trial end or its mailbox rule. Each run that changes
+// something writes one audit event in the same transaction (a change without its log line cannot
+// happen): time (created_at), operator and old and new value in `details`, the account id as target,
+// never an address (an exception is logged with the first 12 characters of its key only).
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface TrialAdminOutcome {
+  event: "trial.extended" | "trial.guard_released" | "trial.exception_granted";
+  /** Null for an exception of an address without an account. */
+  accountId: string | null;
+  field: "trial_ends_at" | "trial_guarded" | "exception_valid_until";
+  oldValue: string;
+  newValue: string;
+  /** False: the value was already as requested; nothing is written, not even a log line. */
+  changed: boolean;
+  /** False: dry run, nothing was written. */
+  applied: boolean;
+  /** Reminder claims (15/23 days) given back (or, in a dry run, that would be) so the reminders follow the new end. */
+  remindersReset: number;
+}
+
+const iso = (value: Date | string | null) => (value ? new Date(value).toISOString() : "none");
+
+/** Extends the trial end of an account (`endsAt` absolute or `extendDays` from the later of the old end and now). Null: no such account. */
+export async function adminSetTrialEnd(input: { operator: string; accountId: string; endsAt?: Date; extendDays?: number; now?: Date; apply: boolean }): Promise<TrialAdminOutcome | null> {
+  if (!isDatabaseConfigured()) return null;
+  const accountId = normalizeUuid(input.accountId);
+  if (!accountId) return null;
+  await ensureMarketSchema();
+  const now = input.now ?? new Date();
+
+  return getSql().begin(async (transaction) => {
+    const tx = transaction as unknown as Sql;
+    const rows = await tx`select trial_ends_at from bloom_users where id = ${accountId} for update`;
+    const row = rows[0] as { trial_ends_at: Date | string | null } | undefined;
+    if (!row) return null;
+    const oldEnd = row.trial_ends_at ? new Date(row.trial_ends_at) : null;
+    const newEnd = planTrialEnd({ oldEnd, now, endsAt: input.endsAt, extendDays: input.extendDays });
+    const kinds = reminderKindsToReset(newEnd, now);
+    const claims = kinds.length
+      ? ((await tx`select count(*)::int as n from bloom_trial_reminders where user_id = ${accountId} and kind in ${tx(kinds)}`)[0] as { n: number }).n
+      : 0;
+    const outcome: TrialAdminOutcome = {
+      event: "trial.extended",
+      accountId,
+      field: "trial_ends_at",
+      oldValue: iso(oldEnd),
+      newValue: newEnd.toISOString(),
+      changed: true,
+      applied: input.apply,
+      remindersReset: claims,
+    };
+    if (!input.apply) return outcome;
+
+    await tx`update bloom_users set trial_ends_at = ${newEnd.toISOString()}::timestamptz, updated_at = now() where id = ${accountId}`;
+    if (kinds.length) await tx`delete from bloom_trial_reminders where user_id = ${accountId} and kind in ${tx(kinds)}`;
+    await insertAuditRow(tx, {
+      actorUserId: null,
+      actorAgentId: null,
+      eventType: "trial.extended",
+      targetType: "account",
+      targetId: accountId,
+      details: { operator: input.operator, field: "trial_ends_at", old: outcome.oldValue, new: outcome.newValue, remindersReset: String(claims) },
+    });
+    return outcome;
+  });
+}
+
+/** Takes an existing account out of the mailbox rule (`trial_guarded = false`). Null: no such account. */
+export async function adminReleaseTrialGuard(input: { operator: string; accountId: string; apply: boolean }): Promise<TrialAdminOutcome | null> {
+  if (!isDatabaseConfigured()) return null;
+  const accountId = normalizeUuid(input.accountId);
+  if (!accountId) return null;
+  await ensureMarketSchema();
+
+  return getSql().begin(async (transaction) => {
+    const tx = transaction as unknown as Sql;
+    const rows = await tx`select trial_guarded from bloom_users where id = ${accountId} for update`;
+    const row = rows[0] as { trial_guarded: boolean } | undefined;
+    if (!row) return null;
+    const outcome: TrialAdminOutcome = {
+      event: "trial.guard_released",
+      accountId,
+      field: "trial_guarded",
+      oldValue: String(row.trial_guarded),
+      newValue: "false",
+      changed: row.trial_guarded,
+      applied: input.apply && row.trial_guarded,
+      remindersReset: 0,
+    };
+    if (!input.apply || !row.trial_guarded) return outcome;
+
+    await tx`update bloom_users set trial_guarded = false, updated_at = now() where id = ${accountId}`;
+    await insertAuditRow(tx, {
+      actorUserId: null,
+      actorAgentId: null,
+      eventType: "trial.guard_released",
+      targetType: "account",
+      targetId: accountId,
+      details: { operator: input.operator, field: "trial_guarded", old: "true", new: "false" },
+    });
+    return outcome;
+  });
+}
+
+/**
+ * Allows one more trial account for an exact address: for `validDays` the address has no
+ * "confirmed twin" at sign-up and leaves the mailbox rule when it is confirmed. Stored as the key of
+ * the address (SHA-256), not the address. The audit event targets the account of that address when
+ * it exists already.
+ */
+export async function adminGrantTrialException(input: { operator: string; address: string; validDays: number; now?: Date; apply: boolean }): Promise<TrialAdminOutcome> {
+  if (!isDatabaseConfigured()) throw new Error("DATABASE_URL ist nicht konfiguriert.");
+  await ensureMarketSchema();
+  const now = input.now ?? new Date();
+  const key = trialExceptionKey(input.address);
+  const validUntil = new Date(now.getTime() + input.validDays * DAY_MS);
+
+  return getSql().begin(async (transaction) => {
+    const tx = transaction as unknown as Sql;
+    const previous = (await tx`select expires_at from bloom_trial_exceptions where email_hash = ${key} for update`)[0] as { expires_at: Date | string } | undefined;
+    const account = (await tx`select id from bloom_users where lower(email) = ${input.address.trim().toLowerCase()} limit 1`)[0] as { id: string } | undefined;
+    const outcome: TrialAdminOutcome = {
+      event: "trial.exception_granted",
+      accountId: account?.id ?? null,
+      field: "exception_valid_until",
+      oldValue: iso(previous?.expires_at ?? null),
+      newValue: validUntil.toISOString(),
+      changed: true,
+      applied: input.apply,
+      remindersReset: 0,
+    };
+    if (!input.apply) return outcome;
+
+    await tx`
+      insert into bloom_trial_exceptions (email_hash, created_by, created_at, expires_at)
+      values (${key}, ${input.operator}, ${now.toISOString()}::timestamptz, ${validUntil.toISOString()}::timestamptz)
+      on conflict (email_hash) do update set created_by = excluded.created_by, created_at = excluded.created_at, expires_at = excluded.expires_at
+    `;
+    await insertAuditRow(tx, {
+      actorUserId: null,
+      actorAgentId: null,
+      eventType: "trial.exception_granted",
+      targetType: account ? "account" : "trial_exception",
+      targetId: account?.id ?? null,
+      details: { operator: input.operator, field: "exception_valid_until", old: outcome.oldValue, new: outcome.newValue, key: key.slice(0, 12) },
+    });
+    return outcome;
+  });
 }
 
 export async function updatePasswordForEmail(input: {
@@ -4143,6 +4717,28 @@ export async function getTrialEndsAt(userId: string): Promise<string | null> {
   return endsAt ? new Date(endsAt).toISOString() : null;
 }
 
+/**
+ * Whether the account has an active plan (#378): at least one `bloom_entitlements` row with
+ * `active = true` whose `expires_at` is empty or still ahead of `now` (an end exactly at `now`
+ * counts as over). `recordStripeSubscription` writes the rows: `past_due`, `canceled` and the like
+ * set `active = false`, a cancelled subscription runs out at the end of its period. No particular
+ * feature is checked. False without a database or an account.
+ */
+export async function hasActiveEntitlement(userId: string, now: Date = new Date()): Promise<boolean> {
+  if (!isDatabaseConfigured()) return false;
+  await ensureMarketSchema();
+
+  const rows = await getSql()`
+    select 1
+    from bloom_entitlements
+    where user_id = ${userId}
+      and active = true
+      and (expires_at is null or expires_at > ${now.toISOString()})
+    limit 1
+  `;
+  return rows.length > 0;
+}
+
 export interface TrialReminderCandidate {
   userId: string;
   email: string;
@@ -4157,10 +4753,14 @@ export interface TrialReminderCandidate {
 /**
  * Confirmed accounts whose trial is still running and whose first reminder is due (#274). This is
  * only the coarse selection; `dueTrialReminder` in trial.ts decides which reminder, if any, goes out.
+ * `userId` narrows it to one account (the E2E proof of #274 runs the job against a shared test database).
  */
-export async function listTrialReminderCandidates(now: Date): Promise<TrialReminderCandidate[]> {
+export async function listTrialReminderCandidates(now: Date, options: { userId?: string } = {}): Promise<TrialReminderCandidate[]> {
   if (!isDatabaseConfigured()) return [];
   await ensureMarketSchema();
+
+  const onlyUserId = options.userId ? normalizeUuid(options.userId) : null;
+  if (options.userId && !onlyUserId) return [];
 
   const firstReminderDays = TRIAL_REMINDER_DAYS[TRIAL_REMINDER_KINDS[0]!];
   const rows = await getSql()`
@@ -4176,6 +4776,7 @@ export async function listTrialReminderCandidates(now: Date): Promise<TrialRemin
       and u.trial_ends_at is not null
       and u.trial_ends_at > ${now.toISOString()}::timestamptz
       and u.trial_ends_at - (${TRIAL_DAYS - firstReminderDays} * interval '1 day') <= ${now.toISOString()}::timestamptz
+      ${onlyUserId ? getSql()`and u.id = ${onlyUserId}` : getSql()``}
     order by u.trial_ends_at, u.id
   `;
   return (rows as unknown as Array<{ id: string; email: string; locale: string; trial_ends_at: Date | string; trial_legacy: boolean; claimed: string[] | null }>).map((row) => ({
@@ -4844,9 +5445,10 @@ export async function recordStripeSubscription(
 
 export const AGENT_TOKEN_HISTORY_LIMIT = 300;
 
-function agentAccessOrPropose(value: unknown): AgentAccess {
-  // An unknown value never grants more than a proposal.
-  return AGENT_ACCESS.includes(value as AgentAccess) ? (value as AgentAccess) : "propose";
+function agentAccessOrKein(value: unknown): CloudAccess {
+  // E4 = V2 (#705): without a right of its own an agent has none. A missing row and an unknown value are `kein`;
+  // an explicitly stored `propose` (or read, write) stays what it is.
+  return CLOUD_ACCESS.includes(value as CloudAccess) ? (value as CloudAccess) : "kein";
 }
 
 async function requireWorkspaceOwner(userId: string, workspaceId: string) {
@@ -4856,10 +5458,10 @@ async function requireWorkspaceOwner(userId: string, workspaceId: string) {
 }
 
 /** The rights of an agent token in a workspace, read from the database on every call (no cache). */
-export async function getAgentTokenRights(tokenId: string, workspaceId: string): Promise<AgentAccessConfig> {
+export async function getAgentTokenRights(tokenId: string, workspaceId: string): Promise<CloudAccessConfig> {
   const token = normalizeUuid(tokenId);
   const workspace = normalizeUuid(workspaceId);
-  if (!token || !workspace) return { access: "propose", areas: {} };
+  if (!token || !workspace) return { access: "kein", areas: {} };
   await ensureMarketSchema();
   const sql = getSql();
   const [defaults, areas] = await Promise.all([
@@ -4867,8 +5469,8 @@ export async function getAgentTokenRights(tokenId: string, workspaceId: string):
     sql`select area, access from bloom_agent_token_area_rights where access_token_id = ${token} and workspace_id = ${workspace} order by area_key`,
   ]);
   return {
-    access: agentAccessOrPropose((defaults[0] as { default_access?: string } | undefined)?.default_access),
-    areas: Object.fromEntries((areas as unknown as Array<{ area: string; access: string }>).map((row) => [row.area, agentAccessOrPropose(row.access)])),
+    access: agentAccessOrKein((defaults[0] as { default_access?: string } | undefined)?.default_access),
+    areas: Object.fromEntries((areas as unknown as Array<{ area: string; access: string }>).map((row) => [row.area, agentAccessOrKein(row.access)])),
   };
 }
 
@@ -4882,8 +5484,8 @@ export interface AgentTokenSummary {
   allowShare: boolean;
   expiresAt: string | null;
   lastUsedAt: string | null;
-  rights: AgentAccessConfig;
-  /** The owner has set rights for this token; otherwise it only proposes. */
+  rights: CloudAccessConfig;
+  /** The owner has set rights for this token; otherwise it has none (`kein`). */
   configured: boolean;
 }
 
@@ -4905,9 +5507,9 @@ export async function listAgentTokensForWorkspace(userId: string, workspaceId: s
     sql`select access_token_id, area, access from bloom_agent_token_area_rights where workspace_id = ${workspace.id} order by area_key`,
   ]);
   const defaultByToken = new Map((defaults as unknown as Array<{ access_token_id: string; default_access: string }>).map((row) => [row.access_token_id, row.default_access]));
-  const areasByToken = new Map<string, Record<string, AgentAccess>>();
+  const areasByToken = new Map<string, Record<string, CloudAccess>>();
   for (const row of areas as unknown as Array<{ access_token_id: string; area: string; access: string }>) {
-    areasByToken.set(row.access_token_id, { ...(areasByToken.get(row.access_token_id) ?? {}), [row.area]: agentAccessOrPropose(row.access) });
+    areasByToken.set(row.access_token_id, { ...(areasByToken.get(row.access_token_id) ?? {}), [row.area]: agentAccessOrKein(row.access) });
   }
   return (tokens as unknown as Array<{ id: string; name: string; agent_name: string; scope: string | null; allow_share: boolean | null; expires_at: string | null; last_used_at: string | null; email: string; user_name: string | null }>).map((row) => ({
     tokenId: row.id,
@@ -4919,13 +5521,13 @@ export async function listAgentTokensForWorkspace(userId: string, workspaceId: s
     allowShare: Boolean(row.allow_share),
     expiresAt: row.expires_at,
     lastUsedAt: row.last_used_at,
-    rights: { access: agentAccessOrPropose(defaultByToken.get(row.id)), areas: areasByToken.get(row.id) ?? {} },
+    rights: { access: agentAccessOrKein(defaultByToken.get(row.id)), areas: areasByToken.get(row.id) ?? {} },
     configured: defaultByToken.has(row.id) || areasByToken.has(row.id),
   }));
 }
 
 /** Replaces the rights of an agent token in a workspace; only its owner may. `rights` must be validated. */
-export async function setAgentTokenRights(input: { userId: string; workspaceId: string; tokenId: string; rights: AgentAccessConfig }): Promise<AgentAccessConfig> {
+export async function setAgentTokenRights(input: { userId: string; workspaceId: string; tokenId: string; rights: CloudAccessConfig }): Promise<CloudAccessConfig> {
   const workspace = await requireWorkspaceOwner(input.userId, input.workspaceId);
   const tokenId = normalizeUuid(input.tokenId);
   if (!tokenId) throw new Error("Agent token not found.");
@@ -4939,7 +5541,7 @@ export async function setAgentTokenRights(input: { userId: string; workspaceId: 
     limit 1
   `;
   if (!eligible[0]) throw new Error("Agent token not found.");
-  const areas = Object.entries(input.rights.areas ?? {}).map(([area, access]) => ({ area: normalizeAreaPath(area), access }));
+  const areas = Object.entries(input.rights.areas ?? {}).map(([area, access]) => ({ area: storedAreaName(area, access), access }));
   await sql.begin(async (transaction) => {
     await transaction`
       insert into bloom_agent_token_rights (access_token_id, workspace_id, default_access, updated_by, updated_at)
@@ -4960,7 +5562,7 @@ export async function setAgentTokenRights(input: { userId: string; workspaceId: 
   return getAgentTokenRights(tokenId, workspace.id);
 }
 
-export type AgentTokenChangeEvent = "written" | "proposed" | "approved" | "rejected" | "undone" | "renamed" | "deleted";
+export type AgentTokenChangeEvent = "written" | "proposed" | "approved" | "rejected" | "undone" | "renamed" | "deleted" | "gate_start" | "gate_denied" | "gate_finish";
 
 export interface AgentTokenChangeInput {
   tokenId: string;
@@ -4982,17 +5584,24 @@ export interface AgentTokenChangeInput {
   /** The change created the map: undoing it removes the map. */
   createdMap?: boolean;
   afterVersion?: number | null;
+  /** Extra fields of the entry as a JSON object (a start note: task, access, maps). */
+  details?: Record<string, unknown> | null;
 }
 
 type Sql = ReturnType<typeof getSql>;
 
 async function insertAgentTokenChange(sql: Sql, input: AgentTokenChangeInput): Promise<string> {
+  return (await insertAgentTokenChangeRow(sql, input)).id;
+}
+
+async function insertAgentTokenChangeRow(sql: Sql, input: AgentTokenChangeInput): Promise<{ id: string; createdAt: string }> {
   const rows = await sql`
-    insert into bloom_agent_token_changes (access_token_id, workspace_id, agent_name, event, origin, tool, filename, area, proposal_id, summary, reason, source, reviewer_name, reviewer_user_id, before_markdown, created_map, after_version)
-    values (${input.tokenId}, ${input.workspaceId}, ${input.agentName}, ${input.event}, ${input.origin ?? "agent"}, ${input.tool ?? null}, ${input.filename ?? null}, ${input.area ?? ""}, ${input.proposalId ?? null}, ${input.summary ?? null}, ${input.reason ?? null}, ${input.source ?? null}, ${input.reviewerName ?? null}, ${normalizeUuid(input.reviewerUserId)}, ${input.beforeMarkdown ?? null}, ${input.createdMap ?? false}, ${input.afterVersion ?? null})
-    returning id
+    insert into bloom_agent_token_changes (access_token_id, workspace_id, agent_name, event, origin, tool, filename, area, proposal_id, summary, reason, source, reviewer_name, reviewer_user_id, before_markdown, created_map, after_version, details)
+    values (${input.tokenId}, ${input.workspaceId}, ${input.agentName}, ${input.event}, ${input.origin ?? "agent"}, ${input.tool ?? null}, ${input.filename ?? null}, ${input.area ?? ""}, ${input.proposalId ?? null}, ${input.summary ?? null}, ${input.reason ?? null}, ${input.source ?? null}, ${input.reviewerName ?? null}, ${normalizeUuid(input.reviewerUserId)}, ${input.beforeMarkdown ?? null}, ${input.createdMap ?? false}, ${input.afterVersion ?? null}, ${input.details ? jsonb(input.details) : null})
+    returning id, created_at
   `;
-  const id = (rows[0] as { id?: string } | undefined)?.id;
+  const row = rows[0] as { id?: string; created_at?: string | Date } | undefined;
+  const id = row?.id;
   if (!id) throw new Error("Agent change could not be logged.");
   if (input.beforeMarkdown != null) {
     // Only the newest changes keep their old state for undo.
@@ -5005,13 +5614,73 @@ async function insertAgentTokenChange(sql: Sql, input: AgentTokenChangeInput): P
       )
     `;
   }
-  return id;
+  return { id, createdAt: new Date(row?.created_at ?? Date.now()).toISOString() };
 }
 
 /** Writes one entry to the change log of an agent token and returns its id (the change id for undo). */
 export async function recordAgentTokenChange(input: AgentTokenChangeInput): Promise<string> {
   await ensureMarketSchema();
   return insertAgentTokenChange(getSql(), input);
+}
+
+/**
+ * Writes a gate event of an agent token (`gate_start`: the start note of `agent gate start`;
+ * `gate_denied`: a refused start; `gate_finish`: the finish note of `agent gate finish`) and returns its
+ * id (the start or finish id) and creation time. `summary` is the one line the log shows (default: the task).
+ */
+export async function recordAgentGateEvent(input: { tokenId: string; workspaceId: string; agentName: string; event: "gate_start" | "gate_denied" | "gate_finish"; area: string; task: string; summary?: string; details: Record<string, unknown> }): Promise<{ id: string; createdAt: string }> {
+  await ensureMarketSchema();
+  return insertAgentTokenChangeRow(getSql(), {
+    tokenId: input.tokenId,
+    workspaceId: input.workspaceId,
+    agentName: input.agentName,
+    event: input.event,
+    origin: "agent",
+    tool: input.event === "gate_finish" ? "agent gate finish" : "agent gate start",
+    area: input.area,
+    summary: (input.summary ?? input.task).slice(0, 1000),
+    details: { task: input.task, ...input.details },
+  });
+}
+
+/** A map an agent token wrote or proposed, as `agent gate finish` reads it from the log. */
+export interface AgentGateChange {
+  event: "written" | "proposed";
+  filename: string;
+  area: string;
+  proposalId: string | null;
+  /** The proposed document of a proposal (any status); null for a direct write. */
+  proposedMarkdown: string | null;
+  createdAt: string;
+}
+
+/**
+ * What an agent token wrote or proposed since `since` (a start note's time), oldest first: the maps
+ * `agent gate finish` judges. A write that was undone does not count. At most 500 entries.
+ */
+export async function listAgentGateChanges(input: { workspaceId: string; tokenId: string; since: string }): Promise<AgentGateChange[]> {
+  const workspaceId = normalizeUuid(input.workspaceId);
+  const tokenId = normalizeUuid(input.tokenId);
+  if (!workspaceId || !tokenId) return [];
+  await ensureMarketSchema();
+  const rows = await getSql()`
+    select c.event, c.filename, c.area, c.proposal_id, c.created_at, p.proposed_markdown
+    from bloom_agent_token_changes c
+    left join bloom_agent_token_proposals p on p.id = c.proposal_id and p.workspace_id = c.workspace_id
+    where c.workspace_id = ${workspaceId} and c.access_token_id = ${tokenId}
+      and c.event in ('written', 'proposed') and c.filename is not null and c.undone_at is null
+      and c.created_at >= ${input.since}::timestamptz
+    order by c.created_at, c.id
+    limit 500
+  `;
+  return (rows as unknown as Array<{ event: "written" | "proposed"; filename: string; area: string; proposal_id: string | null; created_at: string | Date; proposed_markdown: string | null }>).map((row) => ({
+    event: row.event,
+    filename: row.filename,
+    area: row.area,
+    proposalId: row.proposal_id,
+    proposedMarkdown: row.proposed_markdown,
+    createdAt: new Date(row.created_at).toISOString(),
+  }));
 }
 
 export interface AgentTokenChangeRecord {
@@ -5033,6 +5702,8 @@ export interface AgentTokenChangeRecord {
   undoable: boolean;
   undoneAt: string | null;
   createdAt: string;
+  /** Extra fields of the entry (a start note: task, access, maps); null for the other events. */
+  details: Record<string, unknown> | null;
 }
 
 interface AgentTokenChangeRow {
@@ -5052,6 +5723,7 @@ interface AgentTokenChangeRow {
   after_version: string | number | null;
   undone_at: string | null;
   created_at: string;
+  details?: unknown;
   undoable?: boolean;
   before_markdown?: string | null;
   created_map?: boolean;
@@ -5076,6 +5748,7 @@ function agentTokenChangeFromRow(row: AgentTokenChangeRow): AgentTokenChangeReco
     undoable: Boolean(row.undoable),
     undoneAt: row.undone_at,
     createdAt: row.created_at,
+    details: row.details == null ? null : (readJsonb(row.details, null) as Record<string, unknown> | null),
   };
 }
 
@@ -5092,7 +5765,7 @@ export async function listAgentTokenChanges(input: { workspaceId: string; userId
   if (!workspaceId || (input.tokenId && !tokenId)) return [];
   const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
   const rows = await getSql()`
-    select id, access_token_id, agent_name, event, origin, tool, filename, area, proposal_id, summary, reason, source, reviewer_name, after_version, undone_at, created_at,
+    select id, access_token_id, agent_name, event, origin, tool, filename, area, proposal_id, summary, reason, source, reviewer_name, after_version, undone_at, created_at, details,
       (undone_at is null and event in ('written', 'approved') and (before_markdown is not null or created_map)) as undoable
     from bloom_agent_token_changes
     where workspace_id = ${workspaceId} and (${tokenId}::uuid is null or access_token_id = ${tokenId})
@@ -5100,6 +5773,28 @@ export async function listAgentTokenChanges(input: { workspaceId: string; userId
     limit ${limit}
   `;
   return (rows as unknown as AgentTokenChangeRow[]).map(agentTokenChangeFromRow);
+}
+
+/**
+ * The newest start note (`gate_start`) of an agent token for a task, or null: the lookup `gate finish`
+ * (W9-6) uses, which refuses without a start note of the same agent token and task. The task must match
+ * exactly (after trimming); a refused start (`gate_denied`) is no start note.
+ */
+export async function findAgentGateStart(input: { workspaceId: string; tokenId: string; task: string }): Promise<AgentTokenChangeRecord | null> {
+  const workspaceId = normalizeUuid(input.workspaceId);
+  const tokenId = normalizeUuid(input.tokenId);
+  const task = input.task.trim();
+  if (!workspaceId || !tokenId || !task) return null;
+  await ensureMarketSchema();
+  const rows = await getSql()`
+    select id, access_token_id, agent_name, event, origin, tool, filename, area, proposal_id, summary, reason, source, reviewer_name, after_version, undone_at, created_at, details, false as undoable
+    from bloom_agent_token_changes
+    where workspace_id = ${workspaceId} and access_token_id = ${tokenId} and event = 'gate_start' and details->>'task' = ${task}
+    order by created_at desc, id
+    limit 1
+  `;
+  const row = rows[0] as unknown as AgentTokenChangeRow | undefined;
+  return row ? agentTokenChangeFromRow(row) : null;
 }
 
 /** One change with the state before it, for undo. */
@@ -5158,6 +5853,8 @@ export interface AgentTokenProposalRecord {
   reason: string | null;
   source: string | null;
   status: "pending" | "approved" | "rejected" | "stale";
+  /** The right an agent asked for with an area request (`tool` = bloommd_propose_area); null for proposals of maps. */
+  requestedAccess?: "read" | "propose" | "write" | null;
   reviewerName: string | null;
   reviewReason: string | null;
   reviewedAt: string | null;
@@ -5178,6 +5875,7 @@ interface AgentTokenProposalRow {
   reason: string | null;
   source: string | null;
   status: AgentTokenProposalRecord["status"];
+  requested_access: AgentTokenProposalRecord["requestedAccess"];
   reviewer_name: string | null;
   review_reason: string | null;
   reviewed_at: string | null;
@@ -5199,6 +5897,7 @@ function agentTokenProposalFromRow(row: AgentTokenProposalRow): AgentTokenPropos
     reason: row.reason,
     source: row.source,
     status: row.status,
+    requestedAccess: row.requested_access ?? null,
     reviewerName: row.reviewer_name,
     reviewReason: row.review_reason,
     reviewedAt: row.reviewed_at,
@@ -5219,12 +5918,14 @@ export async function createAgentTokenProposal(input: {
   summary: string;
   reason?: string | null;
   source?: string | null;
+  /** Only for an area request: the right the agent asks for. */
+  requestedAccess?: AgentTokenProposalRecord["requestedAccess"];
 }): Promise<string> {
   await ensureMarketSchema();
   const id = await getSql().begin(async (transaction) => {
     const rows = await transaction`
-      insert into bloom_agent_token_proposals (access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source)
-      values (${input.tokenId}, ${input.workspaceId}, ${input.agentName}, ${input.tool}, ${input.filename}, ${input.area}, ${input.baseVersion}, ${input.markdown}, ${input.summary}, ${input.reason ?? null}, ${input.source ?? null})
+      insert into bloom_agent_token_proposals (access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, requested_access)
+      values (${input.tokenId}, ${input.workspaceId}, ${input.agentName}, ${input.tool}, ${input.filename}, ${input.area}, ${input.baseVersion}, ${input.markdown}, ${input.summary}, ${input.reason ?? null}, ${input.source ?? null}, ${input.requestedAccess ?? null})
       returning id
     `;
     const proposalId = (rows[0] as { id?: string } | undefined)?.id;
@@ -5242,7 +5943,7 @@ export async function listAgentTokenProposals(input: { userId: string; workspace
   const status = input.status ?? "pending";
   const limit = Math.max(1, Math.min(100, Math.floor(input.limit ?? 50)));
   const rows = await getSql()`
-    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, reviewer_name, review_reason, reviewed_at, created_at
+    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, requested_access, reviewer_name, review_reason, reviewed_at, created_at
     from bloom_agent_token_proposals
     where workspace_id = ${workspace.id} and (${status} = 'all' or status = ${status})
     order by created_at desc
@@ -5251,12 +5952,60 @@ export async function listAgentTokenProposals(input: { userId: string; workspace
   return (rows as unknown as AgentTokenProposalRow[]).map(agentTokenProposalFromRow);
 }
 
+/**
+ * The open proposals of ONE token (#1298), for the agent itself: the token id and the workspace bind the query, so an
+ * agent never sees a proposal of another token, also not in the same area. Needs no owner. Newest first; with
+ * `includeAreaRequests` the requests for an area come along (they change no map).
+ */
+export async function listOwnPendingAgentProposals(input: { tokenId: string; workspaceId: string; includeAreaRequests?: boolean; limit?: number }): Promise<AgentTokenProposalRecord[]> {
+  const token = normalizeUuid(input.tokenId);
+  const workspace = normalizeUuid(input.workspaceId);
+  if (!token || !workspace) return [];
+  await ensureMarketSchema();
+  const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 100)));
+  const includeAreaRequests = input.includeAreaRequests === true;
+  const rows = await getSql()`
+    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, requested_access, reviewer_name, review_reason, reviewed_at, created_at
+    from bloom_agent_token_proposals
+    where access_token_id = ${token} and workspace_id = ${workspace} and status = 'pending' and (${includeAreaRequests} or tool <> ${AREA_REQUEST_TOOL})
+    order by created_at desc
+    limit ${limit}
+  `;
+  return (rows as unknown as AgentTokenProposalRow[]).map(agentTokenProposalFromRow);
+}
+
+/** The number of open proposals of a workspace, area requests included: the same entries as the owner's list "Offene Vorschläge", for the badge (#1298). */
+export async function countPendingAgentProposals(input: { userId: string; workspaceId: string }): Promise<number> {
+  const workspace = await requireWorkspaceOwner(input.userId, input.workspaceId);
+  const rows = await getSql()`
+    select count(*)::int as n from bloom_agent_token_proposals where workspace_id = ${workspace.id} and status = 'pending'
+  `;
+  return Number((rows[0] as { n?: number } | undefined)?.n ?? 0);
+}
+
+/**
+ * The pending area request of a token for an area, if any (the same spelling counts): a second ask is not stored again.
+ * Called with the rights of the token itself, so it needs no owner.
+ */
+export async function findPendingAgentAreaRequest(input: { tokenId: string; workspaceId: string; areaKey: string; tool: string }): Promise<string | null> {
+  const token = normalizeUuid(input.tokenId);
+  const workspace = normalizeUuid(input.workspaceId);
+  if (!token || !workspace) return null;
+  await ensureMarketSchema();
+  const rows = await getSql()`
+    select id, area from bloom_agent_token_proposals
+    where access_token_id = ${token} and workspace_id = ${workspace} and tool = ${input.tool} and status = 'pending'
+  `;
+  const match = (rows as unknown as Array<{ id: string; area: string }>).find((row) => areaKey(row.area) === input.areaKey);
+  return match?.id ?? null;
+}
+
 export async function getAgentTokenProposal(input: { userId: string; workspaceId: string; proposalId: string }): Promise<AgentTokenProposalRecord> {
   const workspace = await requireWorkspaceOwner(input.userId, input.workspaceId);
   const id = normalizeUuid(input.proposalId);
   if (!id) throw new Error("Invalid agent proposal.");
   const rows = await getSql()`
-    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, reviewer_name, review_reason, reviewed_at, created_at
+    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, requested_access, reviewer_name, review_reason, reviewed_at, created_at
     from bloom_agent_token_proposals
     where id = ${id} and workspace_id = ${workspace.id} and status = 'pending'
     limit 1

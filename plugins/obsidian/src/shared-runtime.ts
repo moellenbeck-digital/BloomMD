@@ -1,9 +1,8 @@
 /**
  * Optional collaboration runtime for the Obsidian plugin.
  *
- * It is emitted as `shared-runtime.js` and loaded only when a user explicitly shares a note or
- * restores an existing shared binding. Keeping Yjs and its WebSocket protocol out of `main.js`
- * preserves the normal local-only plugin's release-size budget.
+ * Bundled into main.js, with initialization deferred until sharing is requested. Community
+ * installations download only main.js, manifest.json and styles.css, so this must not be external.
  */
 import "./structured-clone-fallback";
 

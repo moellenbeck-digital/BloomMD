@@ -9,6 +9,7 @@ import {
   isHexColor,
   mixColors,
   normalizeHex,
+  onAccentColor,
   parseStoredCustomTheme,
   relativeLuminance,
   serializeCustomTheme,
@@ -150,6 +151,48 @@ describe("derived tokens", () => {
     const dark = deriveCustomTokens({ name: "x", base: "dark", accent: "#7AB2FF" });
     expect(relativeLuminance(dark["--color-surface-raised"])).toBeGreaterThan(relativeLuminance(dark["--color-surface"]));
     expect(relativeLuminance(dark["--color-surface-sunken"])).toBeLessThan(relativeLuminance(dark["--color-surface"]));
+  });
+});
+
+describe("accent fill tokens (#328)", () => {
+  test("--color-bloom-strong is the accent of every preset", () => {
+    for (const { theme } of THEME_PRESETS) {
+      expect(deriveCustomTokens(theme)["--color-bloom-strong"]).toBe(theme.accent);
+    }
+  });
+
+  test("the three new tokens are part of the custom token list", () => {
+    for (const name of ["--color-bloom-strong", "--color-bloom-strong-edit", "--color-on-bloom"]) {
+      expect(CUSTOM_TOKEN_NAMES as readonly string[]).toContain(name);
+    }
+  });
+
+  test("text on the accent is at least 4.5:1 for every preset, also on the edit field", () => {
+    for (const { id, theme } of THEME_PRESETS) {
+      const tokens = deriveCustomTokens(theme);
+      const on = tokens["--color-on-bloom"];
+      expect([id, "fill", contrastRatio(on, tokens["--color-bloom-strong"]) >= 4.5]).toEqual([id, "fill", true]);
+      expect([id, "edit", contrastRatio(on, tokens["--color-bloom-strong-edit"]) >= 4.5]).toEqual([id, "edit", true]);
+    }
+  });
+
+  test("light accents get dark text, dark accents white text", () => {
+    const byId = (id: string) => deriveCustomTokens(THEME_PRESETS.find((preset) => preset.id === id)!.theme);
+    expect(byId("midnight")["--color-on-bloom"]).not.toBe("#FFFFFF");
+    expect(byId("graphite")["--color-on-bloom"]).not.toBe("#FFFFFF");
+    for (const id of ["ocean", "forest", "sepia"]) expect(byId(id)["--color-on-bloom"]).toBe("#FFFFFF");
+  });
+
+  test("onAccentColor reaches AA for any accent, including mid-tones where neither white nor the default ink does", () => {
+    const samples = ["#000000", "#FFFFFF", "#FF6B35", "#7AB2FF", "#FF9F6B", "#808080", "#767676", "#959595", "#00AA55", "#C0392B"];
+    for (const accent of samples) expect([accent, contrastRatio(onAccentColor(accent), accent) >= 4.5]).toEqual([accent, true]);
+  });
+
+  test("edit field also reaches AA for arbitrary accents", () => {
+    for (const accent of ["#808080", "#959595", "#FF6B35", "#00AA55", "#767676"]) {
+      const tokens = deriveCustomTokens({ name: "x", base: "light", accent });
+      expect([accent, contrastRatio(tokens["--color-on-bloom"], tokens["--color-bloom-strong-edit"]) >= 4.5]).toEqual([accent, true]);
+    }
   });
 });
 

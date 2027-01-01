@@ -13,9 +13,9 @@ where applicable.
 
 The separately released Obsidian plugin uses
 [ELv2](../plugins/obsidian/LICENSE) from its next public release. Published plugin
-versions through `0.5.12` remain MIT licensed. Its public mirror is generated from
+versions up to and including `0.8.2` remain MIT licensed (MIT bis einschließlich `0.8.2`). Its public mirror is generated from
 `plugins/obsidian` and includes Core and Ink snapshots under the same ELv2 terms.
-Both license texts accompany future plugin release snapshots.
+Both license texts (`LICENSE` and `LICENSE-MIT-legacy`) accompany future plugin release snapshots.
 
 ## Data transmission to the BloomMD operator
 

@@ -141,6 +141,17 @@ describe("node panel: privacy-aware website preview", () => {
     await flush();
   }
 
+  test("an unresolved connection is visible and remains intact while its source is edited", async () => {
+    await open({});
+    await act(async () => {
+      useMindMapStore.getState().updateNodeMetadata(selectedId(), { kind: "topic", relations: [{ target: "missing-target", label: "needs" }] });
+    });
+    expect(query("unresolved-node-references")?.textContent).toContain("1 Verknüpfung(en) ungeklärt");
+    expect(query("unresolved-node-references")?.getAttribute("role")).toBe("status");
+    await act(async () => useMindMapStore.getState().updateNodeContent(selectedId(), "Edited body."));
+    expect(useMindMapStore.getState().document?.nodes.get(selectedId())?.metadata?.relations).toEqual([{ target: "missing-target", label: "needs" }]);
+  });
+
   test("@t91 the disclosure names the full URL and host, follows the field, and is absent without a URL", async () => {
     await open({});
     expect(query("node-preview-disclosure")).toBeNull();

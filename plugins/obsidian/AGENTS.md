@@ -17,7 +17,7 @@
 - The monorepo uses React 19. The public standalone release is packaged with React 18.3 to retain
   the reviewed Obsidian release behavior.
 - `main.js` does not bundle React at all: the `build` script aliases `react` and `react-dom` (and
-  their `jsx-runtime`/`client` subpaths) to `preact/compat`, which saves ~180 KB of the 600 KiB
+  their `jsx-runtime`/`client` subpaths) to `preact/compat`, which saves ~180 KB of the 850 KiB
   release budget. The code is still written and typechecked against `@types/react`; the plugin
   tests preload `scripts/test-preact.ts` so rendering tests use the same renderer that ships. Avoid
   React-19-only APIs that preact/compat 10 lacks (`use`, `useActionState`, `useOptimistic`, `ref`
@@ -38,7 +38,7 @@ scripts/sync-obsidian-repo.sh --check <path-to-bloommd-obsidian>
 The sync creates the standalone `src/markdown-document.ts` and `src/core-types.ts` snapshots and
 `MIRROR.json`. The latter records the plugin version, canonical Git-SHA, Core SHA-256 hashes, and a
 hash of the exact static public release snapshot verified before publication.
-The public checkout generates `bun.lock`, `main.js`, `shared-runtime.js`, `styles.css`, and `release/<version>/` during
+The public checkout generates `bun.lock`, `main.js`, `styles.css`, and `release/<version>/` during
 release; these generated artifacts are not part of the monorepo source.
 
 Run `bun run typecheck`, `bun run test`, `bun run build`, and `bun run release:verify` before a

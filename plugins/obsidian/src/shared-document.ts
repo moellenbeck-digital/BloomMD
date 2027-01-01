@@ -5,7 +5,7 @@ import {
   documentToYDoc,
   hashSharedDocumentMarkdown,
   parseFile,
-  serializeToMarkdown,
+  serializeForTransport,
   transitionSharedDocumentState,
   yDocToDocument,
   type SharedDocumentBinding,
@@ -197,7 +197,7 @@ export class ObsidianSharedDocumentSession {
     if (this.disposed || origin === OBSIDIAN_LOCAL_FILE_ORIGIN) return;
     const document = yDocToDocument(this.yDoc);
     if (document.nodes.size === 0) return;
-    const markdown = serializeToMarkdown(document);
+    const markdown = serializeForTransport(document);
     void this.mirror.applyRemoteMarkdown(markdown, this.mirror.getBinding().lastKnownCloudVersion)
       .catch((error: unknown) => console.error("BloomMD: failed to mirror remote shared Markdown", error));
   };

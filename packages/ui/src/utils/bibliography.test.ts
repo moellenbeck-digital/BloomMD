@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseFile, type MindMapListEntry } from "@bloommd/core/browser";
-import { bibliographyFilename, bibliographyForDocument } from "./bibliography";
+import { bibliographyFilename, bibliographyForDocument, bibliographyForWorkspace } from "./bibliography";
 
 const root = parseFile(
   "review.md",
@@ -36,5 +36,22 @@ describe("bibliographyForDocument", () => {
   test("names the export files after the map", () => {
     expect(bibliographyFilename(root, "bib")).toBe("Review-2024-literatur.bib");
     expect(bibliographyFilename(root, "md")).toBe("Review-2024-literatur.md");
+  });
+});
+
+describe("bibliographyForWorkspace (folder opened from disk, #5)", () => {
+  const fm = (key: string, title: string) => `---\ntitle: ${title}\nid: ${title}\ncitekey: ${key}\nauthor: A, B\nyear: 2019\n---\n# ${title}\n`;
+  const main = parseFile("hauptwerk.md", "---\ntitle: Hauptwerk\nid: hw\ncitekey: mueller2021\nauthor: M, A\nyear: 2021\n---\n# Hauptwerk\n\nSiehe [[lit-b.md]] und [[lit-c.md]] und nochmal [[lit-b.md]].\n");
+  const files = [
+    { path: "hauptwerk.md", markdown: "" },
+    { path: "lit-b.md", markdown: fm("abel2019", "Abels Buch") },
+    { path: "lit-c.md", markdown: fm("abel2019", "Abels Buch") },
+    { path: "lit-d.md", markdown: fm("unverlinkt1999", "Unverlinkt") },
+  ];
+
+  test("follows [[…md]] links inside the folder: sorted, each key once, unlinked maps left out", () => {
+    const result = bibliographyForWorkspace(main, files);
+    expect(result.entries.map((item) => item.citekey)).toEqual(["abel2019", "mueller2021"]);
+    expect(result.skipped).toEqual([]);
   });
 });

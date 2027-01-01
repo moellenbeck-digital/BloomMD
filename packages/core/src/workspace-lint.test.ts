@@ -172,6 +172,13 @@ describe("PDF link findings", () => {
     expect(result.summary.errors).toBe(0);
   });
 
+  test("a missing PDF is reported exactly once, with the file and the link as written (#5)", () => {
+    const md = "# Quelle\n\n[[papers/smith.pdf#page=3]]\n\n[[gibtsnicht.pdf#page=2]]\n\n[[nachbar.md]]\n[[nachbar.md#n-ziel|Ziel]]\n";
+    const result = lintWorkspace(filesOf({ "quelle.md": md, "nachbar.md": "# Nachbar\n\n## Ziel\n" }), { resources: ["papers/smith.pdf"] });
+    const messages = result.findings.map((finding) => finding.message);
+    expect(messages).toEqual(["PDF-Datei nicht im Workspace: gibtsnicht.pdf ([[gibtsnicht.pdf#page=2]])"]);
+  });
+
   test("a PDF link is never a broken link or a duplicate anchor", () => {
     const result = lintWorkspace(filesOf({ "a.md": "[[x.pdf#page=1]]\n[[x.pdf#page=1]]\n" }), { resources: ["x.pdf"] });
     expect(result.findings).toEqual([]);

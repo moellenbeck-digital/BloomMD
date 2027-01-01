@@ -6,6 +6,8 @@ export interface DesktopE2EOptions {
   localDir?: string;
   logPath?: string;
   statePath?: string;
+  /** Test aid: every local save fails (`--e2e-fail-save` / BLOOMMD_E2E_FAIL_SAVE=1), to reach the close-time error dialog. */
+  failSave?: boolean;
 }
 
 export interface DesktopArgs {
@@ -47,6 +49,7 @@ export function parseDesktopArgs(argv: string[], env: Record<string, string | un
   let localDir = resolveOptionalPath(env.BLOOMMD_E2E_DIR, cwd);
   let logPath = resolveOptionalPath(env.BLOOMMD_E2E_LOG, cwd);
   let statePath = resolveOptionalPath(env.BLOOMMD_E2E_STATE, cwd);
+  let failSave = envEnabled(env.BLOOMMD_E2E_FAIL_SAVE);
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -54,6 +57,10 @@ export function parseDesktopArgs(argv: string[], env: Record<string, string | un
 
     if (arg === "--e2e") {
       e2eEnabled = true;
+      continue;
+    }
+    if (arg === "--e2e-fail-save") {
+      failSave = true;
       continue;
     }
 
@@ -88,6 +95,8 @@ export function parseDesktopArgs(argv: string[], env: Record<string, string | un
     localDir,
     logPath,
     statePath,
+    // Only meaningful in E2E mode: a stray variable must never make a normal launch lose saves.
+    failSave: failSave && (e2eEnabled || Boolean(localDir || logPath || statePath)),
   };
 
   return { cliTargetArg, e2e };

@@ -217,6 +217,6 @@ Markdown visualisieren** wählen.
 
 ## Wenn nichts davon passt
 
-Nutze den Feedback-Button in der App; ein Screenshot ist Pflicht. Ist die App nicht erreichbar,
+Nutze den Feedback-Button in der App; ein Screenshot hilft. Ist die App nicht erreichbar,
 schreibe an `feedback@bloommd.io` mit Version, Wortlaut der Meldung und den Schritten bis zum Fehler.
 Lade keine privaten Markdown-Inhalte, Zugangsdaten oder personenbezogenen Daten Dritter hoch.

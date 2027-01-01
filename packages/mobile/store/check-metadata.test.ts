@@ -12,12 +12,17 @@ describe("store metadata", () => {
     expect(checkStoreMetadata(import.meta.dir)).toEqual([]);
   });
 
-  test("the support URLs point at the iPad help page, which exists in German and English", () => {
+  // Apple opens the support URL during review, so it must not be a draft page (answers 404, #949).
+  test("the support URLs point at a published help page with a contact address, in German and English", () => {
     const text = (path: string) => readFileSync(join(import.meta.dir, path), "utf8").trim();
-    expect(text("ios/metadata/de-DE/support_url.txt")).toBe("https://bloommd.io/docs/ipad");
-    expect(text("ios/metadata/en-US/support_url.txt")).toBe("https://bloommd.io/docs/ipad?lang=en");
+    expect(text("ios/metadata/de-DE/support_url.txt")).toBe("https://bloommd.io/docs/fehlerbehebung");
+    expect(text("ios/metadata/en-US/support_url.txt")).toBe("https://bloommd.io/docs/fehlerbehebung?lang=en");
     const docs = join(import.meta.dir, "../../../apps/marketing/content/docs");
-    for (const file of ["ipad.md", "ipad-en.md"]) expect(existsSync(join(docs, file))).toBe(true);
+    for (const file of ["fehlerbehebung.md", "fehlerbehebung-en.md"]) {
+      const page = readFileSync(join(docs, file), "utf8");
+      expect(page).not.toMatch(/^draft:\s*true/m);
+      expect(page).toContain("feedback@bloommd.io");
+    }
   });
 
   test("the documents the README names exist, and the review notes carry placeholders, not credentials", () => {

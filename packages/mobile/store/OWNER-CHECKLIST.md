@@ -30,9 +30,10 @@ Der Pull Request ändert Texte und Seiten, **deployt aber nichts**.
 
 - [ ] **Hilfeseite `docs/ipad`:** Liegt als `apps/marketing/content/docs/ipad.md` und `ipad-en.md`
   mit `draft: true`, damit sie erst mit dem Release live geht (wie `android.md`). Zum Freischalten
-  `draft: true` in beiden Dateien entfernen, deployen und prüfen:
-  `https://bloommd.io/docs/ipad` und `https://bloommd.io/docs/ipad?lang=en`. Kontaktadresse darin:
-  `feedback@bloommd.io` (steht schon auf den Seiten Desktop, Web und Download).
+  `draft: true` in beiden Dateien entfernen, deployen und prüfen, dass die Seite in beiden Sprachen
+  lädt. Kontaktadresse darin: `feedback@bloommd.io` (steht schon auf den Seiten Desktop, Web und
+  Download). Solange die Seite ein Entwurf ist, zeigt die Support-URL auf die veröffentlichte
+  Fehlerbehebung (Abschnitt 5.2); nach dem Freischalten kann sie auf die iPad-Seite wechseln.
 - [ ] **Datenschutzerklärung:** `apps/marketing/src/app/datenschutz/page.tsx` hat jetzt Abschnitte
   für die App, Share-Links und Workspace-Agenten (DE/EN), `LEGAL_STATUS` ist „4. November 2026“.
   **Juristische Prüfung und deine Freigabe vor dem Deployment.** Offen im Text: Hosting-Anbieter und
@@ -121,7 +122,7 @@ von Hand aus den Dateien kopieren:
 | Werbetext (≤ 170) | `promotional_text.txt` |
 | Beschreibung (≤ 4000) | `description.txt` |
 | Schlüsselwörter (≤ 100) | `keywords.txt` |
-| Support-URL | `support_url.txt` → `https://bloommd.io/docs/ipad` (EN: `?lang=en`) |
+| Support-URL | `support_url.txt` → `https://bloommd.io/docs/fehlerbehebung` (EN: `?lang=en`) |
 | Marketing-URL | `marketing_url.txt` |
 | Datenschutz-URL | `privacy_url.txt` → `https://bloommd.io/datenschutz` (EN: `?lang=en`) |
 | Neue Funktionen | `release_notes.txt` (bei der ersten Version zeigt Apple das Feld nicht) |

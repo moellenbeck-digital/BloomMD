@@ -4,7 +4,8 @@
  * sides: the agent asks for its own rights and log, the workspace owner (command line with a
  * personal token) sets rights, reviews proposals and undoes changes.
  */
-import type { AgentAccessConfig } from "@bloommd/core/agent-ledger";
+import type { GateFinishEvaluation } from "@bloommd/core/agent-gate-finish";
+import type { CloudAccessConfig } from "@bloommd/core/agent-ledger";
 
 export interface CloudOptions {
   url: string;
@@ -34,9 +35,15 @@ export async function cloudRequest(options: CloudOptions, path: string, init: Re
   });
 }
 
+export const TOKEN_REFUSED_MESSAGE =
+  "BloomMD hat das Zugriffstoken abgelehnt (401): Es ist widerrufen, abgelaufen oder falsch. Neues Token im Konto unter „Desktop- und Agenten-Zugriff“ erstellen und in BLOOMMD_TOKEN setzen. · " +
+  "BloomMD refused the access token (401): it is revoked, expired or wrong. Create a new one under “Desktop and agent access” in your account and set it in BLOOMMD_TOKEN.";
+
 /** The JSON body of a response; a refusal becomes a `CloudAgentError` with the server's message. */
 export async function cloudJson<T>(response: Response, fallback: string): Promise<T> {
   const body = (await response.json().catch(() => ({}))) as T & { error?: string; code?: string };
+  // A bare "Unauthorized" does not say what to do (#838).
+  if (response.status === 401) throw new CloudAgentError(TOKEN_REFUSED_MESSAGE, 401);
   if (!response.ok) {
     const { error, code, ...details } = body as { error?: string; code?: string } & Record<string, unknown>;
     throw new CloudAgentError(error ?? `${fallback} (${response.status}).`, response.status, code, details);
@@ -50,13 +57,17 @@ export interface CloudAgentToken {
   agentName: string;
   userEmail: string;
   scope: "read" | "write";
-  rights: AgentAccessConfig;
+  rights: CloudAccessConfig;
   /** Rights were set explicitly (browser or CLI); otherwise the agent only proposes. */
   configured: boolean;
 }
 
 export interface CloudProposal {
   id: string;
+  /** `area` for a request of an agent for an area (#1297), else `map`. */
+  kind?: "map" | "area";
+  /** The right an agent asked for in an area request. */
+  requestedAccess?: "read" | "propose" | "write" | null;
   tokenId: string;
   agentName: string;
   tool: string;
@@ -72,6 +83,25 @@ export interface CloudProposal {
   /** The map changed since the proposal was made. */
   stale: boolean;
   changes: Array<{ mark: "+" | "-" | "~"; id: string; title: string; level: number }>;
+}
+
+/** An open proposal of the calling agent token (`GET /api/mindmaps/agent-access/proposals`, #1298); only the token's own. */
+export interface CloudOwnProposal {
+  id: string;
+  kind: "map" | "area";
+  proposed: true;
+  status: "pending";
+  /** "nicht freigegeben": waits for the owner. */
+  notice: string;
+  filename: string | null;
+  area: string;
+  tool: string;
+  summary: string;
+  reason: string | null;
+  requestedAccess?: "read" | "propose" | "write" | null;
+  /** True when the proposal changes a map that is released already (the released text stays what it is until the review). */
+  updatesExistingMap?: boolean;
+  createdAt: string;
 }
 
 export interface CloudChange {
@@ -91,6 +121,33 @@ export interface CloudChange {
   undoable: boolean;
   undoneAt: string | null;
   createdAt: string;
+  /** Extra fields of an entry (a start note: task, access, maps). */
+  details?: Record<string, unknown> | null;
+}
+
+/** What the server answers for a gate start (the start note is stored; the id is the start id). */
+export interface CloudGateStart {
+  startId: string;
+  agent: string;
+  access: "read" | "propose" | "write";
+  at: string;
+}
+
+/** What the server answers for an area request (`bloommd_propose_area`, #1297); no right has changed. */
+export interface CloudAreaRequest {
+  status: "requested" | "already_requested" | "already_allowed";
+  area: string;
+  proposalId?: string;
+  access?: "read" | "propose" | "write";
+  message: string;
+}
+
+/** What the server answers for a gate finish: the judgement (always 200, `ok` says green or red) and the finish note id. */
+export interface CloudGateFinish extends GateFinishEvaluation {
+  finishId: string;
+  agent: string;
+  startId: string | null;
+  at: string;
 }
 
 /** What the server answers when a proposal is applied. */
@@ -117,12 +174,38 @@ export class CloudAgentApi {
   }
 
   /** What the calling token may do (the agent's view); `unrestricted` for a person's own token. */
-  async selfRights(): Promise<{ agent: string | null; unrestricted: boolean; rights?: AgentAccessConfig }> {
+  async selfRights(): Promise<{ agent: string | null; unrestricted: boolean; rights?: CloudAccessConfig }> {
     return this.call("/api/mindmaps/agent-access/rights", "BloomMD cloud could not read the agent rights");
+  }
+
+  /** The open proposals of the calling token (#1298): "not released", also those that are not visible in search yet. */
+  async selfProposals(): Promise<CloudOwnProposal[]> {
+    return (await this.call<{ proposals: CloudOwnProposal[] }>("/api/mindmaps/agent-access/proposals", "BloomMD cloud could not list your proposals")).proposals;
   }
 
   async selfChanges(limit: number): Promise<CloudChange[]> {
     return (await this.call<{ changes: CloudChange[] }>(`/api/mindmaps/agent-access/changes?limit=${limit}`, "BloomMD cloud could not read the change log")).changes;
+  }
+
+  /**
+   * `agent gate start`: the server checks the token's right for the area, refuses `kein` with 403 (and
+   * logs the refusal) and otherwise stores the start note with the maps the agent read.
+   */
+  gateStart(input: { task: string; area: string; maps: Array<{ path: string; version: string }>; limit?: number }): Promise<CloudGateStart> {
+    return this.call("/api/mindmaps/agent-access/gate-start", "BloomMD cloud could not record the gate start", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  /**
+   * `agent gate finish`: the server looks up the start note of this token and task, the maps the token wrote or
+   * proposed since, judges them with its current rights and writes the finish note (every call, green or red).
+   */
+  gateFinish(input: { task: string; nothingNew?: string }): Promise<CloudGateFinish> {
+    return this.call("/api/mindmaps/agent-access/gate-finish", "BloomMD cloud could not record the gate finish", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  /** `bloommd_propose_area`: asks the workspace owner for an area; the request waits with the proposals, the rights stay as they are. */
+  requestArea(input: { area: string; reason: string; access?: "read" | "propose" | "write" }): Promise<CloudAreaRequest> {
+    return this.call("/api/mindmaps/agent-access/area-request", "BloomMD cloud could not store the area request", { method: "POST", body: JSON.stringify(input) });
   }
 
   selfUndo(changeId: string): Promise<CloudUndone> {
@@ -135,16 +218,16 @@ export class CloudAgentApi {
     return (await this.call<{ tokens: CloudAgentToken[] }>(`/api/workspaces/${this.workspace}/agent-rights`, "BloomMD cloud could not list the agent tokens")).tokens;
   }
 
-  async setRights(tokenId: string, rights: AgentAccessConfig): Promise<AgentAccessConfig> {
-    return (await this.call<{ rights: AgentAccessConfig }>(`/api/workspaces/${this.workspace}/agent-rights`, "BloomMD cloud could not save the rights", { method: "PUT", body: JSON.stringify({ tokenId, access: rights.access, areas: rights.areas ?? {} }) })).rights;
+  async setRights(tokenId: string, rights: CloudAccessConfig): Promise<CloudAccessConfig> {
+    return (await this.call<{ rights: CloudAccessConfig }>(`/api/workspaces/${this.workspace}/agent-rights`, "BloomMD cloud could not save the rights", { method: "PUT", body: JSON.stringify({ tokenId, access: rights.access, areas: rights.areas ?? {} }) })).rights;
   }
 
   async proposals(status: "pending" | "all" = "pending"): Promise<CloudProposal[]> {
     return (await this.call<{ proposals: CloudProposal[] }>(`/api/workspaces/${this.workspace}/agent-token-proposals?status=${status}`, "BloomMD cloud could not list the proposals")).proposals;
   }
 
-  approve(id: string, options: { overwrite?: boolean } = {}): Promise<CloudApproved> {
-    return this.call(`/api/workspaces/${this.workspace}/agent-token-proposals/${encodeURIComponent(id)}`, "BloomMD cloud could not apply the proposal", { method: "POST", body: JSON.stringify({ action: "approve", overwrite: options.overwrite === true }) });
+  approve(id: string, options: { overwrite?: boolean; access?: "read" | "propose" | "write" } = {}): Promise<CloudApproved> {
+    return this.call(`/api/workspaces/${this.workspace}/agent-token-proposals/${encodeURIComponent(id)}`, "BloomMD cloud could not apply the proposal", { method: "POST", body: JSON.stringify({ action: "approve", overwrite: options.overwrite === true, ...(options.access ? { access: options.access } : {}) }) });
   }
 
   reject(id: string, reason?: string): Promise<{ rejected: string; reviewer: string; reason?: string }> {

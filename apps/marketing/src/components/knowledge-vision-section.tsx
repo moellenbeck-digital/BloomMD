@@ -7,37 +7,37 @@ const content = {
   de: {
     eyebrow: "Wohin BloomMD wächst",
     title: "Aus Dateien wird überprüfbares Wissen.",
-    intro: "Heute macht BloomMD Markdown als Map bearbeitbar. Im internen Learnings-Pilot prüfen wir, wie Quellen, Gültigkeit und Änderungen nachvollziehbar bleiben. Die folgenden Felder beschreiben eine Richtung, keine bereits ausgelieferten Funktionen.",
+    intro: "BloomMD macht Markdown als Map bearbeitbar und liefert erste Funktionen der Wissensschicht bereits aus. Die rechtegefilterte Stichwortsuche startet am 22.12.2026 als Pilot. Was noch nicht verfügbar ist, steht unten ausdrücklich dabei.",
     today: "Heute nutzbar",
-    todayText: "Markdown-Dateien als Map bearbeiten; im Web-Workspace Knotenaufträge an lokale OpenClaw-Agenten geben und Vorschläge freigeben.",
-    pilot: "Interner Pilot · #116",
-    pilotText: "Learnings als erster interner Nutzen der Backend-Plattform.",
-    exploring: "In Prüfung",
+    todayText: "Markdown-Dateien als Map bearbeiten; im Web-Workspace Knotenaufträge an lokale OpenClaw-Agenten geben und Vorschläge freigeben. Karteninhalte durchsuchen mit Strg+K. Wissensschicht Teil 1: Pflichtfelder Verantwortliche/r (owner) und Prüfdatum (review_by), Freigabestatus Entwurf → freigegeben, Team-Bereiche, Rechte je Agent, Lesegrenze für Agent-Tokens sowie Prüfung vor und nach der Arbeit (CLI/Agent; braucht bloommd-wiki ab 0.4.6 und ein Agent-Token).",
+    pilot: "Pilot (ab 22.12.2026)",
+    pilotText: "Rechtegefilterte Stichwortsuche mit Zitat samt Rechteprüfung, Zeitfilter und Veraltet-Hinweis (Teil 2). Der Pilot nutzt nur erfundene Testquellen.",
+    notYet: "Noch nicht verfügbar",
     fields: [
-      { number: "01 / 09", issues: [259, 267], title: "Quellen und Vertrauen", question: "Woher stammt Wissen, und wann gilt es?", detail: "Wissensmodell und Transparenz" },
+      { number: "01 / 09", issues: [259, 267], title: "Öffentliches Wiki", question: "Freigegebenes Wissen öffentlich lesbar machen. Noch nicht verfügbar.", detail: "Wissensmodell und Transparenz" },
       { number: "03 / 06", issues: [261, 264], title: "Verbinden und offline arbeiten", question: "Wie bleiben Dateien und Quellen nutzbar?", detail: "Sync, Offline und Konnektoren" },
-      { number: "04 / 02", issues: [262, 260], title: "Rechte und belegte Suche", question: "Wer darf was sehen, und worauf stützt sich eine Antwort?", detail: "Identität, Zugriff und Suche" },
-      { number: "07 / 08", issues: [265, 266], title: "Review und Aktionen", question: "Wie werden Änderungen geprüft, bevor etwas passiert?", detail: "Lebenszyklus und Agenten-Workflows" },
+      { number: "04 / 02", issues: [262, 260], title: "Semantische und hybride Suche", question: "Gebaut, auf Produktion aber ausgeschaltet. Kommt nach dem Pilot.", detail: "Identität, Zugriff und Suche" },
+      { number: "07 / 08", issues: [265, 266], title: "Wiki-Vorschläge und Modellkontext", question: "Vorschläge für Wiki-Einträge und die Aufzeichnung des Modellkontexts sind noch nicht verfügbar.", detail: "Lebenszyklus und Agenten-Workflows" },
     ],
-    foundation: "Governance und Betrieb (Themen 05 und 10) sind Voraussetzungen für diese Richtung.",
+    foundation: "Governance und Betrieb (Themen 05 und 10) sind Voraussetzungen für diese Themen.",
     roadmap: "Roadmap ansehen",
   },
   en: {
     eyebrow: "Where BloomMD is heading",
     title: "From files to verifiable knowledge.",
-    intro: "Today, BloomMD makes Markdown editable as a map. In an internal learnings pilot, we are testing how sources, validity and changes remain traceable. The areas below describe a direction, not features already shipped.",
+    intro: "BloomMD makes Markdown editable as a map and already ships first features of the knowledge layer. Permission-filtered keyword search starts as a pilot on Dec 22, 2026. What is not yet available is marked below.",
     today: "Available today",
-    todayText: "Edit Markdown files as maps; in a web workspace, assign node tasks to local OpenClaw agents and approve proposals.",
-    pilot: "Internal pilot · #116",
-    pilotText: "Learnings as the first internal use of the backend platform.",
-    exploring: "Exploring",
+    todayText: "Edit Markdown files as maps; in a web workspace, assign node tasks to local OpenClaw agents and approve proposals. Search card contents with Ctrl+K. Knowledge layer part 1: required fields owner and review date (review_by), approval status draft → approved, team areas, rights per agent, a read limit for agent tokens, and checks before and after the work (CLI/agent; needs bloommd-wiki 0.4.6 or later and an agent token).",
+    pilot: "Pilot (from Dec 22, 2026)",
+    pilotText: "Permission-filtered keyword search with citations including the permission check, time filter and a stale notice (part 2). The pilot uses invented test sources only.",
+    notYet: "Not yet available",
     fields: [
-      { number: "01 / 09", issues: [259, 267], title: "Sources and trust", question: "Where does knowledge come from, and when is it valid?", detail: "Knowledge model and transparency" },
+      { number: "01 / 09", issues: [259, 267], title: "Public wiki", question: "Making approved knowledge publicly readable. Not yet available.", detail: "Knowledge model and transparency" },
       { number: "03 / 06", issues: [261, 264], title: "Connected and offline", question: "How do files and sources stay useful?", detail: "Sync, offline use and connectors" },
-      { number: "04 / 02", issues: [262, 260], title: "Access and cited search", question: "Who can see what, and what supports an answer?", detail: "Identity, permissions and search" },
-      { number: "07 / 08", issues: [265, 266], title: "Review and actions", question: "How are changes checked before anything happens?", detail: "Lifecycle and agent workflows" },
+      { number: "04 / 02", issues: [262, 260], title: "Semantic and hybrid search", question: "Built, but switched off on production. Comes after the pilot.", detail: "Identity, permissions and search" },
+      { number: "07 / 08", issues: [265, 266], title: "Wiki suggestions and model context", question: "Wiki suggestions and recording the model context are not yet available.", detail: "Lifecycle and agent workflows" },
     ],
-    foundation: "Governance and operations (topics 05 and 10) are foundations for this direction.",
+    foundation: "Governance and operations (topics 05 and 10) are foundations for these topics.",
     roadmap: "Explore the roadmap",
   },
 } as const;
@@ -69,7 +69,7 @@ export function KnowledgeVisionSection({ locale }: { locale: Locale }) {
           </div>
         </div>
         <div className="mt-12 border-t border-white/20 pt-8">
-          <p className="text-sm font-semibold text-[#FFB899]">{copy.exploring}</p>
+          <p className="text-sm font-semibold text-[#FFB899]">{copy.notYet}</p>
           <div className="mt-4 grid gap-x-8 sm:grid-cols-2">
             {copy.fields.map((field) => (
               <div key={field.number} className="border-t border-white/20 py-5">

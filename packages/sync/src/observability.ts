@@ -8,7 +8,10 @@ export type SyncMetricName =
   | "sync_pending_persistence_rooms"
   | "sync_messages_total"
   | "sync_messages_dropped_total"
+  | "sync_handshake_guarded_total"
+  | "sync_handshake_repaired_total"
   | "sync_persistence_errors_total"
+  | "sync_persistence_quota_rejections_total"
   | "sync_persistence_retries_total"
   | "sync_persistence_recoveries_total"
   | "sync_room_flush_errors_total";
@@ -61,7 +64,10 @@ const metricHelp: Record<SyncMetricName, string> = {
   sync_pending_persistence_rooms: "Rooms with one debounced persistence revision waiting to run.",
   sync_messages_total: "Processed WebSocket sync messages.",
   sync_messages_dropped_total: "Dropped or rejected WebSocket sync messages.",
+  sync_handshake_guarded_total: "Handshake answers from connections with neither an offline reconcile nor a lineage claim (legacy path).",
+  sync_handshake_repaired_total: "Guarded handshake answers that changed a node and were reverted.",
   sync_persistence_errors_total: "Persistence operations that ended in an error.",
+  sync_persistence_quota_rejections_total: "Saves refused because the account's storage quota is reached.",
   sync_persistence_retries_total: "Safe persistence retries attempted.",
   sync_persistence_recoveries_total: "Persistence operations recovered after a prior error.",
   sync_room_flush_errors_total: "Final room flushes that failed or timed out.",
@@ -98,13 +104,46 @@ function safeErrorClass(error: unknown): string | undefined {
   return safeErrorClasses.has(error.name) ? error.name : "UnknownError";
 }
 
+const MAX_ERROR_MESSAGE_LENGTH = 160;
+
+/**
+ * The message of an error as it may appear in the log (#562): the first line only (parser and
+ * database errors append a snippet of the offending text there), with every value that could carry
+ * user data or a credential replaced by a placeholder, and cut to a short length. What stays is the
+ * wording of the failure ("column <value> does not exist", "ENOENT: no such file or directory").
+ */
+export function sanitizeErrorMessage(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const first = String(error.message ?? "").split(/\r?\n/, 1)[0] ?? "";
+  const cleaned = first
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>")
+    .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "<redacted>")
+    .replace(/\b(bearer|basic)\s+\S+/gi, "$1 <redacted>")
+    .replace(/\b([\w.-]*(?:token|secret|password|passwd|pwd|key|auth\w*|credential\w*))\s*[=:]\s*\S+/gi, "$1=<redacted>")
+    .replace(/"[^"]*"|'[^']*'|`[^`]*`/g, "<value>")
+    .replace(/\)=\([^)]*\)/g, ")=(<value>)")
+    .replace(/(?:[A-Za-z]:)?[\\/][^\s:,;]+/g, "<path>")
+    .replace(/[A-Za-z0-9_+=-]{24,}/g, "<redacted>")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > MAX_ERROR_MESSAGE_LENGTH ? `${cleaned.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1)}…` : cleaned;
+}
+
+/** A short machine code of the error (`ENOENT`, an SQLSTATE like `23505`), only when it has that form. */
+function safeErrorCode(error: unknown): string | undefined {
+  const code = error instanceof Error ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" && /^[A-Z0-9_]{2,32}$/.test(code) ? code : undefined;
+}
+
 function finiteDuration(value: number): number {
   return Number.isFinite(value) && value >= 0 ? Math.round(value * 1000) / 1000 : 0;
 }
 
 /**
  * Server-only structured telemetry. It intentionally accepts no user, filename, Markdown, token
- * or request payload fields. A process-local HMAC makes a room traceable inside operations while
+ * or request payload fields; an error contributes its class, a short code and a sanitized first
+ * line of its message (`sanitizeErrorMessage`). A process-local HMAC makes a room traceable inside operations while
  * keeping the source room identifier out of logs and metrics.
  */
 export function createSyncTelemetry(options: SyncTelemetryOptions = {}): SyncTelemetry {
@@ -131,6 +170,8 @@ export function createSyncTelemetry(options: SyncTelemetryOptions = {}): SyncTel
       ...(input.roomKey === undefined ? {} : { room: roomContext(input.roomKey) }),
       ...(input.correlationId === undefined ? {} : { correlationId: input.correlationId }),
       ...(safeErrorClass(input.error) === undefined ? {} : { errorClass: safeErrorClass(input.error) }),
+      ...(safeErrorCode(input.error) === undefined ? {} : { errorCode: safeErrorCode(input.error) }),
+      ...(sanitizeErrorMessage(input.error) === undefined ? {} : { errorMessage: sanitizeErrorMessage(input.error) }),
     };
     write(JSON.stringify(output));
   }

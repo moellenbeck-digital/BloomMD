@@ -11,7 +11,10 @@ const USER = "11111111-1111-4111-8111-111111111111";
 const TOKEN_USER = "22222222-2222-4222-8222-222222222222";
 const DAY = 24 * 60 * 60 * 1000;
 const ends: Record<string, string | null> = {};
+const plans = new Set<string>();
 let lookups = 0;
+let planLookups = 0;
+let planFails = false;
 
 const realDb = await import("./lib/db");
 mock.module("./lib/db", () => ({
@@ -19,6 +22,11 @@ mock.module("./lib/db", () => ({
   getTrialEndsAt: async (userId: string) => {
     lookups += 1;
     return ends[userId] ?? null;
+  },
+  hasActiveEntitlement: async (userId: string) => {
+    planLookups += 1;
+    if (planFails) throw new Error("db down");
+    return plans.has(userId);
   },
   resolveAccessToken: async (token: string) => (token === "bloom_pat_good" ? { userId: TOKEN_USER, email: "t@example.test", scope: "write", workspaceIds: null } : null),
 }));
@@ -39,6 +47,9 @@ const passes = (response: Response) => response.headers.get("x-middleware-next")
 describe("proxy: read-only mode of expired trial accounts (#274)", () => {
   beforeEach(() => {
     lookups = 0;
+    planLookups = 0;
+    planFails = false;
+    plans.clear();
     ends[USER] = new Date(Date.now() - DAY).toISOString();
     ends[TOKEN_USER] = new Date(Date.now() - DAY).toISOString();
     process.env.BLOOMMD_TRIAL_READONLY = "1";
@@ -110,6 +121,41 @@ describe("proxy: read-only mode of expired trial accounts (#274)", () => {
     }
   });
 
+  test("on: an expired account with an active plan can write, by session and by access token (#378)", async () => {
+    plans.add(USER);
+    plans.add(TOKEN_USER);
+    expect(passes(await proxy(request("PUT", "/api/mindmaps/plan.md", { cookie: cookie(USER) })))).toBe(true);
+    expect(passes(await proxy(request("POST", "/api/account/access-tokens", { authorization: "Bearer bloom_pat_good" })))).toBe(true);
+    expect(planLookups).toBe(2);
+    plans.delete(USER);
+    expect((await proxy(request("PUT", "/api/mindmaps/plan.md", { cookie: cookie(USER) }))).status).toBe(403);
+  });
+
+  test("on: the plan is only looked up for an expired account (#378)", async () => {
+    ends[USER] = new Date(Date.now() + DAY).toISOString();
+    expect(passes(await proxy(request("PUT", "/api/mindmaps/plan.md", { cookie: cookie(USER) })))).toBe(true);
+    ends[USER] = null;
+    expect(passes(await proxy(request("PUT", "/api/mindmaps/plan.md", { cookie: cookie(USER) })))).toBe(true);
+    expect(planLookups).toBe(0);
+    // Off: neither the trial end nor the plan is asked.
+    delete process.env.BLOOMMD_TRIAL_READONLY;
+    ends[USER] = new Date(Date.now() - DAY).toISOString();
+    expect(passes(await proxy(request("PUT", "/api/mindmaps/plan.md", { cookie: cookie(USER) })))).toBe(true);
+    expect(planLookups).toBe(0);
+  });
+
+  test("on: a failing plan lookup does not block either (#378)", async () => {
+    const original = console.error;
+    console.error = () => {};
+    planFails = true;
+    try {
+      expect(passes(await proxy(request("PUT", "/api/mindmaps/plan.md", { cookie: cookie(USER) })))).toBe(true);
+      expect(planLookups).toBe(1);
+    } finally {
+      console.error = original;
+    }
+  });
+
   test("the mobile CORS headers are kept on a refusal", async () => {
     const response = await proxy(request("POST", "/api/mindmaps", { authorization: "Bearer bloom_pat_good", origin: "capacitor://localhost" }));
     expect(response.status).toBe(403);
@@ -170,5 +216,61 @@ describe("proxy: first-party Plausible routes (#299)", () => {
       expect(csp).toContain("script-src 'self'");
       for (const forbidden of ["plausible", "ping.bloommd.app", "moellenbeck-digital", "ops."]) expect(csp).not.toContain(forbidden);
     }
+  });
+});
+
+describe("proxy: transport-security headers by protocol (#894)", () => {
+  const hsts = "max-age=63072000; includeSubDomains; preload";
+  const originalEnv = process.env.NODE_ENV;
+  const env = process.env as Record<string, string | undefined>;
+  beforeEach(() => {
+    env.NODE_ENV = "production";
+  });
+  afterEach(() => {
+    env.NODE_ENV = originalEnv;
+  });
+
+  function at(url: string, headers: Record<string, string> = {}) {
+    return new NextRequest(url, { method: "GET", headers });
+  }
+  const upgrades = (response: Response) => (response.headers.get("content-security-policy") ?? "").split("; ").includes("upgrade-insecure-requests");
+
+  test("https keeps HSTS and upgrade-insecure-requests", async () => {
+    const response = await proxy(at("https://app.bloommd.test/login"));
+    expect(response.headers.get("strict-transport-security")).toBe(hsts);
+    expect(upgrades(response)).toBe(true);
+  });
+
+  test("plain http without a forwarded header drops both, every other CSP directive stays", async () => {
+    const response = await proxy(at("http://10.1.2.3:3000/login"));
+    expect(response.headers.get("strict-transport-security")).toBeNull();
+    expect(upgrades(response)).toBe(false);
+    const csp = response.headers.get("content-security-policy") ?? "";
+    for (const directive of ["default-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "form-action 'self'", "manifest-src 'self'"]) {
+      expect(csp).toContain(directive);
+    }
+    expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+  });
+
+  test("x-forwarded-proto decides over the request protocol", async () => {
+    const behindTls = await proxy(at("http://10.1.2.3:3000/login", { "x-forwarded-proto": "https" }));
+    expect(behindTls.headers.get("strict-transport-security")).toBe(hsts);
+    expect(upgrades(behindTls)).toBe(true);
+    const forwardedHttp = await proxy(at("https://app.bloommd.test/login", { "x-forwarded-proto": "http" }));
+    expect(forwardedHttp.headers.get("strict-transport-security")).toBeNull();
+    expect(upgrades(forwardedHttp)).toBe(false);
+  });
+
+  test("in doubt (empty or mixed forwarded value) both stay set", async () => {
+    for (const value of ["", "http, https"]) {
+      const response = await proxy(at("http://10.1.2.3:3000/login", { "x-forwarded-proto": value }));
+      expect(response.headers.get("strict-transport-security")).toBe(hsts);
+      expect(upgrades(response)).toBe(true);
+    }
+  });
+
+  test("HSTS also rides on early responses of the proxy over https, not over http", async () => {
+    expect((await proxy(at("https://app.bloommd.test/_next/static/x.js.map"))).headers.get("strict-transport-security")).toBe(hsts);
+    expect((await proxy(at("http://10.1.2.3:3000/_next/static/x.js.map"))).headers.get("strict-transport-security")).toBeNull();
   });
 });

@@ -6,6 +6,8 @@ import * as encoding from "lib0/encoding";
 import * as decoding from "lib0/decoding";
 import type { SyncRoom, WebSocketData } from "./types";
 import type { SyncTelemetry } from "./observability";
+import { repairHandshake, snapshotNodes } from "./handshake-guard";
+import { handleDeviceMessage, handleLineageMessage, handleReconcileMessage, MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, MSG_RECONCILE_DIFF, releaseDevice } from "./offline-merge";
 
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -15,7 +17,7 @@ export function isReadOnlyMessageAllowed(message: Uint8Array) {
   try {
     const decoder = decoding.createDecoder(message);
     const messageType = decoding.readVarUint(decoder);
-    if (messageType === MSG_AWARENESS) return true;
+    if (messageType === MSG_AWARENESS || messageType === MSG_LINEAGE) return true;
     if (messageType !== MSG_SYNC) return false;
     return decoding.readVarUint(decoder) === SYNC_STEP_1;
   } catch {
@@ -41,17 +43,52 @@ export function handleSyncMessage(
   telemetry?: SyncTelemetry,
   correlationId?: string,
 ): void {
+  if (room?.offline?.rejected?.has(ws)) return;
   const decoder = decoding.createDecoder(message);
   const messageType = decoding.readVarUint(decoder);
 
   if (messageType === MSG_SYNC) {
+    // A handshake answer of a connection that sent no offline reconcile may not change a node.
+    const guardsHandshake =
+      Boolean(room) &&
+      decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep2 &&
+      !room!.offline?.reconciled?.has(ws) &&
+      !room!.offline?.sharedHistory?.has(ws);
+    if (guardsHandshake) telemetry?.increment("sync_handshake_guarded_total");
+    const nodesBefore = guardsHandshake ? snapshotNodes(yDoc) : null;
+    const authorsBefore = guardsHandshake && room!.offline ? new Map(room!.offline.authors) : null;
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, MSG_SYNC);
     syncProtocol.readSyncMessage(decoder, encoder, yDoc, ws);
+    if (nodesBefore) {
+      const repaired = repairHandshake(yDoc, nodesBefore);
+      if (repaired.length > 0) {
+        telemetry?.increment("sync_handshake_repaired_total");
+        // The answer was not an edit, so the device that sent it is not the author of what it touched.
+        for (const id of repaired) {
+          const previous = authorsBefore?.get(id);
+          if (previous) room!.offline!.authors.set(id, previous);
+          else room!.offline?.authors.delete(id);
+        }
+        telemetry?.event({ operation: "sync.handshake.repair", outcome: "success", roomKey: room!.key, correlationId });
+      }
+    }
 
     if (encoding.length(encoder) > 1) {
       ws.sendBinary(encoding.toUint8Array(encoder));
     }
+  } else if (messageType === MSG_DEVICE && room) {
+    try {
+      handleDeviceMessage(room, ws, decoder);
+    } catch {
+      telemetry?.increment("sync_messages_dropped_total");
+    }
+  } else if (messageType === MSG_LINEAGE && room) {
+    handleLineageMessage(room, ws, decoder);
+  } else if (messageType === MSG_RECONCILE && room) {
+    handleReconcileMessage(room, ws, decoder, telemetry, correlationId);
+  } else if (messageType === MSG_RECONCILE_DIFF && room) {
+    handleReconcileMessage(room, ws, decoder, telemetry, correlationId, true);
   } else if (messageType === MSG_AWARENESS && room) {
     const update = decoding.readVarUint8Array(decoder);
     // Mirror into the room state first so a later joiner sees this client without waiting for its
@@ -115,6 +152,7 @@ export function sendAwarenessStates(room: SyncRoom, ws: ServerWebSocket<WebSocke
 
 /** Drops the presence entries a disconnecting client owned and tells the remaining clients. */
 export function releaseAwarenessClients(room: SyncRoom, ws: ServerWebSocket<WebSocketData>): void {
+  releaseDevice(room, ws);
   const owned = room.awarenessClients.get(ws);
   room.awarenessClients.delete(ws);
   if (!owned || owned.size === 0) return;

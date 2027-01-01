@@ -4,8 +4,10 @@ import { Clock, CreditCard, Download, LogOut, MailCheck, MoveLeft, ShieldCheck, 
 import { getSession } from "../../lib/auth";
 import { getBuildInfo } from "../../lib/build-info";
 import { getBillingPlan } from "../../lib/billing";
-import { getMarketAccountByEmail, isDatabaseConfigured, listAccessTokens, listWorkspacesForUser, normalizeUuid } from "../../lib/db";
+import { getAccountStorageUsage, getMarketAccountByEmail, isDatabaseConfigured, listAccessTokens, listWorkspacesForUser, normalizeUuid } from "../../lib/db";
+import { accountQuotaStatus, isAccountQuotaEnforced, storageUsageView } from "../../lib/account-quota";
 import { AccessTokens } from "./access-tokens";
+import { noPlanText } from "./feature-text";
 import { TrialReadonlyNotice, trialEndsAtForUser } from "../trial-notice";
 import { formatTrialEnd, isTrialOver } from "../../lib/trial";
 import { getAppLocale, otherAppLocale, withAppLocale } from "../../lib/locale";
@@ -38,8 +40,8 @@ export default async function AccountPage({
 
   const locale = getAppLocale(params.lang);
   const copy = locale === "de"
-    ? { back: "Zurück zur App", logout: "Abmelden", plan: "Plan und Abrechnung", signedIn: "Angemeldet als", status: "Aktueller Status", paid: "Kostenpflichtig aktiv", free: "Free / kein aktiver Kauf", verified: "E-Mail-Adresse bestätigt", trialUntil: "Testzeitraum bis", unverified: "E-Mail-Adresse noch nicht bestätigt", features: "Freigeschaltete Funktionen", localFree: "Du nutzt aktuell den kostenlosen lokalen Einstieg.", activeUntil: "Aktiv bis", billing: "Abrechnung", latest: "Letzter Plan", cancellation: "Kündigung zum Periodenende vorgemerkt", noCancellation: "Keine geplante Kündigung hinterlegt", noStripe: "Noch keine Stripe-Buchung für diesen Account gespeichert.", manage: "Rechnungen und Abo verwalten", about: "Über BloomMD", deployment: "Deployment", data: "Deine Daten", exportText: "Der Export enthält Accountdaten, Berechtigungen, Workspace-Mitgliedschaften, Markdown-Dokumente und gespeicherte Cloud-Views.", export: "Accountdaten exportieren", deleteTitle: "Account dauerhaft löschen", deleteText: "Persönliche Workspaces, Cloud-Dokumente, Views, Sessions und Berechtigungen werden unwiderruflich gelöscht. Laufende Stripe-Abos werden vorher beendet.", prepare: "Löschung vorbereiten", confirmEmail: "Zur Bestätigung deine E-Mail eingeben", password: "Passwort", delete: "Account und Cloud-Daten löschen", language: "EN" }
-    : { back: "Back to the app", logout: "Sign out", plan: "Plan and billing", signedIn: "Signed in as", status: "Current status", paid: "Paid plan active", free: "Free / no active purchase", verified: "Email address confirmed", trialUntil: "Trial period until", unverified: "Email address not confirmed yet", features: "Enabled features", localFree: "You are currently using the free local entry point.", activeUntil: "Active until", billing: "Billing", latest: "Latest plan", cancellation: "Cancellation scheduled for the end of the period", noCancellation: "No cancellation scheduled", noStripe: "No Stripe purchase is stored for this account yet.", manage: "Manage invoices and subscription", about: "About BloomMD", deployment: "Deployment", data: "Your data", exportText: "The export contains account data, permissions, workspace memberships, Markdown documents, and stored cloud views.", export: "Export account data", deleteTitle: "Delete account permanently", deleteText: "Personal workspaces, cloud documents, views, sessions, and permissions will be deleted permanently. Active Stripe subscriptions are cancelled first.", prepare: "Prepare deletion", confirmEmail: "Enter your email to confirm", password: "Password", delete: "Delete account and cloud data", language: "DE" };
+    ? { back: "Zurück zur App", logout: "Abmelden", plan: "Plan und Abrechnung", signedIn: "Angemeldet als", status: "Aktueller Status", paid: "Kostenpflichtig aktiv", free: "Free / kein aktiver Kauf", verified: "E-Mail-Adresse bestätigt", trialUntil: "Testzeitraum bis", unverified: "E-Mail-Adresse noch nicht bestätigt", features: "Freigeschaltete Funktionen", activeUntil: "Aktiv bis", billing: "Abrechnung", latest: "Letzter Plan", cancellation: "Kündigung zum Periodenende vorgemerkt", noCancellation: "Keine geplante Kündigung hinterlegt", noStripe: "Noch keine Stripe-Buchung für diesen Account gespeichert.", manage: "Rechnungen und Abo verwalten", about: "Über BloomMD", deployment: "Deployment", data: "Deine Daten", exportText: "Der Export enthält Accountdaten, Berechtigungen, Workspace-Mitgliedschaften, Markdown-Dokumente und gespeicherte Cloud-Views.", export: "Accountdaten exportieren", deleteTitle: "Account dauerhaft löschen", deleteText: "Persönliche Workspaces, Cloud-Dokumente, Views, Sessions und Berechtigungen werden unwiderruflich gelöscht. Laufende Stripe-Abos werden vorher beendet.", prepare: "Löschung vorbereiten", confirmEmail: "Zur Bestätigung deine E-Mail eingeben", password: "Passwort", delete: "Account und Cloud-Daten löschen", release: "Wissen freigeben", language: "EN" }
+    : { back: "Back to the app", logout: "Sign out", plan: "Plan and billing", signedIn: "Signed in as", status: "Current status", paid: "Paid plan active", free: "Free / no active purchase", verified: "Email address confirmed", trialUntil: "Trial period until", unverified: "Email address not confirmed yet", features: "Enabled features", activeUntil: "Active until", billing: "Billing", latest: "Latest plan", cancellation: "Cancellation scheduled for the end of the period", noCancellation: "No cancellation scheduled", noStripe: "No Stripe purchase is stored for this account yet.", manage: "Manage invoices and subscription", about: "About BloomMD", deployment: "Deployment", data: "Your data", exportText: "The export contains account data, permissions, workspace memberships, Markdown documents, and stored cloud views.", export: "Export account data", deleteTitle: "Delete account permanently", deleteText: "Personal workspaces, cloud documents, views, sessions, and permissions will be deleted permanently. Active Stripe subscriptions are cancelled first.", prepare: "Prepare deletion", confirmEmail: "Enter your email to confirm", password: "Password", delete: "Delete account and cloud data", release: "Release knowledge", language: "DE" };
   const account = isDatabaseConfigured() ? await getMarketAccountByEmail(session.email) : null;
   const activeEntitlements = account?.entitlements.filter((item) => item.active) ?? [];
   const latestSubscription = account?.subscriptions[0];
@@ -48,6 +50,11 @@ export default async function AccountPage({
   const trialRunning = trialEndsAt != null && !isTrialOver(trialEndsAt, new Date());
   const accessTokens = userId ? await listAccessTokens(userId) : [];
   const workspaces = userId && isDatabaseConfigured() ? (await listWorkspacesForUser(userId).catch(() => [])).map(({ id, name, kind }) => ({ id, name, kind })) : [];
+  // Storage quota (#380): shown once the server enforces it (BLOOMMD_ACCOUNT_QUOTA=1), so that no limit is
+  // displayed that nothing applies yet. A failing lookup hides the block, it does not break the page.
+  const storage = userId && isDatabaseConfigured() && isAccountQuotaEnforced()
+    ? await getAccountStorageUsage(userId).then((used) => storageUsageView(accountQuotaStatus(used, true), locale)).catch(() => null)
+    : null;
   const buildInfo = getBuildInfo("app");
   const localizedBillingMessages: Record<string, string> = locale === "de" ? billingMessages : {
     "database-not-configured": "The database is not configured yet.",
@@ -66,6 +73,7 @@ export default async function AccountPage({
             {copy.back}
           </Link>
           <div className="flex items-center gap-3">
+            <Link href={withAppLocale("/freigabe", locale)} data-testid="account-release-link" className="text-xs font-semibold text-[#666666] hover:text-[#1A1A1A]">{copy.release}</Link>
             <Link href={withAppLocale("/account", otherAppLocale(locale))} className="text-xs font-semibold text-[#666666]">{copy.language}</Link>
             <form action="/api/auth/logout" method="post">
               <button className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-[#D4CFC8] bg-white px-4 text-sm font-semibold hover:bg-[#F2F0ED]"><LogOut size={16} aria-hidden="true" />{copy.logout}</button>
@@ -112,6 +120,37 @@ export default async function AccountPage({
           )}
           <TrialReadonlyNotice userId={session.userId} locale={locale} />
 
+          {storage && (
+            <div className="mt-3 rounded-md border border-[#E8E4DF] bg-[#FCFBFA] px-4 py-3 text-sm" data-testid="account-storage" data-level={storage.level}>
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-semibold">{storage.title}</span>
+                <span data-testid="account-storage-usage">{storage.usage}</span>
+              </div>
+              <div
+                className="mt-2 h-2 overflow-hidden rounded-full bg-[#E8E4DF]"
+                role="progressbar"
+                aria-label={storage.title}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={storage.barPercent}
+              >
+                <div
+                  className={`h-full ${storage.level === "reached" ? "bg-red-600" : storage.level === "warning" ? "bg-amber-500" : "bg-emerald-600"}`}
+                  style={{ width: `${storage.barPercent}%` }}
+                />
+              </div>
+              {storage.message && (
+                <p
+                  className={`mt-2 leading-6 ${storage.level === "reached" ? "text-red-700" : "text-[#8A3518]"}`}
+                  data-testid="account-storage-message"
+                  role={storage.level === "reached" ? "alert" : undefined}
+                >
+                  {storage.message}
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="mt-6 grid gap-4 md:grid-cols-2">
             <article className="rounded-lg border border-[#E8E4DF] bg-[#FCFBFA] p-4">
               <div className="flex items-center gap-2 font-semibold">
@@ -127,7 +166,7 @@ export default async function AccountPage({
                     </div>
                   ))
                 ) : (
-                  <p className="leading-6 text-[#666666]">{copy.localFree}</p>
+                  <p className="leading-6 text-[#666666]" data-testid="account-no-plan">{noPlanText(locale, trialRunning ? formatTrialEnd(trialEndsAt, locale) : null)}</p>
                 )}
               </div>
             </article>

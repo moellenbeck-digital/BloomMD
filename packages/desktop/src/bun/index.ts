@@ -1,19 +1,22 @@
+import { workspaceLoadIssue, type WorkspaceLoadIssue } from "../shared/workspace-load-issue";
 import Electrobun, { BrowserWindow, BrowserView, Updater, Utils } from "electrobun/bun";
 import {
   FileStore,
-  OpmlError,
   buildWorkspaceMindMap,
-  importOpml,
   normalizeMarkdownFilename,
   normalizeMarkdownPath,
   parseFile,
   resolveMarkdownPath,
   sanitizeMarkdownFilename,
-  serializeToMarkdown,
+  serializeForTransport,
 } from "@bloommd/core";
 import { watchWorkspace } from "./workspace-watcher";
+import { createLocalMindmap, importLocalMindmap } from "./create-local-mindmap";
+import { readLocalNote, saveLocalNote } from "./local-note";
+import { openFolderDialog } from "./folder-dialog";
 import { saveExportFile } from "./save-export";
-import { copyFile, mkdir, readFile, rename, access, stat } from "node:fs/promises";
+import { readImportSource } from "./import-source";
+import { copyFile, mkdir, readFile, access, stat } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { arch, homedir, platform, release, tmpdir, userInfo } from "node:os";
@@ -38,7 +41,7 @@ import {
   type SharedDocumentBinding,
   type SharedFolderConflictStrategy,
 } from "@bloommd/core";
-import { ApiFileStore } from "./api-file-store";
+import { ApiFileStore, FileConflictError } from "./api-file-store";
 import { prepareFolderPublication, publishFolderPlan, scanFolderForPublication, singleFileSharesInsideFolder } from "./folder-publish";
 import {
   findSharedLocalFile as findSharedLocalFileIn,
@@ -46,9 +49,13 @@ import {
   sharedDocumentInfo as sharedDocumentInfoIn,
   sharedLocalFileInfo as sharedLocalFileInfoIn,
   type SharedLocalFileMatch,
+  sharedBindingsAfterDelete,
+  sharedBindingsAfterRename,
+  remoteNotesAreShared,
 } from "./shared-local-file";
 import { applyFolderDecision, auditFolderUnbinding, createFolderFileHasher, classifyAccessFailure, computeFolderActivity, markFolderRevoked, type FolderShareCloud } from "./folder-share";
 import { installApplicationMenu, setApplicationMenuLocale } from "./menu";
+import { createCloseGuard } from "./close-guard";
 import {
   loadSettings,
   migrateLegacyRemote,
@@ -72,6 +79,7 @@ import { appendDesktopE2EEvent, parseDesktopArgs, writeDesktopE2EState } from ".
 import { createDesktopInstanceHandoff, type DesktopInstanceHandoff } from "./instance-handoff";
 import { desktopHandoffPath, handoffPrivateDir, type HandoffPathInput } from "./handoff-path";
 import { StartupTargets, type StartupTarget } from "./startup-targets";
+import { createExternalOpenGate } from "./external-open";
 import packageJson from "../../package.json";
 
 // A link that launches the app (e.g. "Open app" in Obsidian) arrives while startup is still
@@ -111,6 +119,8 @@ let desktopSettings: DesktopSettings = {};
  */
 let publicationFolder: string | null = null;
 let mainWindow: BrowserWindow | null = null;
+/** Set when the native window is gone (e.g. the title-bar button): nothing is left to ask or save. */
+let mainWindowClosed = false;
 let pendingExternalFilename: string | null = null;
 let pendingExternalKind: "file" | "folder" | null = null;
 let pendingExternalNodeId: string | null = null;
@@ -337,6 +347,7 @@ function serializeDocument(doc: Awaited<ReturnType<FileStore["read"]>>) {
     references: doc.references,
     derived: doc.derived,
     storage: doc.storage,
+    fileRevision: doc.fileRevision,
   };
 }
 
@@ -710,12 +721,7 @@ async function runChooseDirectory() {
   }
 
   try {
-    const paths = await Utils.openFileDialog({
-      startingFolder: bloommdDir,
-      canChooseFiles: false,
-      canChooseDirectory: true,
-      allowsMultipleSelection: false,
-    });
+    const paths = await openFolderDialog(bloommdDir);
 
     const selected = firstSelectedPath(paths);
     if (!selected) {
@@ -760,12 +766,7 @@ async function runChoosePublicationFolder() {
   if (isRemote()) return { path: null };
 
   try {
-    const paths = await Utils.openFileDialog({
-      startingFolder: bloommdDir,
-      canChooseFiles: false,
-      canChooseDirectory: true,
-      allowsMultipleSelection: false,
-    });
+    const paths = await openFolderDialog(bloommdDir);
     const selected = firstSelectedPath(paths);
     if (!selected) return { path: null };
 
@@ -1000,19 +1001,9 @@ async function runImportFile() {
       return { filePath: null };
     }
 
-    let content = await readFile(srcPath, "utf-8");
-    let sourceName = srcPath.split("/").pop() || "imported.md";
-    if (/\.opml$/i.test(sourceName)) {
-      // OPML becomes a new Markdown map; the title follows the file name, as for .md files.
-      try {
-        content = importOpml(content).markdown;
-      } catch (err) {
-        if (!(err instanceof OpmlError)) throw err;
-        console.error("[BloomMD] OPML import failed:", err);
-        return { filePath: null, error: err.message };
-      }
-      sourceName = sourceName.replace(/\.opml$/i, ".md");
-    }
+    const source = await readImportSource(srcPath);
+    if ("filePath" in source) return source;
+    const { sourceName, content } = source;
     const filename = sanitizeMarkdownFilename(sourceName);
 
     if (isRemote()) {
@@ -1028,9 +1019,7 @@ async function runImportFile() {
       };
     }
 
-    const destPath = resolveMarkdownPath(bloommdDir, filename);
-    const doc = parseFile(destPath, content);
-    await localStore.write(doc);
+    const doc = await importLocalMindmap(bloommdDir, filename, content);
     return {
       filePath: doc.filePath,
       frontmatter: doc.frontmatter,
@@ -1056,20 +1045,21 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           return { files };
         }
         const unreadablePaths: string[] = [];
+        const loadIssues: WorkspaceLoadIssue[] = [];
         const files = await localStore.list((path, error) => {
           console.error("[BloomMD] Could not list workspace entry:", path, error);
           unreadablePaths.push(path);
+          loadIssues.push(workspaceLoadIssue(path, error));
         });
-        return { files, unreadablePaths };
+        return { files, unreadablePaths, loadIssues };
       },
 
       openMindmap: async ({ filename }) => {
         if (isRemote()) {
           const doc = await remoteStore!.read(filename);
-          return serializeDocument(doc);
+          return serializeDocument(remoteNotesAreShared(mode) ? { ...doc, fileRevision: undefined } : doc);
         }
-        const doc = await localStore.read(filename);
-        return serializeDocument(doc);
+        return serializeDocument(await readLocalNote(localStore, filename));
       },
 
       openWorkspace: async () => {
@@ -1079,43 +1069,47 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           const doc = buildWorkspaceMindMap(
             docs.map((entry) => ({
               path: entry.filePath.split("/").pop() ?? entry.filePath,
-              markdown: serializeToMarkdown(entry),
+              markdown: serializeForTransport(entry),
             })),
             { title: "Workspace", source: mode.type === "remote" ? mode.url : undefined },
           );
           return serializeDocument(doc);
         }
         const unreadablePaths: string[] = [];
+        const loadIssues: WorkspaceLoadIssue[] = [];
         const doc = await localStore.readWorkspaceMindMap(basename(bloommdDir), (path, error) => {
           console.error("[BloomMD] Could not read workspace entry:", path, error);
           unreadablePaths.push(path);
+          loadIssues.push(workspaceLoadIssue(path, error));
         });
-        return { ...serializeDocument(doc), unreadablePaths };
+        return { ...serializeDocument(doc), unreadablePaths, loadIssues };
       },
 
-      saveMindmap: async ({ filePath, markdown, storage }) => {
+      saveMindmap: async ({ filePath, markdown, storage, baseRevisions, overwrite }) => {
         if (isRemote()) {
           try {
             const filename = filePath.split("/").pop() ?? "";
             const doc = parseFile(filename, markdown);
             doc.storage = storage;
-            await remoteStore!.write(doc);
+            const fileRevision = await remoteStore!.write(doc, remoteNotesAreShared(mode) ? {} : { baseRevisions, overwrite });
             console.log("[BloomMD] saveMindmap (remote): saved successfully");
-            return { success: true, storage: doc.storage };
+            return { success: true, storage: doc.storage, fileRevision: remoteNotesAreShared(mode) ? undefined : fileRevision };
           } catch (err) {
+            if (err instanceof FileConflictError) return { success: false, error: "VERSION_CONFLICT", conflict: { markdown: err.theirs } };
             console.error("[BloomMD] saveMindmap (remote) error:", err);
             const message = err instanceof Error ? err.message : "";
             const error = message === "VERSION_CONFLICT" || message === "SYNC_ROOM_ACTIVE" || message === "SYNC_ROOM_PENDING" || message === "SYNC_ROOM_DEGRADED" || message === "SYNC_ROOM_SAVE_FAILED" || message === "SYNC_MUTATION_UNAVAILABLE" ? message : "SAVE_FAILED";
             return { success: false, error };
           }
         }
+        // E2E test aid (`--e2e-fail-save`): reach the dialog that appears when saving fails on close.
+        if (desktopArgs.e2e.enabled && desktopArgs.e2e.failSave) return { success: false };
         const fullPath = filePath.startsWith("/") ? filePath : join(bloommdDir, filePath);
         console.log("[BloomMD] saveMindmap:", fullPath);
         try {
-          const doc = parseFile(fullPath, markdown);
-          await localStore.write(doc);
-          console.log("[BloomMD] saveMindmap: written successfully");
-          return { success: true };
+          const result = await saveLocalNote(localStore, fullPath, markdown, { baseRevisions: overwrite ? undefined : baseRevisions });
+          if (result.success) console.log("[BloomMD] saveMindmap: written successfully");
+          return result;
         } catch (err) {
           console.error("[BloomMD] saveMindmap error:", err);
           return { success: false };
@@ -1127,6 +1121,8 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           await remoteStore!.delete(filename);
         } else {
           await localStore.delete(filename);
+          const bindings = sharedBindingsAfterDelete(desktopSettings, bloommdDir, normalizeMarkdownPath(filename));
+          if (bindings) await persistDesktopSettings(bindings);
         }
         return { success: true };
       },
@@ -1140,6 +1136,18 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         } catch (err) {
           console.error("[BloomMD] listNoteHistory error:", err);
           return { revisions: [], canRestore: false, error: "HISTORY_FAILED" };
+        }
+      },
+
+      backupNote: async ({ filePath, markdown }) => {
+        // A server keeps its own revisions, none can be added from here.
+        if (isRemote()) return { success: false };
+        try {
+          await localStore.addBackups(localNoteName(filePath), [markdown]);
+          return { success: true };
+        } catch (err) {
+          console.error("[BloomMD] backupNote error:", err);
+          return { success: false };
         }
       },
 
@@ -1211,7 +1219,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
             plan: prepared.plan,
             confirmed: confirmedUploads,
             workspaceId,
-            readMarkdown: async (relativePath) => serializeToMarkdown(await folderStore.read(relativePath)),
+            readMarkdown: async (relativePath) => serializeForTransport(await folderStore.read(relativePath)),
             fingerprintOf: createFolderFileHasher(prepared.folderPath),
             cloud: {
               create: (filename, markdown) => prepared.apiStore.create(filename, markdown),
@@ -1331,7 +1339,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
             decision,
             local,
             cloudFilenames,
-            readMarkdown: async (relativePath) => serializeToMarkdown(await folderStore.read(relativePath)),
+            readMarkdown: async (relativePath) => serializeForTransport(await folderStore.read(relativePath)),
             fingerprintOf: createFolderFileHasher(folder.folderPath),
             cloud,
           });
@@ -1434,6 +1442,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         if (isRemote()) {
           const doc = await remoteStore!.create(filename, markdown);
           return {
+            fileRevision: remoteNotesAreShared(mode) ? undefined : doc.fileRevision,
             filePath: doc.filePath,
             frontmatter: doc.frontmatter,
             nodes: serializeNodes(doc.nodes),
@@ -1442,10 +1451,10 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
             storage: doc.storage,
           };
         }
-        const fullPath = resolveMarkdownPath(bloommdDir, sanitizeMarkdownFilename(filename));
-        const doc = parseFile(fullPath, markdown);
-        await localStore.write(doc);
+        const doc = await createLocalMindmap(bloommdDir, filename, markdown);
+        const created = relative(resolve(bloommdDir), resolve(bloommdDir, doc.filePath)).split(sep).join("/");
         return {
+          fileRevision: (await readLocalNote(localStore, created)).fileRevision,
           filePath: doc.filePath,
           frontmatter: doc.frontmatter,
           nodes: serializeNodes(doc.nodes),
@@ -1474,7 +1483,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           preamble: data.preamble,
           rawMarkdown: "",
         };
-        const markdown = serializeToMarkdown(doc);
+        const markdown = serializeForTransport(doc);
         return { markdown };
       },
 
@@ -1503,7 +1512,9 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
           }
 
-          await rename(oldPath, newPath);
+          await localStore.rename(safeOldFilename, safeNewFilename);
+          const bindings = sharedBindingsAfterRename(desktopSettings, bloommdDir, safeOldFilename, safeNewFilename);
+          if (bindings) await persistDesktopSettings(bindings);
           console.log(`[BloomMD] renameMindmap: ${safeOldFilename} → ${safeNewFilename}`);
           return { success: true, newFilePath: newPath, newFilename: safeNewFilename };
         } catch (err) {
@@ -1655,7 +1666,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           if (workspaceContext.workspace?.role === "viewer") throw new Error("WORKSPACE_READ_ONLY");
 
           const localDocument = await localStore.read(safeLocalFilename);
-          const markdown = serializeToMarkdown(localDocument);
+          const markdown = serializeForTransport(localDocument);
           const cloudDocument = await apiStore.create(safeCloudFilename, markdown);
           const documentId = cloudDocument.storage?.documentId;
           if (!documentId) {
@@ -1918,6 +1929,11 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         setApplicationMenuLocale(locale);
         return { success: true };
       },
+      answerClose: async ({ intent, proceed }) => {
+        await appendDesktopE2EEvent(desktopArgs.e2e, "closeAnswered", { intent, proceed });
+        closeGuard.answer(intent, proceed);
+        return { success: true };
+      },
     },
     messages: {},
   },
@@ -1926,6 +1942,18 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
 Updater.onStatusChange((entry) => {
   latestUpdateStatus = serializeUpdateStatus(entry);
   if (mainWindow) mainRPC.send.updateStatus(latestUpdateStatus);
+});
+
+// The open note is saved by the view before the folder under it changes (#1376).
+const externalOpenGate = createExternalOpenGate({
+  viewReady: () => rendererReady && mainWindow !== null && !mainWindowClosed,
+  holdView: () => mainRPC.request.holdForExternalOpen({}),
+  releaseView: (reason) => mainRPC.send.externalOpenAborted({ reason }),
+  onBlocked: () => {
+    // The view shows why; it has to be in front for the person to see it.
+    mainWindow?.show();
+    mainWindow?.activate();
+  },
 });
 
 /**
@@ -1951,6 +1979,10 @@ async function openExternalTarget(filePath: string | null, nodeId: string | null
     return false;
   }
 
+  return externalOpenGate(() => switchToExternalTarget(filePath, isDirectory, nodeId));
+}
+
+async function switchToExternalTarget(filePath: string, isDirectory: boolean, nodeId: string | null): Promise<void> {
   openedExternalTarget = true;
   bloommdDir = isDirectory ? filePath : dirname(filePath);
   localStore = new FileStore({ baseDir: bloommdDir });
@@ -1962,8 +1994,15 @@ async function openExternalTarget(filePath: string | null, nodeId: string | null
   pendingExternalFilename = externalFilename;
   pendingExternalKind = externalKind;
   pendingExternalNodeId = externalNodeId;
-  const externalDirectoryFiles = isDirectory ? await localStore.list().catch(() => []) : [];
-  const emptyWorkspace = isDirectory ? externalDirectoryFiles.length === 0 : false;
+  // A note that cannot be read is still a note: the folder is not empty then (#1261). The list view names it.
+  let unreadable = 0;
+  const externalDirectoryFiles = isDirectory
+    ? await localStore.list(() => { unreadable += 1; }).catch((error: unknown) => {
+        console.error("[BloomMD] Opened folder could not be listed:", error instanceof Error ? error.name : "unknown");
+        return [];
+      })
+    : [];
+  const emptyWorkspace = isDirectory ? externalDirectoryFiles.length + unreadable === 0 : false;
   // Merge: opening a file must not forget which remote server the user was connected to.
   await updateSettings({ localDir: bloommdDir });
   await appendDesktopE2EEvent(desktopArgs.e2e, "openExternalTarget", {
@@ -1999,7 +2038,6 @@ async function openExternalTarget(filePath: string | null, nodeId: string | null
     mainWindow.show();
     mainWindow.activate();
   }
-  return true;
 }
 
 handleOpenUrl = (url) => {
@@ -2089,10 +2127,31 @@ if (!openedExternalTarget && !hasColdStartTarget() && !desktopArgs.e2e.enabled &
 // on, links and handoffs open directly.
 await startupTargets.settle(openStartupTarget);
 
+// Closing and quitting wait for the webview to save pending edits (#552).
+const closeGuard = createCloseGuard({
+  viewReady: () => rendererReady && mainWindow !== null && !mainWindowClosed,
+  askView: (intent) => {
+    void appendDesktopE2EEvent(desktopArgs.e2e, "closeRequested", { intent });
+    mainRPC.send.closeRequested({ intent });
+  },
+  closeWindow: () => {
+    // Known gap: only Cmd+W / "Close window" pass the guard. Electrobun 1.18 emits `close` after the
+    // native window is gone (webview and RPC already torn down) and has no cancelable hook, so the
+    // title-bar close button cannot wait for a save; the webview saves early on mouseleave/blur instead.
+    mainWindow?.close();
+  },
+  quit: () => Utils.quit(),
+});
+// `before-quit` is cancelable (Cmd+Q, menu, dock): hold it back until the webview has answered.
+Electrobun.events.on("before-quit", (event) => {
+  if (closeGuard.allowsQuit()) return;
+  (event as { response?: { allow: boolean } }).response = { allow: false };
+});
+
 // Before the first window: the menu is what makes the OS deliver clipboard shortcuts at all.
 installApplicationMenu("BloomMD", () => {
   if (mainWindow) mainRPC.send.aboutRequested({});
-});
+}, () => closeGuard.requestClose());
 
 mainWindow = new BrowserWindow({
   title: "BloomMD",
@@ -2105,6 +2164,11 @@ mainWindow = new BrowserWindow({
     x: 100,
     y: 100,
   },
+});
+
+// The window-specific `close` runs before Electrobun's own quit-on-last-window, so that quit is not held back.
+mainWindow.on("close", () => {
+  mainWindowClosed = true;
 });
 
 let mainWindowShown = false;

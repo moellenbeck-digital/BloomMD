@@ -949,7 +949,7 @@ jobs:
       # (@t529, @t551), crossed moves of two devices (@t860, three cases) and the first edits before the first server
       # answer with the offline merge of node metadata (@t1060, #1060), and the shared history of room and devices
       # (@t861, four cases: input before the first answer, connection lost before the answer, two devices on one note,
-      # large note) and clicking the open note again (@t1213), and a reload with an open input field (@t1305, three cases), and leaving an untouched metadata field (@t1462, two cases). No database: playwright.offline.config.ts
+      # large note) and clicking the open note again (@t1213), and a reload with an open input field (@t1305, three cases), and leaving an untouched metadata field (@t1462, two cases), and a pure text deletion after the whole note was saved anew (@t1567, two cases). No database: playwright.offline.config.ts
       # starts its own sync server and app on ports 3612, 4612 and 4622, apart from the cloud run in e2e-offline-cloud (3614, 4614).
       # The suites run one after the other, and the config resets
       # the shared offline workspace in its global setup. Not part of this step: test:e2e:offline-t346 (own app start on
@@ -957,14 +957,14 @@ jobs:
       # own strict step right below; its CI run time was measured at about 3.7 minutes (#862).
       # Count every case, including a failure that only passed on retry (#1049).
       - id: playwright
-        name: Run offline conflict and first sync end-to-end tests in file mode (@t261, @t529, @t551, @t860, @t861, @t1060, @t1213, @t1251, @t1305, @t1462, #862)
+        name: Run offline conflict and first sync end-to-end tests in file mode (@t261, @t529, @t551, @t860, @t861, @t1060, @t1213, @t1251, @t1305, @t1462, @t1567, #862)
         working-directory: apps/app
         timeout-minutes: 28
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/offline.log"
           bun run test:e2e:offline 2>&1 | tee "$log"
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline file mode" 41 0
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline file mode" 43 0
       - &first-failure
         name: Summarize the first failed attempt without publishing traces
         if: failure() && steps.playwright.outcome == 'failure'

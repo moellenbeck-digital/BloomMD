@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { MAX_RECONCILE_LOG_BYTES, MAX_RECONCILE_LOG_ENTRIES } from "./types";
 
 /**
  * Local queue for offline edits (#261).
@@ -38,8 +39,9 @@ export interface OfflineStorage {
   load(key: string): Promise<OfflineRecord | null>;
   save(key: string, record: OfflineRecord): Promise<void>;
   /**
-   * Stores `record` unless the stored one holds queued edits `record` does not contain: false then, and
-   * the stored one stays (#1564). Safe to call while the page is closing: see the IndexedDB storage.
+   * Stores `record`. Where the stored one holds queued edits `record` does not contain (another tab),
+   * both are put together (#1580). False only when they cannot be: the stored one stays then, and the
+   * caller has to say so (#1564). Safe to call while the page is closing: see the IndexedDB storage.
    */
   saveIfContained(key: string, record: OfflineRecord): Promise<boolean>;
   clear(key: string): Promise<void>;
@@ -92,6 +94,50 @@ export function hasQueuedEdits(record: OfflineRecord | null): record is OfflineR
 const holdsForeignEdits = (stored: OfflineRecord | null, record: OfflineRecord): boolean =>
   hasQueuedEdits(stored) && !isContainedIn(stored.state, record.state);
 
+/**
+ * The log of two records put together (#1580): the one on the older base first, then what the other
+ * adds. Whatever cannot be told in full is dropped, as the provider does when a log goes over its cap.
+ */
+function mergedLog(older: OfflineRecord, newer: OfflineRecord): Pick<OfflineRecord, "log" | "logGone"> {
+  if (older.lineageId === undefined) return {};
+  if (older.logGone || newer.logGone || !older.log || !newer.log) return { logGone: true };
+  const log = [...older.log];
+  for (const entry of newer.log) if (!log.some((known) => sameBytes(known, entry))) log.push(entry);
+  const bytes = log.reduce((sum, entry) => sum + entry.length, 0);
+  return bytes > MAX_RECONCILE_LOG_BYTES || log.length > MAX_RECONCILE_LOG_ENTRIES ? { logGone: true } : { log };
+}
+
+/**
+ * Puts the queues of two sessions of one note together (#1580): the edits of both, on the older of
+ * the two bases. Null when they do not share a history (another `lineageId`, a base that is not an
+ * ancestor of the other, none at all): then nothing is merged and the caller must say so.
+ * `stored` is what was written first, `record` what is written now.
+ */
+export function mergeRecords(stored: OfflineRecord, record: OfflineRecord): OfflineRecord | null {
+  if (!stored.base || !record.base || stored.lineageId !== record.lineageId) return null;
+  let older: OfflineRecord;
+  let newer: OfflineRecord;
+  if (isContainedIn(stored.base, record.base)) [older, newer] = [stored, record];
+  else if (isContainedIn(record.base, stored.base)) [older, newer] = [record, stored];
+  else return null;
+  return {
+    state: Y.mergeUpdates([stored.state, record.state]),
+    base: older.base,
+    savedAt: Math.max(stored.savedAt, record.savedAt),
+    ...(record.lineageId !== undefined ? { lineageId: record.lineageId } : {}),
+    ...mergedLog(older, newer),
+    ...(stored.savedRevision !== undefined && stored.savedRevision === record.savedRevision ? { savedRevision: record.savedRevision } : {}),
+  };
+}
+
+/**
+ * What writing `record` over `stored` leaves (#1580): `record` itself, both put together when `stored`
+ * holds queued edits of another session, or null when those cannot be put together.
+ */
+function settled(stored: OfflineRecord | null, record: OfflineRecord): OfflineRecord | null {
+  return holdsForeignEdits(stored, record) ? mergeRecords(stored!, record) : record;
+}
+
 /** Rebuilds the local document from a record. The returned doc has a fresh client id. */
 export function docFromRecord(record: OfflineRecord): Y.Doc {
   return docFromState(record.state);
@@ -108,8 +154,9 @@ export function createMemoryOfflineStorage(): OfflineStorage & { records: Map<st
       records.set(key, { ...record });
     },
     async saveIfContained(key, record) {
-      if (holdsForeignEdits(records.get(key) ?? null, record)) return false;
-      records.set(key, { ...record });
+      const merged = settled(records.get(key) ?? null, record);
+      if (!merged) return false;
+      records.set(key, { ...merged });
       return true;
     },
     async clear(key) {
@@ -188,10 +235,11 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
   };
 
   /**
-   * Moves the waiting writes of `key` to its record, oldest first, and drops those the record has
-   * edits against that they do not contain. Read and write in one transaction: no other tab can
-   * write in between. `own` is the write whose outcome is asked for: false when it was dropped.
-   * A write that cannot be read stays where it is and holds up nothing else (#1564).
+   * Moves the waiting writes of `key` to its record, oldest first, the one asked for (`own`) last.
+   * A write that holds edits the record has not is put together with it (#1580); one that cannot be is
+   * dropped and reported: false for `own`, a warning for another tab's. Read and write in one
+   * transaction: no other tab can write in between. A write that cannot be read stays where it is
+   * and holds up nothing else (#1564).
    */
   const settle = (database: IDBDatabase, key: string, own?: { entry: string; record: OfflineRecord }): Promise<boolean> => {
     const documents = database.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME);
@@ -200,18 +248,17 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
       let failure: unknown;
       const listing = documents.getAllKeys();
       listing.onsuccess = () => {
-        // By the millisecond of the write. Within one, the suffix says nothing about the order of two
-        // tabs: what another tab left there was asked for before `own`, so `own` goes last.
-        const at = (entry: string): string => entry.slice(0, key.length + PENDING.length + 15);
+        // Oldest first by what the entries say, `own` after all of them: the clock of a tab can jump
+        // back, and what another tab left there was asked for before `own` in any case.
         const entries = (listing.result as string[])
           .filter((entry) => entry !== key && keyOfEntry(entry) === key)
-          .sort((a, b) => (at(a) === at(b) && (a === own?.entry || b === own?.entry) ? (a === own.entry ? 1 : -1) : a < b ? -1 : 1));
+          .sort((a, b) => (a === own?.entry ? 1 : b === own?.entry ? -1 : a < b ? -1 : 1));
         const stored = documents.get(key);
         const waiting = entries.map((entry) => ({ entry, reading: documents.get(entry) }));
         // Answers come in the order asked for: with this one, all of the above are there.
         const last = documents.get(key);
         last.onsuccess = () => {
-          let current = stored.result as OfflineRecord | undefined;
+          let current = storedRecord(stored.result as OfflineRecord | undefined);
           let ownSeen = false;
           for (const { entry, reading } of waiting) {
             const value = reading.result as OfflineRecord | undefined;
@@ -220,22 +267,23 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
             try {
               const record = storedRecord(value);
               if (!record) continue;
-              if (holdsForeignEdits(storedRecord(current), record)) {
-                if (isOwn) kept = false;
-              } else {
-                documents.put(value, key);
-                current = value;
-              }
+              const next = settled(current, record);
+              if (next) {
+                documents.put(next, key);
+                current = next;
+              } else if (isOwn) kept = false;
+              else console.warn("[bloommd] A waiting offline write of another tab could not be merged:", { category: "offline-merge-refused" });
               documents.delete(entry);
             } catch (error) {
               if (isOwn) failure = error;
               else console.warn("[bloommd] A waiting offline write could not be settled:", { error: error instanceof Error ? error.name : "unknown" });
             }
           }
-          // Gone: another tab has settled it already. The record says what came of it.
+          // Gone: another tab has settled it already. The record says what came of it: the input is
+          // kept when the record contains it, or when there was nothing queued for it to replace.
           if (own && !ownSeen) {
             try {
-              kept = !holdsForeignEdits(storedRecord(current), own.record);
+              kept = !hasQueuedEdits(current) || isContainedIn(own.record.state, current!.state);
             } catch (error) {
               failure = error;
             }
@@ -257,6 +305,7 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
   };
 
   let writes = 0;
+  let stamp = 0;
 
   return {
     async load(key) {
@@ -268,8 +317,10 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
     },
     async saveIfContained(key, record) {
       const database = await open();
-      // Sorts by time, and no two sessions share an entry.
-      const entry = `${key}${PENDING}${Date.now().toString().padStart(15, "0")}-${String(++writes).padStart(6, "0")}-${Math.random().toString(36).slice(2, 8)}`;
+      // Sorts by time, and no two sessions share an entry. The time of one session never goes back, so
+      // its own writes stay in the order they were made, whatever the clock does.
+      stamp = Math.max(Date.now(), stamp + 1);
+      const entry = `${key}${PENDING}${stamp.toString().padStart(15, "0")}-${String(++writes).padStart(6, "0")}-${Math.random().toString(36).slice(2, 8)}`;
       // Both transactions are asked for before anything is awaited, so whatever reads next sees the
       // outcome. A closing page gets the first one through; `load` settles it later.
       const [, kept] = await Promise.all([write(database, record, entry), settle(database, key, { entry, record })]);

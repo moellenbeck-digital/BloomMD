@@ -19,10 +19,14 @@
  *     in der Karte erscheinen weder Banner noch Button, und `agent context` lädt sie nicht.
  *
  * Läuft wie die anderen Cloud-Fälle mit eigener App und Postgres (`bun run test:e2e:agent-gate`, `playwright.agent-gate-t599.config.ts`).
- * Alle Testdaten entstehen über die API und werden am Ende entfernt (Token widerrufen, Konto gelöscht; Workspace und Karten gehen mit).
+ * Alle Testdaten entstehen über die API; `afterEach` räumt sie immer weg, auch nach einem Fehler oder einer Zeitüberschreitung (Token widerrufen, Konto gelöscht;
+ * Workspace und Karten gehen mit).
+ *
+ * Läuft auch an einer fremden Instanz mit echter Anmeldung (`playwright.testsystem-auth.config.ts`, `PLAYWRIGHT_BASE_URL`, `PLAYWRIGHT_MAIL_OUTBOX` als HTTP-URL):
+ * die Bestätigungsmail kommt über die Outbox-URL, kein Zugriff auf Dateien oder die DB der App, die Sync-URL des CLI ist `PLAYWRIGHT_BASE_URL`.
  * Kriterium „/freigabe wirkt wie der Button“: K3 (Eintrag verschwindet, Karte wird geladen) gegen K4 (Button an der Karte, Karte wird geladen).
  */
-import { expect, request as playwrightRequest, test, type APIRequestContext } from "@playwright/test";
+import { expect, request as playwrightRequest, test, type APIRequestContext, type BrowserContext } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 import { latestLink } from "./fixtures/mail-outbox";
 import { clientAddressHeaders } from "./fixtures/client-address";
@@ -31,6 +35,9 @@ import { WIKI_CLI } from "./learnings-w0-paths";
 const PASSWORD = "Testpass12345";
 const API_ORIGIN = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${process.env.PLAYWRIGHT_AGENT_GATE_PORT ?? "3599"}`;
 const json = { headers: { Origin: API_ORIGIN, "Content-Type": "application/json" } };
+
+// Was der Fall angelegt hat; `afterEach` räumt es weg, auch wenn der Test abbricht oder die Zeit überschreitet.
+const created: { email: string; from: Record<string, string>; tokenId: string; storageState: Awaited<ReturnType<BrowserContext["storageState"]>> | null } = { email: "", from: {}, tokenId: "", storageState: null };
 
 const START_FILE = "Team › ops – Übersicht.md";
 const SKILL_FILE = "Team › ops – Skill.md";
@@ -105,16 +112,44 @@ function agentContext(token: string, workspaceId: string): Run {
 
 const paths = (list: Array<{ pfad: string }> | undefined) => (list ?? []).map((entry) => entry.pfad);
 
+test.afterEach(async () => {
+  if (!created.email) return;
+  const { email, from, tokenId, storageState } = created;
+  created.email = "";
+  created.tokenId = "";
+  created.storageState = null;
+  const api = await playwrightRequest.newContext({ baseURL: API_ORIGIN, ...(storageState ? { storageState } : {}) });
+  try {
+    // Die Anmeldung des Tests ist nie gelungen: noch einmal versuchen. Gibt es das Konto nicht (Registrierung abgebrochen), ist nichts wegzuräumen.
+    let signedIn = Boolean(storageState);
+    if (!signedIn) {
+      const again = await api.post("/api/auth/login", { headers: { Origin: API_ORIGIN, ...from }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+      signedIn = again?.status() === 303 && !decodeURIComponent(again.headers().location ?? "").includes("error");
+    }
+    if (!signedIn) return;
+    if (tokenId) await api.delete("/api/account/access-tokens", { ...json, data: { tokenId }, timeout: 20_000 }).catch(() => undefined);
+    // Workspace, Karten und Token gehen mit dem Konto.
+    const removed = await api.post("/api/account/delete", { headers: { Origin: API_ORIGIN, ...from }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+    // Soft: a leftover account on the test system must be visible, without hiding the error of the case itself.
+    expect.soft(decodeURIComponent(removed?.headers().location ?? ""), `Aufräumen: Konto ${email} gelöscht (Status ${removed?.status() ?? "keine Antwort"}; Limit: 5 Löschungen je Stunde und IP)`).toContain("account=deleted");
+  } finally {
+    await api.dispose().catch(() => undefined);
+  }
+});
+
 test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (Cloud)", () => {
   // The first visit of a page compiles it under `next dev`.
   test.setTimeout(300_000);
 
-  test("@t1596 Agent schlägt vor, Owner gibt in /freigabe und an der Karte frei, agent context liefert beide; der Agent verifiziert sich nicht selbst", async ({ page, request }) => {
+  test("@t1596 K1–K7 Agent schlägt vor, Owner gibt in /freigabe und an der Karte frei, agent context liefert beide; der Agent verifiziert sich nicht selbst", async ({ page, request }) => {
     const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const email = `e2e-t1596-${run}@bloommd.local`;
     const agentName = `chief-of-staff-${run}`;
 
     const from = clientAddressHeaders();
+    // Sofort merken, bevor das Konto entsteht: bricht schon die Registrierung oder die Anmeldung ab, räumt `afterEach` trotzdem auf.
+    created.email = email;
+    created.from = from;
     const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN, ...from }, form: { name: "T1596 Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
     expect(signup.status()).toBe(303);
     expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
@@ -125,9 +160,9 @@ test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (
     await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));
     const loggedIn = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN, ...from }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
     expect(loggedIn.status(), "Login-Antwort").toBe(303);
+    created.storageState = await page.context().storageState();
     const owner = page.request;
     const agentApi: APIRequestContext = await playwrightRequest.newContext({ baseURL: API_ORIGIN });
-    let tokenId = "";
     try {
       // Der persönliche Workspace des neuen Kontos: kein zusätzlicher Aufruf von workspace-create (das Limit von 10 je Stunde teilen sich alle Specs des Jobs).
       // Es entsteht beim ersten Zugriff des Kontos auf seine Karten; die Liste der Karten löst das aus.
@@ -140,7 +175,8 @@ test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (
       const issued = await owner.post("/api/account/access-tokens", { headers: { ...json.headers, ...clientAddressHeaders() }, data: { name: `T1596 ${run}`, agentName, scope: "write", workspaceIds: [workspaceId], expiresInDays: 1 } });
       expect(issued.status(), await issued.text()).toBe(201);
       const issuedBody = (await issued.json()) as { id: string; token: string };
-      tokenId = issuedBody.id;
+      const tokenId = issuedBody.id;
+      created.tokenId = tokenId;
       const rights = await owner.put(`/api/workspaces/${workspaceId}/agent-rights`, { ...json, data: { tokenId, access: "kein", areas: { "Team/ops": "write" } } });
       expect(rights.status(), await rights.text()).toBe(200);
       const agentHeaders = { Authorization: `Bearer ${issuedBody.token}`, "X-BloomMD-Workspace-ID": workspaceId, "Content-Type": "application/json" };
@@ -266,10 +302,6 @@ test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (
       expect(paths(ownContext.json.karten), "die eigene, nicht freigegebene Karte wird nicht geladen").not.toContain(OWN_FILE);
     } finally {
       await agentApi.dispose().catch(() => undefined);
-      if (tokenId) await owner.delete("/api/account/access-tokens", { ...json, data: { tokenId }, timeout: 20_000 }).catch(() => undefined);
-      const removed = await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN, ...from }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
-      // Soft: a leftover account on the test system must be visible, without hiding the error of the case itself.
-      expect.soft(decodeURIComponent(removed?.headers().location ?? ""), `Aufräumen: Konto gelöscht (Status ${removed?.status() ?? "keine Antwort"}; Limit: 5 Löschungen je Stunde und IP)`).toContain("account=deleted");
     }
   });
 });

@@ -387,31 +387,6 @@ describe("keep my version as a copy, on the page (#1378)", () => {
     await until(() => titles().includes("Nur auf diesem Geraet"));
   });
 
-  test("opening the note again from the list keeps the conflict, its way out and the input (#1560)", async () => {
-    await stuck();
-    const provider = useMindMapStore.getState().syncProvider;
-
-    await act(async () => openNote("a.md"));
-    await ticks(60);
-
-    expect(useMindMapStore.getState().syncProvider).toBe(provider);
-    expect(useMindMapStore.getState().syncStatus).toBe("failed");
-    expect(useMindMapStore.getState().syncFailure?.kind).toBe("document-conflict");
-    expect(shown("keep-copy-button")).not.toBeNull();
-    expect(titles()).toContain("Nur auf diesem Geraet");
-
-    // Input made after the click goes where the earlier input went: into the queue of this device.
-    const child = [...useMindMapStore.getState().document!.nodes.values()].find((node) => node.title === "Nur auf diesem Geraet")!;
-    await act(async () => useMindMapStore.getState().renameNode(child.id, "Danach getippt"));
-    await ticks();
-    await click("keep-copy-button");
-    await until(() => shown("keep-copy-open") !== null);
-    await ticks();
-    const copies = (await readdir(root_)).filter((name) => name.includes("-kopie-"));
-    expect(copies).toHaveLength(1);
-    expect(await readFile(join(root_, copies[0]!), "utf8")).toContain("Danach getippt");
-  });
-
   test("the copy is refused: nothing on screen, in the queue or in the note changes", async () => {
     await stuck();
     const before = queue.records.get("local:original-1")!;

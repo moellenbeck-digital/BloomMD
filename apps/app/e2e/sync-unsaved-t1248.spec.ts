@@ -134,6 +134,91 @@ test("@t1248 Save pressed without a session, then the session: the edit stays on
   }
 });
 
+/** Removes query strings and token-like runs: the CI logs of this repository are public. */
+const scrub = (text: string) =>
+  text
+    .replace(/\?[^\s'"<>)]*/g, "?…")
+    .replace(/(bearer|basic|cookie|token|ticket|secret|password)(["']?\s*[=:]\s*["']?)[^\s"',;&}]+/gi, "$1$2<filtered>")
+    .replace(/[A-Za-z0-9_+=.-]{24,}/g, "<filtered>")
+    .slice(0, 300);
+
+/**
+ * Diagnosis for #1583, only read when the test has failed: listens to what the new page does about its sync
+ * session. Ticket answers are reported by status only, WebSockets without path and query.
+ */
+function watchSync(page: Page) {
+  const started = Date.now();
+  const events: string[] = [];
+  const log = (line: string) => events.push(`+${((Date.now() - started) / 1000).toFixed(1)}s ${line}`);
+  const sockets: { origin: string; sent: number; received: number; state: string }[] = [];
+  const isTicket = (url: string) => new URL(url).pathname === "/api/sync-ticket";
+
+  page.on("request", (request) => { if (isTicket(request.url())) log("ticket requested"); });
+  page.on("response", (response) => { if (isTicket(response.url())) log(`ticket answered ${response.status()}`); });
+  page.on("requestfailed", (request) => { if (isTicket(request.url())) log(`ticket request failed: ${scrub(request.failure()?.errorText ?? "unknown")}`); });
+  page.on("websocket", (ws) => {
+    const url = new URL(ws.url());
+    if (url.pathname.startsWith("/_next/")) return; // hot reload of the dev server
+    const socket = { origin: url.origin, sent: 0, received: 0, state: "not closed" };
+    const name = `ws#${sockets.push(socket)}`;
+    log(`${name} created`);
+    ws.on("framesent", () => { if ((socket.sent += 1) === 1) log(`${name} first frame sent (open)`); });
+    ws.on("framereceived", () => { if ((socket.received += 1) === 1) log(`${name} first frame received`); });
+    ws.on("socketerror", (error) => log(`${name} error: ${scrub(error)}`));
+    ws.on("close", () => { socket.state = "closed"; log(`${name} closed`); });
+  });
+  page.on("console", (message) => log(`console.${message.type()}: ${scrub(message.text())}`));
+  page.on("pageerror", (error) => log(`page error: ${scrub(`${error.name}: ${error.message}`)}`));
+
+  const within = <T>(work: Promise<T>): Promise<T | string> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<string>((resolve) => (timer = setTimeout(() => resolve("no answer within 5 s"), 5_000)));
+    return Promise.race([work.catch((error: unknown) => `failed: ${scrub(String(error))}`), late]).finally(() => clearTimeout(timer));
+  };
+
+  return {
+    log,
+    async report() {
+      const status = await within(page.getByTestId("sync-status").allInnerTexts());
+      const pending = await within(page.getByTestId("sync-offline-pending").count());
+      const unsaved = await within(page.getByTestId("unsaved-no-session").count());
+      // A fresh read of the offline queue and its Web Locks; counts only, no keys or names.
+      const queue = await within(page.evaluate(() => new Promise<string>((resolve, reject) => {
+        const opening = indexedDB.open("bloommd-offline");
+        opening.onerror = () => reject(opening.error);
+        opening.onblocked = () => resolve("open blocked");
+        opening.onsuccess = () => {
+          const database = opening.result;
+          if (!database.objectStoreNames.contains("documents")) {
+            database.close();
+            return resolve("no store");
+          }
+          const counting = database.transaction("documents").objectStore("documents").count();
+          counting.onerror = () => reject(counting.error);
+          counting.onsuccess = () => {
+            database.close();
+            resolve(`${counting.result} entries`);
+          };
+        };
+      })));
+      const locks = await within(page.evaluate(async () => {
+        const state = await navigator.locks?.query();
+        return state ? `${state.held?.length ?? 0} held, ${state.pending?.length ?? 0} waiting` : "not available";
+      }));
+      return [
+        "----- #1583 sync diagnosis (new page) -----",
+        `sync-status: ${Array.isArray(status) ? (status.length ? scrub(status.join(" ").replace(/\s+/g, " ")) : "not shown (no session)") : status}`,
+        `sync-offline-pending: ${pending}, unsaved-no-session: ${unsaved}`,
+        `offline queue (IndexedDB): ${queue}; Web Locks: ${locks}`,
+        `sync WebSockets: ${sockets.length ? sockets.map((s, i) => `#${i + 1} ${s.origin} sent ${s.sent}, received ${s.received}, ${s.state}`).join(" | ") : "none"}`,
+        ...(events.length > 120 ? [`(${events.length - 120} earlier events left out)`] : []),
+        ...events.slice(-120),
+        "----- end of diagnosis -----",
+      ].join("\n");
+    },
+  };
+}
+
 test("@t1248 an older offline queue and input typed before the ticket are both kept", async ({ browser }, testInfo) => {
   let run: Run | undefined;
   try {
@@ -151,13 +236,18 @@ test("@t1248 an older offline queue and input typed before the ticket are both k
     await context.setOffline(false);
 
     const page = await context.newPage();
+    const diagnosis = watchSync(page);
     await page.goto("/app?lang=en");
     await openDocument(page, run, { requireSync: false });
     await rename(page, "Beta", "Beta NEU");
     await addChild(page, "Gamma", "Kind NEU");
+    diagnosis.log("ticket works again from here");
     await context.unroute(TICKET);
 
-    await expectStoredTitles(run, ["Alpha Q", "Beta NEU", "Gamma", "Kind NEU"]);
+    await expectStoredTitles(run, ["Alpha Q", "Beta NEU", "Gamma", "Kind NEU"]).catch(async (error: unknown) => {
+      console.log(await diagnosis.report().catch(() => "#1583 sync diagnosis failed"));
+      throw error;
+    });
     for (const title of ["Alpha Q", "Beta NEU", "Kind NEU"]) await expect(node(page, title)).toBeVisible();
     await page.reload();
     await openDocument(page, run, { requireSync: false });

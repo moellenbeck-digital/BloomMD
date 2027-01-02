@@ -3,6 +3,7 @@
  * cloud workspace. Both expose the same small interface; access rules, the change log, undo and
  * proposals are handled once in `KnowledgeService`.
  */
+import type { Dirent } from "node:fs";
 import { appendFile, chmod, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { accessFor, AgentLedger, areaSegments, CLOUD_AREA_SEPARATOR, cloudAreaOf, foldName, vaultAreaPath, type AgentAccessConfig, type AgentStateFiles } from "@bloommd/core/agent-ledger";
@@ -20,6 +21,8 @@ export interface KnowledgeMapEntry {
   area: string;
   /** False when the file could not be read, e.g. an iCloud file that is only in the cloud. */
   available?: boolean;
+  /** Cloud only (#1298): an open proposal of this agent token, not released by the owner yet. */
+  proposed?: true;
 }
 
 /** File times in milliseconds. `changedAt` also moves when a sync or rename keeps an older modification time. */
@@ -35,6 +38,8 @@ export interface KnowledgeDocument {
   version: string;
   /** Cloud reads only: the file name the server has, which may differ from the requested `path`. */
   storedPath?: string;
+  /** Cloud reads only (#1298): the map is an open proposal of this agent token, not released by the owner yet. */
+  proposed?: true;
 }
 
 /** What the agent says about a change (shown in the change log); it never decides about rights. */
@@ -55,11 +60,19 @@ export interface KnowledgeWriteResult extends KnowledgeDocument {
   fileChangedAt?: number;
   proposalId?: string;
   changeId?: string;
+  /** Cloud: the version the server gave exactly this write; missing when its answer names none. */
+  writtenVersion?: string;
+}
+
+export interface ListOptions {
+  /** Vault only (#1291): a folder that could not be loaded, so its maps are missing from the listing. */
+  onUnavailableFolder?(folder: string): void;
 }
 
 export interface KnowledgeStore {
   readonly kind: "vault" | "cloud";
-  list(): Promise<KnowledgeMapEntry[]>;
+  /** Every map, without a limit: an agent must not take a partial listing for the whole (#1264, #1524). */
+  list(options?: ListOptions): Promise<KnowledgeMapEntry[]>;
   read(path: string): Promise<KnowledgeDocument>;
   /**
    * Many maps at once (cloud only, #1364): one entry per path in the order asked, `null` for a map that cannot be read
@@ -176,9 +189,11 @@ export interface VaultFileAccess extends ICloudAccess {
   readText(path: string): Promise<string>;
   /** `realpath`; tests stand in for one that fails while the file is being replaced. */
   realPath?(path: string): Promise<string>;
+  /** `readdir`; tests stand in for a folder that iCloud does not deliver. */
+  readDir?(path: string): Promise<Dirent[]>;
 }
 
-const VAULT_FILE_ACCESS: VaultFileAccess = { ...ICLOUD_ACCESS, readText: (path) => readFile(path, "utf8") };
+export const VAULT_FILE_ACCESS: VaultFileAccess = { ...ICLOUD_ACCESS, readText: (path) => readFile(path, "utf8") };
 
 export class VaultKnowledgeStore implements KnowledgeStore {
   readonly kind = "vault" as const;
@@ -214,17 +229,37 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     return Promise.race([this.files.readText(full), timeout]).finally(() => clearTimeout(timer));
   }
 
-  async list(): Promise<KnowledgeMapEntry[]> {
+  async list(options: ListOptions = {}): Promise<KnowledgeMapEntry[]> {
+    const skipped = (error: Error, folder: string) => {
+      console.warn("[BloomMD]", error.message);
+      options.onUnavailableFolder?.(folder);
+    };
+    return (await this.walkMaps(skipped, Infinity)).entries;
+  }
+
+  /** `list`, and whether maps are missing from it: cut off at the limit, or a folder that did not load. */
+  async listComplete(): Promise<{ entries: KnowledgeMapEntry[]; truncated: boolean; unloaded: boolean }> {
+    let unloaded = false;
+    const listed = await this.walkMaps(() => void (unloaded = true));
+    return { ...listed, unloaded };
+  }
+
+  private async walkMaps(skipped: (error: Error, folder: string) => void, maxFiles = MAX_FILES): Promise<{ entries: KnowledgeMapEntry[]; truncated: boolean }> {
     const entries: KnowledgeMapEntry[] = [];
+    let truncated = false;
+    const readDir = this.files.readDir ?? ((dir: string) => readdir(dir, { withFileTypes: true }));
     const walk = async (dir: string) => {
-      if (entries.length >= MAX_FILES) return;
+      if (entries.length >= maxFiles) {
+        truncated = true;
+        return;
+      }
       let children;
       try {
-        children = await withICloudDownload(relative(this.root, dir) || ".", dir, () => readdir(dir, { withFileTypes: true }), this.files);
+        children = await withICloudDownload(relative(this.root, dir) || ".", dir, () => readDir(dir), this.files);
       } catch (error) {
         // One folder that iCloud does not deliver must not hide all other maps.
         if (dir === this.root || !(error instanceof VaultFileNotDownloadedError)) throw error;
-        console.warn("[BloomMD]", error.message);
+        skipped(error, relative(this.root, dir).split(sep).join("/"));
         return;
       }
       for (const entry of children) {
@@ -245,7 +280,7 @@ export class VaultKnowledgeStore implements KnowledgeStore {
       }
     };
     await walk(this.root);
-    return entries.sort((a, b) => a.path.localeCompare(b.path));
+    return { entries: entries.sort((a, b) => a.path.localeCompare(b.path)), truncated };
   }
 
   /**
@@ -391,6 +426,7 @@ interface CloudMapBody {
   rootId: string;
   preamble?: string;
   storage?: { version?: number };
+  proposed?: boolean;
 }
 
 const READ_MANY_PATH = "/api/mindmaps/agent-access/read-many";
@@ -420,10 +456,10 @@ export class CloudKnowledgeStore implements KnowledgeStore {
   async list(): Promise<KnowledgeMapEntry[]> {
     const response = await this.request("/api/mindmaps");
     if (!response.ok) throw new Error(`BloomMD cloud list failed (${response.status}).`);
-    const body = (await response.json()) as { files?: Array<{ filename: string; title?: string }> };
+    const body = (await response.json()) as { files?: Array<{ filename: string; title?: string; proposed?: boolean }> };
     return (body.files ?? []).map((file) => {
       const area = cloudAreaOf(file.filename);
-      return { path: file.filename, title: file.title ?? file.filename.replace(/\.md$/i, ""), area };
+      return { path: file.filename, title: file.title ?? file.filename.replace(/\.md$/i, ""), area, ...(file.proposed ? { proposed: true as const } : {}) };
     });
   }
 
@@ -446,7 +482,7 @@ export class CloudKnowledgeStore implements KnowledgeStore {
     } as never);
     const version = body.storage?.version ?? 0;
     this.versions.set(path, version);
-    return { path, markdown, version: String(version), storedPath: body.filePath };
+    return { path, markdown, version: String(version), storedPath: body.filePath, ...(body.proposed ? { proposed: true as const } : {}) };
   }
 
   /** `undefined` until the server has answered once; `false` when it does not know the bundled read (older server). */
@@ -522,7 +558,7 @@ export class CloudKnowledgeStore implements KnowledgeStore {
       }
     }
     if (response.status === 409) throw new KnowledgeConflictError(path);
-    const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string; allowedAreas?: unknown; mode?: string; proposalId?: string; changeId?: string; filePath?: string };
+    const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string; allowedAreas?: unknown; mode?: string; proposalId?: string; changeId?: string; filePath?: string; storage?: { version?: number } };
     if (!response.ok) {
       // Whole-document saves are refused while the map is open somewhere (they would overwrite
       // live edits); node operations do not have this limit.
@@ -534,7 +570,9 @@ export class CloudKnowledgeStore implements KnowledgeStore {
     if (body.mode === "proposed" && body.proposalId) return { path, markdown, version: expectedVersion ?? "", proposalId: body.proposalId };
     // A new map may get another name when the name is taken.
     const written = await this.read(body.filePath ?? path);
-    return { ...written, ...(body.changeId ? { changeId: body.changeId } : {}) };
+    // The read can already see a later change by someone else: its version must not count as ours (#1275).
+    const own = body.storage?.version === undefined ? {} : { version: String(body.storage.version), writtenVersion: String(body.storage.version) };
+    return { ...written, ...own, ...(body.changeId ? { changeId: body.changeId } : {}) };
   }
 
   async applyNodes(path: string, nodes: KnowledgeNodeInput[], meta: KnowledgeWriteMeta = {}) {

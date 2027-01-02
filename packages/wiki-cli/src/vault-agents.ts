@@ -12,6 +12,10 @@
  *  - a call without a key gets the old rights of `agent.json` (so existing setups keep working);
  *    without that file it gets `kein`.
  *
+ * A process can be bound to one person at its start (`BLOOMMD_IM_AUFTRAG=<name in agents.json>`): it then
+ * only reads, and only what both the key (or keyless call) and that person may read. A key marked
+ * `nurImAuftrag` gets `kein` without such a binding. Both are applied here, where the identity is resolved.
+ *
  * `GuardedVaultStore` is the one place where `kein` is enforced: every read, listing and write of
  * the knowledge service (and of the learning commands, which use the store directly) passes it, so
  * no tool can forget the check. Allowed and denied accesses are logged without any map content.
@@ -19,16 +23,21 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
-import { accessFor, checkAccessConfig, foldName, strictVaultAccessConfig, vaultAreaPath, type AgentStateFiles, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
+import { accessFor, checkAccessConfig, foldName, isUnfinishedArea, normalizeAreaPath, stricter, strictVaultAccessConfig, vaultAreaPath, type AgentStateFiles, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import { VaultFileNotDownloadedError } from "./icloud-files";
-import { nodeStateFiles, safeVaultPath, type KnowledgeDocument, type KnowledgeFileTimes, type KnowledgeMapEntry, type KnowledgeStore, type KnowledgeWriteResult, type VaultKnowledgeStore } from "./knowledge-store";
+import { nodeStateFiles, safeVaultPath, type KnowledgeDocument, type KnowledgeFileTimes, type KnowledgeMapEntry, type KnowledgeStore, type KnowledgeWriteResult, type VaultKnowledgeStore, type ListOptions } from "./knowledge-store";
 
 export const AGENTS_FILE = "agents.json";
 export const ACCESS_LOG_FILE = "access-log.jsonl";
 /** The environment variable an agent's key is handed over in (never as a command line argument). */
 export const AGENT_KEY_ENV = "BLOOMMD_AGENT_KEY";
+/**
+ * The person a process works for, by name in `agents.json`. Set by whoever starts the process, never by a tool
+ * argument. Set (even empty) = bound.
+ */
+export const ON_BEHALF_ENV = "BLOOMMD_IM_AUFTRAG";
 const KEY_RE = /^bmk_[A-Za-z0-9_-]{43}$/;
 const NAME_MAX = 64;
 const TOP_LEVEL = "(oberste Ebene)";
@@ -39,6 +48,8 @@ export interface VaultAgentRecord {
   keyHash: string;
   access: VaultAccess;
   areas: Record<string, VaultAccess>;
+  /** The key only works in a process bound to a person (`BLOOMMD_IM_AUFTRAG`). */
+  nurImAuftrag?: true;
   createdAt: string;
   updatedAt: string;
   keyIssuedAt: string;
@@ -75,6 +86,8 @@ export interface AccessLogEntry {
   tool?: string;
   /** How often the same decision happened within that one call. */
   count?: number;
+  /** The person a bound process works for. */
+  imAuftrag?: string;
 }
 
 export function hashAgentKey(key: string): string {
@@ -105,8 +118,9 @@ function normalizeRecord(raw: unknown): VaultAgentRecord {
   const value = raw as Partial<VaultAgentRecord> | null;
   if (!value || typeof value.name !== "string" || typeof value.keyHash !== "string" || !/^[0-9a-f]{64}$/.test(value.keyHash)) throw new Error("Eintrag ohne Namen oder Schlüssel-Hash.");
   const rights = strictVaultAccessConfig({ access: value.access, areas: value.areas });
+  if (value.nurImAuftrag !== undefined && typeof value.nurImAuftrag !== "boolean") throw new Error("nurImAuftrag ist weder true noch false.");
   const at = typeof value.createdAt === "string" ? value.createdAt : "";
-  return { name: validateAgentName(value.name), keyHash: value.keyHash, access: rights.access, areas: rights.areas ?? {}, createdAt: at, updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : at, keyIssuedAt: typeof value.keyIssuedAt === "string" ? value.keyIssuedAt : at };
+  return { name: validateAgentName(value.name), keyHash: value.keyHash, access: rights.access, areas: rights.areas ?? {}, ...(value.nurImAuftrag ? { nurImAuftrag: true as const } : {}), createdAt: at, updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : at, keyIssuedAt: typeof value.keyIssuedAt === "string" ? value.keyIssuedAt : at };
 }
 
 /** Reads `agents.json`; missing = nothing set up yet. A file that is broken throws: callers fail closed. */
@@ -156,10 +170,54 @@ export async function readLegacyRights(files: AgentStateFiles): Promise<VaultAcc
   return config;
 }
 
+/** Whether this process is bound to a person. */
+export function isBoundToPerson(): boolean {
+  return process.env[ON_BEHALF_ENV] !== undefined;
+}
+
+/** `{ imAuftrag }` for a log entry of a bound process, else nothing. */
+export function onBehalfEntry(): { imAuftrag?: string } {
+  const value = process.env[ON_BEHALF_ENV];
+  return value === undefined ? {} : { imAuftrag: value.normalize("NFC").trim().slice(0, NAME_MAX) };
+}
+
+function noRights(): VaultAccessConfig {
+  return { access: "kein", areas: {} };
+}
+
+function findByName(file: VaultAgentsFile, name: string): VaultAgentRecord | undefined {
+  const wanted = foldName(name.normalize("NFC").trim());
+  return file.agents.find((agent) => foldName(agent.name) === wanted);
+}
+
+/**
+ * What both may read: per area the stricter of the two, never more than `read`. An unfinished area rule
+ * (which only ever lowers) becomes `kein`.
+ */
+function intersectRights(a: VaultAccessConfig, b: VaultAccessConfig): VaultAccessConfig {
+  const areas: Record<string, VaultAccess> = {};
+  for (const raw of new Set([...Object.keys(a.areas ?? {}), ...Object.keys(b.areas ?? {})])) {
+    if (isUnfinishedArea(raw)) areas[raw] = "kein";
+    else {
+      const area = normalizeAreaPath(raw);
+      areas[area] = stricter(stricter(accessFor(a, area), accessFor(b, area)), "read");
+    }
+  }
+  return { access: stricter(stricter(a.access, b.access), "read"), areas };
+}
+
+/** The rights of a caller after the binding of the process and the `nurImAuftrag` mark of its record. */
+function bound(file: VaultAgentsFile, rights: VaultAccessConfig, record: VaultAgentRecord | undefined): VaultAccessConfig {
+  const value = process.env[ON_BEHALF_ENV];
+  if (value === undefined) return record?.nurImAuftrag ? noRights() : rights;
+  const person = findByName(file, value);
+  return person ? intersectRights(rights, person) : noRights();
+}
+
 /** What a call with `key` (or without) is, and may do, right now. Reads the files on every call. */
 export async function resolveVaultIdentity(stateDir: string, key: string | undefined, label: string): Promise<VaultIdentity> {
   const files = nodeStateFiles(stateDir);
-  const denied = (agent: string, kind: VaultIdentityKind): VaultIdentity => ({ agent, kind, rights: { access: "kein", areas: {} } });
+  const denied = (agent: string, kind: VaultIdentityKind): VaultIdentity => ({ agent, kind, rights: noRights() });
   let file: VaultAgentsFile;
   try {
     file = await readAgentsFile(files);
@@ -168,12 +226,40 @@ export async function resolveVaultIdentity(stateDir: string, key: string | undef
   }
   const given = key?.trim();
   if (given) {
-    const record = KEY_RE.test(given) ? file.agents.find((agent) => sameHash(agent.keyHash, hashAgentKey(given))) : undefined;
+    const record = findByKey(file, given);
     if (!record) return denied("(unbekannter Schlüssel)", "unbekannter-schluessel");
-    return { agent: record.name, kind: "agent", rights: { access: record.access, areas: record.areas } };
+    return { agent: record.name, kind: "agent", rights: bound(file, { access: record.access, areas: record.areas }, record) };
   }
   const legacy = file.withoutKey === "kein" ? null : await readLegacyRights(files);
-  return { agent: label, kind: "ohne-schluessel", rights: legacy ?? { access: "kein", areas: {} } };
+  return { agent: label, kind: "ohne-schluessel", rights: bound(file, legacy ?? noRights(), undefined) };
+}
+
+function findByKey(file: VaultAgentsFile, key: string): VaultAgentRecord | undefined {
+  return KEY_RE.test(key) ? file.agents.find((agent) => sameHash(agent.keyHash, hashAgentKey(key))) : undefined;
+}
+
+/** A read for a named agent without its key (`agent lesestand --fuer`), under the same binding and mark as with it. */
+export async function resolveNamedIdentity(stateDir: string, name: string, agent: string): Promise<VaultIdentity> {
+  const file = await readAgentsFile(nodeStateFiles(stateDir)).catch(() => null);
+  const record = file ? findByName(file, name) : undefined;
+  return { agent, kind: "agent", rights: file && record ? bound(file, { access: record.access, areas: record.areas }, record) : noRights() };
+}
+
+/**
+ * Why a command that sees the whole vault (the owner's view) is not available to this process, or null. It is not
+ * for a bound process, nor with a key marked `nurImAuftrag` (also when `agents.json` cannot be read).
+ */
+export async function ownerViewRefusal(root: string | undefined, key: string | undefined = process.env[AGENT_KEY_ENV]): Promise<string | null> {
+  if (isBoundToPerson()) return `Mit ${ON_BEHALF_ENV} ist der Prozess auf das Lesen für eine Person beschränkt; dieser Befehl steht dann nicht zur Verfügung.`;
+  const given = key?.trim();
+  if (!given || root === undefined) return null;
+  // A folder of a vault counts like the vault: every registry on the way up is asked.
+  for (let dir = root; ; dir = dirname(dir)) {
+    const file = await readAgentsFile(nodeStateFiles(join(dir, ".bloommd"))).catch(() => null);
+    if (!file) return `${join(dir, ".bloommd", AGENTS_FILE)} ist unlesbar; mit ${AGENT_KEY_ENV} steht dieser Befehl bis zur Reparatur nicht zur Verfügung.`;
+    if (findByKey(file, given)?.nurImAuftrag) return `Der Schlüssel in ${AGENT_KEY_ENV} gilt nur im Auftrag einer Person (nurImAuftrag); dieser Befehl steht damit nicht zur Verfügung.`;
+    if (dirname(dir) === dir) return null;
+  }
 }
 
 /**
@@ -182,7 +268,7 @@ export async function resolveVaultIdentity(stateDir: string, key: string | undef
  */
 export async function agentRightsByName(stateDir: string, name: string): Promise<VaultAccessConfig> {
   const file = await readAgentsFile(nodeStateFiles(stateDir)).catch(() => null);
-  const record = file?.agents.find((agent) => foldName(agent.name) === foldName(name.normalize("NFC").trim()));
+  const record = file ? findByName(file, name) : undefined;
   return record ? { access: record.access, areas: record.areas } : { access: "kein", areas: {} };
 }
 
@@ -191,15 +277,15 @@ export async function agentRightsByName(stateDir: string, name: string): Promise
  *
  * With a key (`BLOOMMD_AGENT_KEY`) the rights of that agent are read from `agents.json` now, on every
  * call; an unknown key or an unreadable registry gets `kein` (fail closed). A key that is set but empty gets `kein` too,
- * as in the Wiki (#963). Only without the variable is the caller the person: the search is unrestricted. One list decision per area of `paths` goes to the access log (area, agent,
+ * as in the Wiki (#963). Only without the variable, in a process not bound to a person, is the caller the owner: the search is unrestricted. One list decision per area of `paths` goes to the access log (area, agent,
  * decision; never a title, file name or content), like the listing of `GuardedVaultStore`.
  */
 export async function vaultReadBoundary(root: string, key: string | undefined, paths: string[], label = "Suche", now: Date = new Date()): Promise<ReadBoundary> {
-  if (key === undefined) return unrestrictedReadBoundary(label, now);
+  if (key === undefined && !isBoundToPerson()) return unrestrictedReadBoundary(label, now);
   const stateDir = join(root, ".bloommd");
-  const identity: Pick<VaultIdentity, "agent" | "rights"> = key.trim()
-    ? await resolveVaultIdentity(stateDir, key, label)
-    : { agent: "(leerer Schlüssel)", rights: { access: "kein", areas: {} } };
+  const identity: Pick<VaultIdentity, "agent" | "rights"> = key !== undefined && !key.trim()
+    ? { agent: "(leerer Schlüssel)", rights: noRights() }
+    : await resolveVaultIdentity(stateDir, key, label);
   const boundary = readBoundaryFromRights(identity.agent, identity.rights, vaultAreaPath, now);
   const audit = new AccessAudit(nodeStateFiles(stateDir));
   for (const area of new Set(paths.map(vaultAreaPath))) await audit.record(identity.agent, area, "list", boundary.canRead(`${area}/x`) ? "allowed" : "denied");
@@ -235,6 +321,7 @@ export async function setAgentRights(stateDir: string, rawName: string, config: 
     keyHash: key ? hashAgentKey(key) : existing!.keyHash,
     access: rights.access,
     areas: rights.areas ?? {},
+    ...(existing?.nurImAuftrag ? { nurImAuftrag: true as const } : {}),
     createdAt: existing?.createdAt ?? at,
     updatedAt: at,
     keyIssuedAt: key ? at : existing!.keyIssuedAt,
@@ -242,6 +329,19 @@ export async function setAgentRights(stateDir: string, rawName: string, config: 
   const agents = existing ? file.agents.map((agent, position) => (position === index ? record : agent)) : [...file.agents, record];
   await writeAgentsFile(stateDir, { ...file, agents });
   return { created: !existing, ...(key ? { key } : {}), record };
+}
+
+/** Sets or removes the `nurImAuftrag` mark of one existing agent; rights and key stay. */
+export async function setOnlyOnBehalf(stateDir: string, name: string, value: boolean, now: Date = new Date()): Promise<VaultAgentRecord> {
+  const file = await readAgentsFile(nodeStateFiles(stateDir)).catch((error: unknown) => {
+    throw new VaultAgentsError(`${error instanceof Error ? error.message : String(error)} Nichts wurde geändert.`);
+  });
+  const existing = findByName(file, name);
+  if (!existing) throw new VaultAgentsError(`Kein Agent „${name}“ in diesem Vault. Nichts wurde geändert.`);
+  const { nurImAuftrag: _before, ...rest } = existing;
+  const record: VaultAgentRecord = { ...rest, ...(value ? { nurImAuftrag: true as const } : {}), updatedAt: now.toISOString() };
+  await writeAgentsFile(stateDir, { ...file, agents: file.agents.map((agent) => (agent === existing ? record : agent)) });
+  return record;
 }
 
 /** Sets whether calls without a key may use the old `agent.json` (`kein` = no access at all). */
@@ -283,7 +383,7 @@ export class AccessAudit {
   constructor(private readonly files: AgentStateFiles, private readonly now: () => Date = () => new Date()) {}
 
   async record(agent: string, area: string, action: AccessAction, decision: AccessDecision): Promise<void> {
-    const entry: AccessLogEntry = { at: this.now().toISOString(), agent, area: area || TOP_LEVEL, action, decision };
+    const entry: AccessLogEntry = { at: this.now().toISOString(), agent, area: area || TOP_LEVEL, action, decision, ...onBehalfEntry() };
     const scope = scopes.getStore();
     if (!scope) return this.write([entry]);
     const key = [agent, entry.area, action, decision].join("\u0000");
@@ -323,6 +423,13 @@ function notFound(path: string): Error {
   return new Error(`Map "${path}" not found.`);
 }
 
+/** A folder that did not load is named only to a caller who may know its area (#1291). */
+function visibleFolders(options: ListOptions, rights: VaultAccessConfig): ListOptions {
+  const report = options.onUnavailableFolder;
+  if (!report) return options;
+  return { ...options, onUnavailableFolder: (folder) => { if (accessFor(rights, folder) !== "kein") report(folder); } };
+}
+
 /**
  * A vault store seen for another agent: what `limit` hides looks missing, everything else is left to `inner` and its
  * own rights, so the result is the intersection of both. Read only.
@@ -343,9 +450,9 @@ export class NarrowedVaultStore implements KnowledgeStore {
     return accessFor(await this.limit(), vaultAreaPath(path)) === "kein";
   }
 
-  async list(): Promise<KnowledgeMapEntry[]> {
+  async list(options: ListOptions = {}): Promise<KnowledgeMapEntry[]> {
     const rights = await this.limit();
-    return (await this.inner.list()).filter((entry) => accessFor(rights, entry.area) !== "kein");
+    return (await this.inner.list(visibleFolders(options, rights))).filter((entry) => accessFor(rights, entry.area) !== "kein");
   }
 
   async read(path: string): Promise<KnowledgeDocument> {
@@ -405,10 +512,10 @@ export class GuardedVaultStore implements KnowledgeStore {
     return { access: accessFor(rights, area), area, safe };
   }
 
-  async list(): Promise<KnowledgeMapEntry[]> {
+  async list(options: ListOptions = {}): Promise<KnowledgeMapEntry[]> {
     const { agent, rights } = await this.identity();
     const decided = new Map<string, boolean>();
-    const visible = (await this.inner.list()).filter((entry) => {
+    const visible = (await this.inner.list(visibleFolders(options, rights))).filter((entry) => {
       const allowed = accessFor(rights, entry.area) !== "kein";
       decided.set(entry.area, allowed);
       return allowed;

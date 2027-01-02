@@ -5,9 +5,9 @@ import type { MarketingLocale } from "../../lib/locale";
 
 function wikiCopy(locale: MarketingLocale) {
   return locale === "en" ? {
-    rejected: "blocked", missing: "missing", preview: "Load preview — sends a request to", bundle: "KB in bundle", mapTitle: "Knowledge Map", mapIntro: "Nodes are concept pages; edges come from wiki links, tags and cited sources — not from the folder structure. Broken references remain visible.", withoutSource: "without source", pointsTo: "Points to: ", nothing: "nothing", linkedBy: "Linked from: ", nobody: "nobody", sources: "Sources: ", view: "View", pages: "Pages", map: "Knowledge Map", log: "Log", brokenLinks: "broken links", search: "Search the wiki", placeholder: "Title, path, tag, status, content", onlyProblems: "Only pages with problems", count: "of", changed: " · source changed", noSource: " · without source", logTitle: "Wiki log", noLog: "No log available.", wikiPages: "Wiki pages", citations: "Citations", noCitations: "This page names no source. Its claims cannot be verified.", changedBadge: "Source has changed", unknown: "unknown source", noHash: "without hash — drift cannot be detected", references: "References and media", external: "External previews load only after a click. No request leaves this page beforehand.", noPage: "No page found."
+    rejected: "blocked", missing: "missing", preview: "Load preview — sends a request to", bundle: "KB in bundle", mapTitle: "Knowledge Map", mapIntro: "Nodes are concept pages; edges come from wiki links, tags and cited sources — not from the folder structure. Broken references remain visible.", withoutSource: "without source", pointsTo: "Points to: ", nothing: "nothing", linkedBy: "Linked from: ", nobody: "nobody", sources: "Sources: ", view: "View", pages: "Pages", map: "Knowledge Map", log: "Log", brokenLinks: "broken links", search: "Search the wiki", placeholder: "Title, path, tag, status, content", onlyProblems: "Only pages with problems", count: "of", changed: " · source changed", noSource: " · without source", logTitle: "Wiki log", noLog: "No log available.", wikiPages: "Wiki pages", citations: "Citations", noCitations: "This page names no source. Its claims cannot be verified.", changedBadge: "Source has changed", unknown: "unknown source", noHash: "without hash — drift cannot be detected", references: "References and media", external: "External previews load only after a click. No request leaves this page beforehand.", noPage: "No page found.", supersededBy: "Replaced by", superseded: "replaced"
   } : {
-    rejected: "abgelehnt", missing: "fehlt", preview: "Vorschau laden — sendet eine Anfrage an", bundle: "KB im Bundle", mapTitle: "Knowledge Map", mapIntro: "Knoten sind Konzeptseiten, Kanten stammen aus Wiki-Links, Tags und zitierten Quellen — nicht aus der Ordnerstruktur. Defekte Verweise bleiben sichtbar.", withoutSource: "ohne Quelle", pointsTo: "Verweist auf: ", nothing: "nichts", linkedBy: "Wird verlinkt von: ", nobody: "niemandem", sources: "Quellen: ", view: "Ansicht", pages: "Seiten", map: "Knowledge Map", log: "Log", brokenLinks: "defekte Links", search: "Wiki durchsuchen", placeholder: "Titel, Pfad, Tag, Status, Inhalt", onlyProblems: "Nur Seiten mit Problemen", count: "von", changed: " · Quelle verändert", noSource: " · ohne Quelle", logTitle: "Wiki-Log", noLog: "Kein Log verfügbar.", wikiPages: "Wiki-Seiten", citations: "Zitate", noCitations: "Diese Seite nennt keine Quelle. Aussagen darauf lassen sich nicht überprüfen.", changedBadge: "Quelle hat sich geändert", unknown: "unbekannte Quelle", noHash: "ohne Hash — Drift nicht feststellbar", references: "Verweise und Medien", external: "Externe Vorschauen werden erst auf Klick geladen. Vorher verlässt keine Anfrage diese Seite.", noPage: "Keine Seite gefunden."
+    rejected: "abgelehnt", missing: "fehlt", preview: "Vorschau laden — sendet eine Anfrage an", bundle: "KB im Bundle", mapTitle: "Knowledge Map", mapIntro: "Knoten sind Konzeptseiten, Kanten stammen aus Wiki-Links, Tags und zitierten Quellen — nicht aus der Ordnerstruktur. Defekte Verweise bleiben sichtbar.", withoutSource: "ohne Quelle", pointsTo: "Verweist auf: ", nothing: "nichts", linkedBy: "Wird verlinkt von: ", nobody: "niemandem", sources: "Quellen: ", view: "Ansicht", pages: "Seiten", map: "Knowledge Map", log: "Log", brokenLinks: "defekte Links", search: "Wiki durchsuchen", placeholder: "Titel, Pfad, Tag, Status, Inhalt", onlyProblems: "Nur Seiten mit Problemen", count: "von", changed: " · Quelle verändert", noSource: " · ohne Quelle", logTitle: "Wiki-Log", noLog: "Kein Log verfügbar.", wikiPages: "Wiki-Seiten", citations: "Zitate", noCitations: "Diese Seite nennt keine Quelle. Aussagen darauf lassen sich nicht überprüfen.", changedBadge: "Quelle hat sich geändert", unknown: "unbekannte Quelle", noHash: "ohne Hash — Drift nicht feststellbar", references: "Verweise und Medien", external: "Externe Vorschauen werden erst auf Klick geladen. Vorher verlässt keine Anfrage diese Seite.", noPage: "Keine Seite gefunden.", supersededBy: "Ersetzt durch", superseded: "ersetzt"
   };
 }
 
@@ -43,6 +43,8 @@ export interface WikiExplorerPage {
   issues?: string[];
   lifecycle?: "draft" | "stable" | "deprecated";
   trustTier?: "verified" | "outdated" | "generated" | "unattributed";
+  /** `superseded_by`: a path in the bundle or a URI. */
+  supersededBy?: string | null;
 }
 
 export interface KnowledgeGraphData {
@@ -154,6 +156,13 @@ function safeHost(target: string, locale: MarketingLocale): string {
  * that says which pages link where is readable, and a hairball is not. The Document Map stays a
  * separate view mode — the folder a page lives in is not a claim about what it means.
  */
+/** The replacement page as a link: inside the wiki by title, a web address externally; anything else stays text. */
+function Successor({ target, page, onSelect }: { target: string; page: WikiExplorerPage | undefined; onSelect: (path: string) => void }) {
+  if (page) return <button type="button" onClick={() => onSelect(page.path)} className="text-left font-semibold text-[#B84218] underline">{page.title}</button>;
+  if (/^https?:\/\//i.test(target)) return <a href={target} target="_blank" rel="noopener noreferrer nofollow" className="font-semibold text-[#B84218] underline">{target}</a>;
+  return <>{target}</>;
+}
+
 function KnowledgeMap({ graph, onSelect, locale }: { graph: KnowledgeGraphData; onSelect: (path: string) => void; locale: MarketingLocale }) {
   const copy = wikiCopy(locale);
   const byId = useMemo(() => new Map(graph.nodes.map((node) => [node.id, node])), [graph.nodes]);
@@ -350,6 +359,7 @@ export function WikiExplorer({ pages, graph, graphHealth, log, locale = "de" }: 
                   }`}
                 >
                   <span className="block text-sm font-semibold">{page.title}</span>
+                  {page.supersededBy && <span className="mt-1 block" data-testid="wiki-superseded-badge"><Badge className="border-amber-300 bg-amber-50 text-amber-900">{copy.superseded}</Badge></span>}
                   <span className="mt-1 block text-xs text-neutral-500">
                     {page.type}
                     {(page.citationSummary?.drifted ?? 0) > 0 ? copy.changed : ""}
@@ -374,6 +384,11 @@ export function WikiExplorer({ pages, graph, graphHealth, log, locale = "de" }: 
                     <Badge key={tag} className="border-neutral-300 bg-white text-neutral-600">#{tag}</Badge>
                   ))}
                 </div>
+                {selected.supersededBy && (
+                  <p className="mt-3 text-sm text-amber-900 [overflow-wrap:anywhere]" data-testid="wiki-superseded-by">
+                    {copy.supersededBy} <Successor target={selected.supersededBy} page={pages.find((page) => page.path === selected.supersededBy)} onSelect={setSelectedPath} />
+                  </p>
+                )}
 
                 <pre className="mt-6 whitespace-pre-wrap font-sans text-[15px] leading-7 text-neutral-700">{selected.content}</pre>
 

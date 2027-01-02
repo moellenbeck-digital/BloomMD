@@ -1,12 +1,17 @@
 {
   "name": "@bloommd/wiki-cli",
-  "version": "0.8.0-develop.83",
+  "version": "0.8.0-develop.90",
   "license": "Elastic-2.0",
   "private": true,
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./workspace": "./src/workspace.ts",
+    "./mcp": "./src/mcp.ts",
+    "./knowledge-mcp": "./src/knowledge-mcp.ts",
+    "./knowledge-service": "./src/knowledge-service.ts",
+    "./knowledge-store": "./src/knowledge-store.ts",
+    "./cloud-semantic": "./src/cloud-semantic.ts",
     "./report": "./src/report.ts"
   },
   "bin": {

@@ -83,6 +83,24 @@ describe.skipIf(!url)("semantic backend in server, CLI and MCP @t805 (Postgres w
     `;
     return document.id;
   };
+  /** One card with several sections `n1`, `n2`, ... (`distances[i]` for `n{i+1}`), each indexed the way the indexer would (#1312). Returns the stored hash of each node's chunk. */
+  const mapWithNodes = async (workspaceId: string, filename: string, distances: number[]) => {
+    const title = filename.replace(/\.md$/, "");
+    const sections = distances.map((_, index) => `## Abschnitt ${index + 1} <!-- bloommd:id=n${index + 1} -->\n\nText zu Abschnitt ${index + 1} der Bahnfahrt.\n`).join("\n");
+    const markdown = `---\ntype: learning\ntitle: "${title}"\nstatus: neu\ntags: ["coder"]\n---\n# ${title} <!-- bloommd:id=root -->\n\n${sections}`;
+    const document = await db.writeCloudDocument({ userId: aliceId, workspaceId, filename, markdown, frontmatter: {} });
+    const hashes: Record<string, string> = {};
+    for (const [index, distance] of distances.entries()) {
+      const nodeId = `n${index + 1}`;
+      const chunk = chunkMap({ path: filename, version: "1", markdown }).find((entry) => entry.nodeId === nodeId)!;
+      hashes[nodeId] = chunkContentHash(chunk, MODEL);
+      await sql`
+        insert into bloom_embedding_chunks (workspace_id, document_id, document_version, node_id, chunk_no, content_hash, model_id, embedding)
+        values (${workspaceId}, ${document.id}, 1, ${nodeId}, ${chunk.chunkNo}, ${hashes[nodeId]}, ${MODEL}, ${`[${at(distance).join(",")}]`}::vector)
+      `;
+    }
+    return hashes;
+  };
   const agent = (name: string, options: { scope?: "read" | "write"; workspaceIds?: string[] } = {}) =>
     db.createAccessToken({ userId: aliceId, name: `${name} ${run}-${++counter}`, scope: options.scope ?? "write", agentName: name, ...(options.workspaceIds ? { workspaceIds: options.workspaceIds } : {}) });
   const setRights = (workspaceId: string, tokenId: string, access: Rights, areas: Record<string, Rights> = {}) => db.setAgentTokenRights({ userId: aliceId, workspaceId, tokenId, rights: { access, areas } });
@@ -243,6 +261,53 @@ describe.skipIf(!url)("semantic backend in server, CLI and MCP @t805 (Postgres w
     // A right taken away applies to the very next question (F6: no rights cache).
     await setRights(ws, reader.id, "kein");
     expect(hitPaths(await api(reader.token, ws, { query: QUESTION }))).toEqual([]);
+  });
+
+  test("API @t1312: a card with several matching sections appears once with its best section; the second card follows at rank 2; no path twice", async () => {
+    const ws = await newWorkspace();
+    // Three sections of one card match the question; section 2 is the nearest. A second card is farther than all three.
+    const hashes = await mapWithNodes(ws, "Learnings › coder – Mehrere Abschnitte.md", [0.4, 0.1, 0.3]);
+    const second = await mapWithNodes(ws, "Learnings › coder – Zweite Karte.md", [0.6]);
+    const answer = await api(ownerToken, ws, { query: QUESTION });
+    expect(answer.status).toBe(200);
+    expect(answer.body).toMatchObject({ available: true, modelId: MODEL });
+    const hits = answer.body!.hits as Array<{ path: string; nodeId: string; chunkNo: number; contentHash: string }>;
+    expect(hits).toEqual([
+      { path: "Learnings › coder – Mehrere Abschnitte.md", nodeId: "n2", chunkNo: expect.any(Number), contentHash: hashes.n2 },
+      { path: "Learnings › coder – Zweite Karte.md", nodeId: "n1", chunkNo: expect.any(Number), contentHash: second.n1 },
+    ]);
+    expect(new Set(hits.map((hit) => hit.path)).size).toBe(hits.length);
+    expect(Object.keys(answer.body!).sort()).toEqual(["available", "hits", "modelId"]);
+    expect(JSON.stringify(answer.body)).not.toMatch(/similarity|score|distance|rank/);
+  });
+
+  test("API @t1312: the same holds for an agent token, and a card outside its rights stays out even when it is nearer", async () => {
+    const ws = await newWorkspace();
+    await mapWithNodes(ws, "Gehalt – Liste.md", [0.01, 0.02]);
+    const hashes = await mapWithNodes(ws, "Learnings › coder – Offen.md", [0.5, 0.2, 0.3]);
+    await mapWithNodes(ws, "Learnings › coder – Weiter hinten.md", [0.7, 0.8]);
+    const reader = await agent("Leser T1312", { scope: "read", workspaceIds: [ws] });
+    await setRights(ws, reader.id, "kein", { "Learnings/coder": "read" });
+    const answer = await api(reader.token, ws, { query: QUESTION });
+    expect(answer.status).toBe(200);
+    expect(hitPaths(answer)).toEqual(["Learnings › coder – Offen.md#n2", "Learnings › coder – Weiter hinten.md#n1"]);
+    expect((answer.body!.hits as Array<{ contentHash: string }>)[0]!.contentHash).toBe(hashes.n2);
+    expect(JSON.stringify(answer.body)).not.toMatch(/Gehalt/);
+  });
+
+  test("API @t1312: `perCard: false` (the client of the hybrid search) still gets one hit per node, the nearest first", async () => {
+    const ws = await newWorkspace();
+    await mapWithNodes(ws, "Learnings › coder – Mehrere Abschnitte.md", [0.4, 0.1]);
+    await mapWithNodes(ws, "Learnings › coder – Zweite Karte.md", [0.2]);
+    expect(hitPaths(await api(ownerToken, ws, { query: QUESTION, perCard: false }))).toEqual([
+      "Learnings › coder – Mehrere Abschnitte.md#n2",
+      "Learnings › coder – Zweite Karte.md#n1",
+      "Learnings › coder – Mehrere Abschnitte.md#n1",
+    ]);
+    // Not set (a plain REST caller) or true: one hit per card.
+    for (const body of [{ query: QUESTION }, { query: QUESTION, perCard: true }]) {
+      expect(hitPaths(await api(ownerToken, ws, body))).toEqual(["Learnings › coder – Mehrere Abschnitte.md#n2", "Learnings › coder – Zweite Karte.md#n1"]);
+    }
   });
 
   test("API: 404 for a workspace of someone else or one the token is not bound to, 400 for a missing question; no question in any answer", async () => {

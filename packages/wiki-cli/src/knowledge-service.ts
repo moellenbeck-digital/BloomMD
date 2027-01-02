@@ -3,10 +3,13 @@
  * undo, and proposals that only a person can apply (never the agent itself).
  */
 import { resolveCrossMapNode } from "@bloommd/core/obsidian-markdown";
+import { hasReadableFrontmatter, parseFrontmatter } from "@bloommd/core/frontmatter";
+import { lesestandExclusion, unreadableReviewDates } from "@bloommd/core/knowledge-lesestand";
 import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, isUnfinishedArea, MAX_TITLE_LENGTH, newAgentId, normalizeAreaPath, shortenTitle, stricter, stripAreaPrefix, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
+  knowledgeProposalIds,
   crossMapTarget,
   crossMapTargets,
   type CrossMapTarget,
@@ -84,12 +87,12 @@ import { collectChangedMaps } from "./changed-maps";
 import { frontmatterCitation, nodeCitations, type Citation } from "@bloommd/core/citation";
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
 import { rankMaps, similarMaps, type SimilarMap, type SimilarMapInput } from "@bloommd/core/knowledge-similar";
-import { keywordSearchHint } from "@bloommd/core/search-hint";
+import { keywordSearchHint, retiredSearchHint } from "@bloommd/core/search-hint";
 import { readAhead, readInBatches, SEARCH_READ_CONCURRENCY } from "./read-ahead";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
-import { accessFor, CloudKnowledgeStore, READ_MANY_BATCH, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
-import { agentRightsByName, NarrowedVaultStore, readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
-import { CloudAgentError, type CloudAreaRequest, type CloudChange } from "./cloud-agent";
+import { accessFor, CloudKnowledgeStore, READ_MANY_BATCH, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeMapEntry, type KnowledgeStore } from "./knowledge-store";
+import { agentRightsByName, isBoundToPerson, NarrowedVaultStore, onBehalfEntry, readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
+import { CloudAgentError, type CloudAreaRequest, type CloudChange, type CloudOwnProposal } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
 import { AgentContextError, contextCard, CONTEXT_START_TITLE, fitCards, judgeContextCard, linkCandidatePaths, maskHiddenLinks, parseContextInput, type ContextCard, type ContextReason } from "./agent-context";
 import { agentKey, findGateStart, GATE_START_EVENT, GateAccessDeniedError, parseGateFinishInput, parseGateStartInput, type GateFinishResult, type GateMap, type GateStartNote, type GateStartResult } from "./agent-gate";
@@ -168,10 +171,32 @@ function commitResult(result: Omit<CommitResult, "status" | "nodes">, markdown: 
   };
 }
 
+/** A proposal is not in the map yet: name the nodes the map already has by the ids it has now (#1270). */
+function inCurrentIds(result: CommitResult, current: string, proposed: string, inputs: KnowledgeNodeInput[]): CommitResult {
+  if (result.mode !== "proposed" || inputs.length === 0) return result;
+  const known = knowledgeProposalIds(current, proposed, inputs);
+  const now = (id: string) => known.get(id) ?? id;
+  const metadataNow = (metadata: NonNullable<CommitResult["nodes"][number]["metadata"]>) => ({
+    ...metadata,
+    ...(metadata.relations ? { relations: metadata.relations.map((relation) => ({ ...relation, target: now(relation.target) })) } : {}),
+    // Free text stays as it is: only the id of a node of the map is in `known`.
+    ...(metadata.blockedBy ? { blockedBy: now(metadata.blockedBy) } : {}),
+  });
+  return {
+    ...result,
+    nodes: result.nodes.map((node) => ({ ...node, id: now(node.id), ...(node.parentId ? { parentId: now(node.parentId) } : {}), ...(node.metadata ? { metadata: metadataNow(node.metadata) } : {}) })),
+    created: result.created.map(now),
+    updated: result.updated.map(now),
+    ids: Object.fromEntries(Object.entries(result.ids).map(([key, id]) => [key, now(id)])),
+  };
+}
+
 export interface SearchOptions extends KnowledgeFilter {
   area?: string;
   /** Also return expired maps and maps marked veraltet/ersetzt. */
   includeStale?: boolean;
+  /** Only released and valid maps (`lesestandExclusion`), sorted out before any `limit`; a pending proposal is not one. */
+  onlyReleased?: boolean;
   /** More tags, all of which a map must carry (in addition to `tag`); like a role plus a topic. */
   tags?: string[];
   limit?: number;
@@ -216,6 +241,21 @@ export interface StaleOptions {
   /** Also list nodes whose `updatedAt` lies more than this many days before today. */
   nodesOlderThanDays?: number;
   now?: Date;
+}
+
+/** A map whose review date (or whole frontmatter) cannot be read, so it never shows up as due. */
+export interface StaleUnreadable {
+  path: string;
+  title: string;
+  area: string;
+  field: "review_by" | "stale_after" | "frontmatter";
+  /** The stored value, shortened; not for a broken frontmatter. */
+  value?: string;
+}
+
+function shortValue(value: unknown): string {
+  const text = Array.from(typeof value === "string" ? value : (JSON.stringify(value) ?? String(value)));
+  return text.length > 40 ? `${text.slice(0, 40).join("")}…` : text.join("");
 }
 
 /** The most nodes `stale` lists; `nodeCount` still counts all of them. */
@@ -272,7 +312,27 @@ export interface SearchHit {
   rank?: number;
   /** Only in `semantic` and `hybrid`: which list(s) found the node. */
   foundBy?: FoundBy;
+  /** Cloud only (#1298): the map is an open proposal of this agent token, "nicht freigegeben". Others never see it. You may link to it. */
+  proposed?: true;
+  notice?: string;
 }
+
+/** What marks a map that is still an open proposal of the calling agent token (#1298). */
+export const PROPOSED_NOTICE = "nicht freigegeben / not released: waits for the review of the workspace owner; the content may still change or be rejected";
+const proposedMark = (document: { proposed?: true }) => (document.proposed ? { proposed: true as const, notice: PROPOSED_NOTICE } : {});
+
+/** The most maps one page of the release list may ask for. */
+export const RELEASE_PAGE_MAX = 500;
+/** Order of the release list; the code units break the tie of two spellings that `localeCompare` calls equal. */
+/** `freigabe` as the gate sees it; who released it and when only while that release holds. */
+function releaseFields(markdown: string) {
+  const freigabe = effectiveKnowledgeRelease(markdown);
+  if (freigabe !== "freigegeben") return { freigabe };
+  const { freigegeben_von, freigegeben_am } = readKnowledgeRelease(markdown);
+  return { freigabe, ...(freigegeben_von ? { freigegeben_von } : {}), ...(freigegeben_am ? { freigegeben_am } : {}) };
+}
+const comparePaths = (a: string, b: string): number => a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0);
+const isReleasedAndValid = (document: KnowledgeDocument, now: Date): boolean => !document.proposed && lesestandExclusion(document.markdown, now) === null;
 
 /** `ingest` takes the original text up to this many characters (Unicode code points). */
 export const INGEST_MAX_TEXT_CHARS = 200_000;
@@ -510,6 +570,13 @@ function trustFields(lifecycle: ReturnType<typeof knowledgeLifecycle>, frontmatt
   };
 }
 
+/** What an answer says when folders are missing from it (#1291); `existing` is the hint it has already. */
+function unavailableFolderNote(folders: string[], existing?: string): { unavailableFolders?: string[]; hint?: string } {
+  if (folders.length === 0) return {};
+  const note = `${folders.length} folder(s) could not be loaded (probably only in iCloud): ${folders.join(", ")}. Their maps are missing from this answer.`;
+  return { unavailableFolders: folders, hint: existing ? `${existing} · ${note}` : note };
+}
+
 /** The map's area is `filter` or lies below it ("Learnings" also finds "Learnings/dev-team"). */
 function inArea(area: string, filter: string): boolean {
   return areaCovers(filter, area);
@@ -691,11 +758,11 @@ export class KnowledgeService {
   }
 
   private log(event: Record<string, unknown>): Promise<void> {
-    return this.ledger.log(event);
+    return this.ledger.log({ ...event, ...(this.cloud ? {} : onBehalfEntry()) });
   }
 
   async overview() {
-    const maps = await this.store.list();
+    const { maps, folders } = await this.listWithFolders();
     const config = await this.rights();
     const limit = await this.options.readLimit?.();
     const areas = [...new Set(maps.map((map) => map.area))].sort().map((area) => ({
@@ -704,14 +771,25 @@ export class KnowledgeService {
       access: limit ? stricter(accessFor(config, area), accessFor(limit, area)) : accessFor(config, area),
     }));
     const unavailable = maps.filter((map) => map.available === false).length;
+    const unreadHint = `${unavailable} file(s) could not be read (probably only in iCloud); search skips them.`;
     return {
       target: this.store.kind,
       defaultAccess: limit ? stricter(config.access, limit.access) : config.access,
       areas,
       maps: maps.slice(0, 300),
       truncated: maps.length > 300,
-      ...(unavailable ? { unavailable, hint: `${unavailable} file(s) could not be read (probably only in iCloud); search skips them.` } : {}),
+      ...(unavailable ? { unavailable, hint: unreadHint } : {}),
+      ...unavailableFolderNote(folders, unavailable ? unreadHint : undefined),
     };
+  }
+
+  /** The listing, and the folders that could not be loaded (#1291), limited to `area` and what lies around it. */
+  private async listWithFolders(options: { area?: string } = {}): Promise<{ maps: KnowledgeMapEntry[]; folders: string[] }> {
+    const folders: string[] = [];
+    const maps = await this.store.list({ onUnavailableFolder: (folder) => {
+      if (options.area === undefined || inArea(folder, options.area) || inArea(options.area, folder)) folders.push(folder);
+    } });
+    return { maps, folders: folders.sort() };
   }
 
   /**
@@ -788,9 +866,9 @@ export class KnowledgeService {
     const frontmatter = readKnowledgeFrontmatter(document.markdown);
     const trust = {
       ...trustFields(knowledgeLifecycle(frontmatter, knowledgeValidityDay(now)), frontmatter),
-      ...(isKnowledgeMap(document.markdown) ? { freigabe: effectiveKnowledgeRelease(document.markdown) } : {}),
+      ...(isKnowledgeMap(document.markdown) ? releaseFields(document.markdown) : {}),
     };
-    const map = { path: document.path, version: document.version, area: this.areaOf(document.path), ...trust, ...outline };
+    const map = { path: document.path, version: document.version, area: this.areaOf(document.path), ...trust, ...proposedMark(document), ...outline };
     if (nodeId === undefined) return map;
     // Outline order is depth first: a parent always comes before its children.
     const subtree = new Set([nodeId]);
@@ -814,7 +892,7 @@ export class KnowledgeService {
       if (!target || !boundary) return relation;
       return { ...relation, resolved: await this.resolveCrossMapTarget(target, boundary) };
     }));
-    return { path: document.path, version: document.version, area: this.areaOf(document.path), node: { ...node, relations } };
+    return { path: document.path, version: document.version, area: this.areaOf(document.path), ...proposedMark(document), node: { ...node, relations } };
   }
 
   /**
@@ -852,6 +930,22 @@ export class KnowledgeService {
   }
 
   /**
+   * The maps of a `list()` with their text, in the order of `maps`; `document` is null for a map that cannot be read (#1411).
+   * Read in bulk like the keyword search (#1364): in packages when the store can (`readMany`), else a bounded number at once.
+   * For callers that need every map; nothing is kept for the next call.
+   */
+  async *readListed(maps: readonly KnowledgeMapEntry[]): AsyncGenerator<{ map: KnowledgeMapEntry; document: KnowledgeDocument | null }> {
+    const reads = this.store.readMany
+      ? readInBatches(maps.map((map) => map.path), (paths) => this.store.readMany!(paths))
+      : readAhead(maps, (map) => this.store.read(map.path));
+    try {
+      for (let index = 0; index < maps.length; index++) yield { map: maps[index]!, document: await reads.get(index) };
+    } finally {
+      reads.stop();
+    }
+  }
+
+  /**
    * Every map the agent can read, except `skip`; one the store refuses to read is left out, never reported.
    * `unread` holds those of them the rights do allow (a failed request): link resolution must not
    * treat a title as unique because one of its maps is missing for the moment.
@@ -859,9 +953,7 @@ export class KnowledgeService {
   private async readableMaps(skip?: string): Promise<{ files: Array<{ path: string; markdown: string }>; unread: string[] }> {
     const files: Array<{ path: string; markdown: string }> = [];
     const failed: string[] = [];
-    for (const map of await this.store.list()) {
-      if (map.available === false || map.path === skip) continue;
-      const document = await this.store.read(map.path).catch(() => null);
+    for await (const { map, document } of this.readListed((await this.store.list()).filter((entry) => entry.available !== false && entry.path !== skip))) {
       if (document) files.push({ path: document.path, markdown: document.markdown });
       else failed.push(map.path);
     }
@@ -951,7 +1043,7 @@ export class KnowledgeService {
   }
 
   /** `similar` only where nothing was found: maps that cover most of the query in other word forms. Never mixed into `hits`. */
-  private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[]; similar?: SimilarSuggestion[] }> {
+  private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[]; similar?: SimilarSuggestion[]; hint?: string; unavailableFolders?: string[] }> {
     const limit = options.limit ?? 40;
     const filter: KnowledgeFilter = { status: options.status, tag: options.tag, scope: options.scope };
     const moreTags = options.tags ?? [];
@@ -962,8 +1054,11 @@ export class KnowledgeService {
     const boundary = await this.readBoundary(options.now);
     // Z2 judges as of the same moment as the rights (#666): `boundary.now`, never a second clock read.
     const day = knowledgeValidityDay(boundary.now);
-    const maps = (await this.store.list()).filter((map) => boundary.canRead(map.path) && map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
+    const listing = await this.listWithFolders({ area: options.area });
+    const maps = listing.maps.filter((map) => boundary.canRead(map.path) && map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
     const hits: SearchHit[] = [];
+    // #1367: readable maps that fit the query and the filters and are left out only because they are expired or retired.
+    let retired = 0;
     // What the search looked at: readable, valid and within the filters, so a suggestion cannot name anything else.
     const candidates: Array<SimilarMapInput & { hits: Array<() => SearchHit> }> = [];
     // #1364: the readable maps are read in bulk when the store can (`readMany`: a cloud store asks the server for packages of maps), else
@@ -983,12 +1078,17 @@ export class KnowledgeService {
         if (!document) continue;
         const frontmatter = readKnowledgeFrontmatter(document.markdown);
         if (!matchesKnowledgeFilter(frontmatter, filter) || moreTags.some((tag) => !matchesKnowledgeFilter(frontmatter, { tag }))) continue;
+        if (options.onlyReleased && !isReleasedAndValid(document, boundary.now)) continue;
         const lifecycle = knowledgeLifecycle(frontmatter, day);
-        if (!options.includeStale && filter.status === undefined && isKnowledgeRetired(lifecycle)) continue;
+        if (!options.includeStale && filter.status === undefined && isKnowledgeRetired(lifecycle)) {
+          // Counted by the rule of a hit: the map must have one (frontmatter or node) for this query. A search without a word lists by filter only and stops at `limit`, so it has no count.
+          if (query.trim() && (searchKnowledgeFrontmatter(frontmatter, query, document.markdown) || searchKnowledge(document.markdown, query, 1).length > 0)) retired++;
+          continue;
+        }
         const trust = trustFields(lifecycle, frontmatter);
         if (!query.trim()) {
           const snippet = [frontmatter.status && `status: ${frontmatter.status}`, frontmatter.scope && `scope: ${frontmatter.scope}`, frontmatter.tags.length > 0 && `tags: ${frontmatter.tags.join(", ")}`].filter(Boolean).join("; ");
-          hits.push({ path: map.path, nodeId: "", kind: "map", title: frontmatter.title ?? map.title, snippet, ...trust });
+          hits.push({ path: map.path, nodeId: "", kind: "map", title: frontmatter.title ?? map.title, snippet, ...trust, ...proposedMark(document) });
           continue;
         }
         const found: Array<() => SearchHit> = [];
@@ -1000,14 +1100,14 @@ export class KnowledgeService {
           // #770: the frontmatter hit is quoted like the others (same build, same boundary): empty section, the matched line as excerpt.
           found.push(() => {
             const citation = frontmatterCitation(boundary, document, terms, inFrontmatter.field);
-            return { path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust, ...(citation ? { citation } : {}) };
+            return { path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust, ...proposedMark(document), ...(citation ? { citation } : {}) };
           });
         }
         let cite: ReturnType<typeof nodeCitations> | undefined;
         for (const hit of searchKnowledge(document.markdown, query, limit)) {
           found.push(() => {
             const citation = (cite ??= nodeCitations(boundary, document))(hit.nodeId, terms);
-            return { path: map.path, kind: "node", ...hit, ...trust, ...(citation ? { citation } : {}) };
+            return { path: map.path, kind: "node", ...hit, ...trust, ...proposedMark(document), ...(citation ? { citation } : {}) };
           });
         }
       }
@@ -1017,7 +1117,8 @@ export class KnowledgeService {
     hits.push(...pickHits(query, candidates.filter((candidate) => candidate.hits.length > 0), limit, options.rankByFit === true).map((hit) => hit()));
     // Only path and title leave: `matched` would repeat words of the query, which the actor typed but a measurement of leaks cannot tell from a forbidden text.
     const similar: SimilarSuggestion[] = hits.length === 0 ? similarMaps(query, candidates).map(({ path, title }) => ({ path, title })) : [];
-    return { query, hits: hits.slice(0, limit), ...(similar.length > 0 ? { similar } : {}) };
+    const hint = retiredSearchHint(retired);
+    return { query, hits: hits.slice(0, limit), ...(similar.length > 0 ? { similar } : {}), ...(hint ? { hint } : {}), ...unavailableFolderNote(listing.folders, hint) };
   }
 
   /**
@@ -1038,18 +1139,36 @@ export class KnowledgeService {
   private async rankedSearch(query: string, options: SearchOptions, mode: Exclude<SearchMode, "keyword">): Promise<{ query: string; hits: SearchHit[]; mode: SearchMode; similar?: SimilarSuggestion[]; hint?: string }> {
     if (!query.trim()) throw new KnowledgeInputError(`query must not be empty for mode ${mode}.`);
     const includeStale = options.includeStale === true;
-    const answer = await this.semanticAnswer(query, includeStale);
+    // With `onlyReleased` an expired or retired map can never be a hit, so the backend need not spend its list on one.
+    const answer = await this.semanticAnswer(query, includeStale && !options.onlyReleased);
     const unavailable = !answer;
     if (unavailable && mode === "semantic") return { query, mode, hits: [], hint: SEMANTIC_NOT_AVAILABLE_HINT };
     if (unavailable) {
       // Keyword hits only, as the keyword search gives them, and the hint that the other half is missing.
       const keyword = await this.keywordSearch(query, { ...options, limit: options.fallbackLimit ?? options.limit });
-      return { query, mode, hits: await this.stillReadable(keyword.hits), ...(keyword.similar ? { similar: keyword.similar } : {}), hint: SEMANTIC_NOT_AVAILABLE_HINT };
+      return { query, mode, hits: await this.stillReadable(keyword.hits), ...(keyword.similar ? { similar: keyword.similar } : {}), hint: SEMANTIC_NOT_AVAILABLE_HINT, ...unavailableFolderNote(keyword.unavailableFolders ?? [], SEMANTIC_NOT_AVAILABLE_HINT) };
     }
 
     const limit = Math.min(Math.max(1, Math.trunc(options.limit ?? HYBRID_DEFAULT_LIMIT)), HYBRID_LIST_LIMIT);
     const lexical = mode === "hybrid" ? (await this.keywordSearch(query, { ...options, limit: HYBRID_LIST_LIMIT, rankByFit: true })).hits : [];
-    const semantic = answer.hits.filter((hit) => options.area === undefined || inArea(this.areaOf(hit.path), options.area)).slice(0, HYBRID_LIST_LIMIT);
+    const boundary = await this.readBoundary(options.now);
+    const documents = new Map<string, KnowledgeDocument | null>();
+    const read = async (path: string) => {
+      if (!documents.has(path)) documents.set(path, boundary.canRead(path) ? await this.store.read(path).catch(() => null) : null);
+      return documents.get(path) ?? null;
+    };
+    let semantic = answer.hits.filter((hit) => options.area === undefined || inArea(this.areaOf(hit.path), options.area));
+    if (options.onlyReleased) {
+      // Before the cap and the fusion, so a map that is not released takes no place from a released one.
+      const released: SemanticBackendHit[] = [];
+      for (const hit of semantic) {
+        if (released.length >= HYBRID_LIST_LIMIT) break;
+        const document = await read(hit.path);
+        if (document && isReleasedAndValid(document, boundary.now)) released.push(hit);
+      }
+      semantic = released;
+    }
+    semantic = semantic.slice(0, HYBRID_LIST_LIMIT);
 
     const key = (node: RankedNode) => `${node.path}\u0000${node.nodeId}`;
     const lexicalByNode = new Map<string, SearchHit>();
@@ -1066,15 +1185,9 @@ export class KnowledgeService {
       semantic.map(({ path, nodeId }) => ({ path, nodeId })),
     ).slice(0, limit);
 
-    const boundary = await this.readBoundary(options.now);
     const day = knowledgeValidityDay(boundary.now);
     const filter: KnowledgeFilter = { status: options.status, tag: options.tag, scope: options.scope };
     const moreTags = options.tags ?? [];
-    const documents = new Map<string, KnowledgeDocument | null>();
-    const read = async (path: string) => {
-      if (!documents.has(path)) documents.set(path, boundary.canRead(path) ? await this.store.read(path).catch(() => null) : null);
-      return documents.get(path) ?? null;
-    };
 
     const hits: SearchHit[] = [];
     for (const node of fused) {
@@ -1157,17 +1270,27 @@ export class KnowledgeService {
     const stale = [];
     const withoutOwner: Array<{ path: string; title: string; area: string }> = [];
     const nodes: StaleNode[] = [];
+    const unreadable: StaleUnreadable[] = [];
     let nodesWithoutUpdatedAt = 0;
-    let mapsNotRead = 0;
-    for (const map of (await this.store.list()).filter((entry) => options.area === undefined || inArea(entry.area, options.area))) {
-      const document = map.available === false ? null : await this.store.read(map.path).catch(() => null);
+    const listing = await this.listWithFolders({ area: options.area });
+    const listed = listing.maps.filter((entry) => options.area === undefined || inArea(entry.area, options.area));
+    const available = listed.filter((entry) => entry.available !== false);
+    let mapsNotRead = listed.length - available.length;
+    for await (const { map, document } of this.readListed(available)) {
       if (!document) {
         mapsNotRead += 1;
         continue;
       }
       const frontmatter = readKnowledgeFrontmatter(document.markdown);
+      // Before the filters for a broken head: its tags and scope are unknown, and no other list would ever name it.
+      if (!hasReadableFrontmatter(document.markdown)) unreadable.push({ path: map.path, title: map.title, area: map.area, field: "frontmatter" });
       if (!matchesKnowledgeFilter(frontmatter, filter)) continue;
       const title = frontmatter.title ?? map.title;
+      if (hasReadableFrontmatter(document.markdown)) {
+        for (const { field, value } of unreadableReviewDates(parseFrontmatter(document.markdown).data)) {
+          unreadable.push({ path: map.path, title, area: map.area, field, value: shortValue(value) });
+        }
+      }
       if (cutoff) {
         for (const node of outlineMarkdown(document.markdown, nodeDay).nodes) {
           if (!node.updatedAt) nodesWithoutUpdatedAt += 1;
@@ -1194,6 +1317,7 @@ export class KnowledgeService {
     return {
       stale: stale.sort((a, b) => a.review_by.localeCompare(b.review_by) || a.path.localeCompare(b.path)),
       ...(options.withoutOwner ? { withoutOwner: withoutOwner.sort((a, b) => a.path.localeCompare(b.path)) } : {}),
+      ...(unreadable.length ? { unreadable: unreadable.sort((a, b) => a.path.localeCompare(b.path)) } : {}),
       ...(cutoff
         ? {
             nodesUpdatedBefore: cutoff,
@@ -1204,6 +1328,7 @@ export class KnowledgeService {
             ...(mapsNotRead ? { mapsNotRead } : {}),
           }
         : {}),
+      ...unavailableFolderNote(listing.folders),
     };
   }
 
@@ -1240,8 +1365,8 @@ export class KnowledgeService {
     })()).get(path)!;
     let boundary: Promise<ReadBoundary> | undefined;
     let undatedHidden = 0;
-    for (const map of (await this.store.list()).filter((entry) => entry.available !== false && (options.area === undefined || inArea(entry.area, options.area)))) {
-      const document = await this.store.read(map.path).catch(() => null);
+    const listing = await this.listWithFolders({ area: options.area });
+    for await (const { map, document } of this.readListed(listing.maps.filter((entry) => entry.available !== false && (options.area === undefined || inArea(entry.area, options.area))))) {
       if (!document) continue;
       documents.set(map.path, document);
       for (const task of knowledgeTasks(document.markdown, includeDone, options.now)) {
@@ -1273,20 +1398,20 @@ export class KnowledgeService {
     const listed: ListedTask[] = await Promise.all(result.map(async (task): Promise<ListedTask> => (task.relations ? { ...task, relations: await resolveRelations(task) } : (task as ListedTask))));
     // Array.prototype.sort is stable, so equal due and path keep document order.
     const tasks = listed.sort((a, b) => compareTaskDue(a, b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    return { tasks, ...(options.dueBefore && !options.includeUndated ? { undatedHidden } : {}) };
+    return { tasks, ...(options.dueBefore && !options.includeUndated ? { undatedHidden } : {}), ...unavailableFolderNote(listing.folders) };
   }
 
   /** Decisions across maps; `state` keeps only those (a decision without a stored state is `proposed`). */
   async decisions(area?: string, state?: KnowledgeDecision["decision"]) {
     const result = [];
-    for (const map of (await this.store.list()).filter((entry) => entry.available !== false && (area === undefined || inArea(entry.area, area)))) {
-      const document = await this.store.read(map.path).catch(() => null);
+    const listing = await this.listWithFolders({ area });
+    for await (const { map, document } of this.readListed(listing.maps.filter((entry) => entry.available !== false && (area === undefined || inArea(entry.area, area))))) {
       if (!document) continue;
       for (const decision of knowledgeDecisions(document.markdown)) {
         if (!state || decision.decision === state) result.push({ path: map.path, mapTitle: map.title, ...decision });
       }
     }
-    return { decisions: result };
+    return { decisions: result, ...unavailableFolderNote(listing.folders) };
   }
 
   /**
@@ -1339,9 +1464,11 @@ export class KnowledgeService {
  */
   private async gateMaps(area: string, day: string): Promise<GateMap[]> {
     const found: GateMap[] = [];
+    const visible: KnowledgeMapEntry[] = [];
     for (const entry of await this.store.list()) {
-      if (entry.available === false || !inArea(entry.area, area) || !(await this.visible(entry.area))) continue;
-      const document = await this.store.read(entry.path).catch(() => null);
+      if (entry.available !== false && inArea(entry.area, area) && (await this.visible(entry.area))) visible.push(entry);
+    }
+    for await (const { map: entry, document } of this.readListed(visible)) {
       if (!document) continue;
       // Only what is released counts (#636): `freigegeben`, or an existing map that the old rule counts as released.
       if (effectiveKnowledgeRelease(document.markdown) !== "freigegeben") continue;
@@ -1527,19 +1654,25 @@ export class KnowledgeService {
    * After a write that did not go through `commit` (cloud node operations are merged by the server): marks the author and
    * takes back a release of the old text. A map that is open on a device cannot be saved as a whole; the effective state
    * (`freigegeben_hash`) holds anyway, so a refused save is no failure of the change itself.
+   * `version` is the one to report: the second save's, but only when nothing came in between the change (`applied`)
+   * and that save; otherwise `applied` stays, so that a follow-up write still hits the conflict (#1275).
    */
-  private async reconcileRelease(path: string, before: string): Promise<string | null> {
+  private async reconcileRelease(path: string, before: string, applied: string): Promise<{ after: string | null; version: string }> {
     let after: string | null = null;
+    let version = applied;
     try {
       const current = await this.store.read(path);
       after = current.markdown;
       const next = stampKnowledgeWrite(before, current.markdown, this.agent);
-      if (next !== current.markdown) await this.store.write(path, next, current.version);
+      if (next !== current.markdown) {
+        const saved = await this.store.write(path, next, current.version);
+        if (current.version === applied && !saved.proposalId) version = saved.writtenVersion ?? applied;
+      }
     } catch (error) {
-      if (error instanceof KnowledgeMapOpenError || error instanceof KnowledgeConflictError) return after;
+      if (error instanceof KnowledgeMapOpenError || error instanceof KnowledgeConflictError) return { after, version };
       process.stderr.write(`Freigabe von ${path} konnte nicht nachgezogen werden: ${error instanceof Error ? error.message : String(error)}\n`);
     }
-    return after;
+    return { after, version };
   }
 
   /**
@@ -1567,12 +1700,16 @@ export class KnowledgeService {
    * Maps in `area` and below that wait for their release (`freigabe: zur-freigabe`, #636), by path. Each entry says whether the
    * caller may release it. Only maps in areas the caller may see are listed.
    */
-  async releaseQueue(area = ""): Promise<{ area: string; total: number; maps: ReleaseQueueEntry[] }> {
+  async releaseQueue(area = "", page: { limit?: number; cursor?: string } = {}): Promise<{ area: string; total: number; maps: ReleaseQueueEntry[]; nextCursor?: string }> {
+    const { limit, cursor } = page;
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > RELEASE_PAGE_MAX)) throw new KnowledgeInputError(`limit must be an integer from 1 to ${RELEASE_PAGE_MAX}.`);
     const wanted = normalizeAreaPath(area);
     const maps: ReleaseQueueEntry[] = [];
+    const visible: KnowledgeMapEntry[] = [];
     for (const entry of await this.store.list()) {
-      if (entry.available === false || (wanted !== "" && !inArea(entry.area, wanted)) || !(await this.visible(entry.area))) continue;
-      const document = await this.store.read(entry.path).catch(() => null);
+      if (entry.available !== false && (wanted === "" || inArea(entry.area, wanted)) && (await this.visible(entry.area))) visible.push(entry);
+    }
+    for await (const { map: entry, document } of this.readListed(visible)) {
       if (!document || !isKnowledgeMap(document.markdown) || effectiveKnowledgeRelease(document.markdown) !== "zur-freigabe") continue;
       const decision = await this.releaseDecision(this.areaOf(document.path), document.markdown);
       maps.push({
@@ -1585,8 +1722,11 @@ export class KnowledgeService {
         ...(decision.ok ? {} : { grund: decision.code }),
       });
     }
-    maps.sort((a, b) => a.path.localeCompare(b.path));
-    return { area: wanted, total: maps.length, maps };
+    maps.sort((a, b) => comparePaths(a.path, b.path));
+    // The cursor is the last path of the page before: a release or a new request between two calls shifts nothing.
+    const rest = cursor === undefined ? maps : maps.filter((map) => comparePaths(map.path, cursor) > 0);
+    const shown = limit === undefined ? rest : rest.slice(0, limit);
+    return { area: wanted, total: maps.length, maps: shown, ...(shown.length < rest.length ? { nextCursor: shown[shown.length - 1]!.path } : {}) };
   }
 
   /** The release state of one map as the gate sees it, and who released it when. */
@@ -1985,16 +2125,16 @@ export class KnowledgeService {
       // decides by the token's rights: it writes, or keeps the change as a proposal.
       const applied = await this.store.applyNodes(document.path, nodes, { tool, reason: input.reason, source: input.source });
       if (this.cloud) {
-        if (applied.proposalId) return commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: nodeChange.ids, created: nodeChange.created, updated: nodeChange.updated }, nodeChange.markdown);
-        const after = await this.reconcileRelease(document.path, document.markdown);
-        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
+        if (applied.proposalId) return inCurrentIds(commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: nodeChange.ids, created: nodeChange.created, updated: nodeChange.updated }, nodeChange.markdown), document.markdown, nodeChange.markdown, nodes);
+        const { after, version } = await this.reconcileRelease(document.path, document.markdown, applied.version);
+        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
       }
       const changeId = await this.remember({ origin: "agent", tool, path: document.path, before: document.markdown, afterVersion: applied.version, reason: input.reason, source: input.source });
       await this.log({ event: "written", version: applied.version, beforeVersion: document.version, tool, path: document.path, changeId, summary: `${applied.created.length} node(s) created, ${applied.updated.length} updated`, created: applied.created, updated: applied.updated, reason: input.reason, source: input.source });
       const after = (await this.store.read(document.path)).markdown;
       return commitResult({ path: document.path, mode: "written", changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
     }
-    return this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input);
+    return inCurrentIds(await this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input), document.markdown, change.markdown, nodes);
   }
 
   /**
@@ -2018,11 +2158,11 @@ export class KnowledgeService {
       if (this.cloud && this.store.patchNode) {
         // The server merges the change into the live document and decides by the token's rights.
         const applied = await this.store.patchNode(document.path, input.nodeId, input.patch as Record<string, unknown>, { tool, reason: input.reason, source: input.source });
-        if (applied.proposalId) return commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: change.ids, created: change.created, updated: change.updated }, change.markdown);
-        const after = await this.reconcileRelease(document.path, document.markdown);
-        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
+        if (applied.proposalId) return inCurrentIds(commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: change.ids, created: change.created, updated: change.updated }, change.markdown), document.markdown, change.markdown, nodes);
+        const { after, version } = await this.reconcileRelease(document.path, document.markdown, applied.version);
+        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
       }
-      return this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input);
+      return inCurrentIds(await this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input), document.markdown, change.markdown, nodes);
     });
   }
 
@@ -2100,6 +2240,17 @@ export class KnowledgeService {
     const maps = (await this.store.list()).filter((map) => boundary.canRead(map.path) && (input.area === undefined || inArea(map.area, input.area)));
     const store = { fileTimes, read: (path: string) => this.store.read(path) };
     return collectChangedMaps(store, this.ledger.files, maps, { since, limit: input.limit, cursor: input.cursor, now: boundary.now });
+  }
+
+  /**
+   * The agent's own open proposals (#1298): what it proposed and the owner has not decided yet, newest first. Only the
+   * calling token's own, never another agent's. Maps among them are also readable and found by search, marked `proposed`;
+   * link to them as to any map. Cloud only: a vault has no review by an owner, there a change is written or refused.
+   */
+  async ownProposals(): Promise<{ proposals: CloudOwnProposal[]; hint?: string }> {
+    const cloud = this.cloud;
+    if (!cloud) return { proposals: [], hint: "Offene Vorschläge gibt es nur im Ziel cloud / open proposals exist only in the cloud target." };
+    return { proposals: await cloud.agent.selfProposals() };
   }
 
   /**
@@ -2218,6 +2369,7 @@ export class KnowledgeService {
   async answerRequest(input: { id: string; answer: string; failed?: boolean; nodes?: KnowledgeNodeInput[]; version?: string } & ChangeMeta) {
     const request = await this.ledger.request(input.id);
     if (!(await this.visible(this.areaOf(request.path)))) throw new Error(`Request ${input.id} not found.`);
+    if (!this.cloud && isBoundToPerson()) throw new Error("A process bound to a person only reads; the request stays open.");
     const commit = input.nodes?.length ? await this.updateMap({ path: request.path, version: input.version, nodes: input.nodes, reason: input.reason ?? `Request ${request.id}: ${request.question.slice(0, 120)}`, source: input.source }) : null;
     const answered = await this.ledger.answerRequest(request.id, { answer: input.answer, status: input.failed ? "failed" : "answered", proposalId: commit?.proposalId, changeId: commit?.changeId });
     return { request: answered, ...(commit ? { change: commit } : {}) };

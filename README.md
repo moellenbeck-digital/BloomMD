@@ -108,7 +108,7 @@ source -> ingest -> proposed wiki changes -> human review -> query -> lint
 
 BloomMD's current release provides the Markdown editor, map navigation, links, backlinks, typed resources, local workspaces, and source-of-truth guarantees required by this model. The Core package now also provides an OKF v0.2 Wiki Bundle that still reads v0.1 bundles, deterministic index/log/status/lint operations, source-hash provenance, safe resource extraction, and an approval-gated Markdown proposal workflow. BloomMD will not silently rewrite a user's knowledge base.
 
-BloomMD reads and writes the [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf) at **v0.2** and still reads v0.1 bundles. New bundles declare `okf_version: 0.2` in the root `index.md`.
+BloomMD reads and writes the [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf) at **v0.2**, still reads v0.1 bundles and also reads [v0.3](https://github.com/open-knowledge-format/open-knowledge-format) bundles. New bundles declare `okf_version: 0.2` in the root `index.md`.
 
 OKF v0.2 trust signals are parsed, linted, and surfaced in the Wiki browser and the agent tools:
 

@@ -26,6 +26,8 @@ export interface FileWriteOptions {
    * lock folder cannot be used, it still runs, but without protection against other processes.
    */
   precondition?: (currentMarkdown: string | null) => void | Promise<void>;
+  /** Gets exactly the text that was written. Reading the file again could already see a later change. */
+  onWritten?: (markdown: string) => void;
 }
 
 /** Called only by explicitly tolerant readers; strict readers still reject failed entries. */
@@ -243,7 +245,7 @@ export class FileStore {
   }
 
   async write(doc: MindMapDocument, options: FileWriteOptions = {}): Promise<void> {
-    await this.writeDocument(doc, false, options.precondition);
+    await this.writeDocument(doc, false, options);
   }
 
   /**
@@ -263,9 +265,9 @@ export class FileStore {
    * Like `write`, but never creates the file: false when it is not there (deleted or renamed since it
    * was read). Checked under the lock, and again right before the file is replaced.
    */
-  async overwrite(doc: MindMapDocument): Promise<boolean> {
+  async overwrite(doc: MindMapDocument, options: FileWriteOptions = {}): Promise<boolean> {
     try {
-      await this.writeDocument(doc, true);
+      await this.writeDocument(doc, true, options);
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
@@ -273,7 +275,7 @@ export class FileStore {
     }
   }
 
-  private async writeDocument(doc: MindMapDocument, mustExist: boolean, precondition?: FileWriteOptions["precondition"]): Promise<void> {
+  private async writeDocument(doc: MindMapDocument, mustExist: boolean, { precondition, onWritten }: FileWriteOptions): Promise<void> {
     const filePath = assertPathInDirectory(this.baseDir, doc.filePath);
     // An agent in another process must not write between its version check and this save (#1260).
     await this.locked(filePath, async () => {
@@ -283,12 +285,13 @@ export class FileStore {
           throw error;
         }));
       }
-      await this.commitDocument(doc, filePath, mustExist);
+      const markdown = await this.commitDocument(doc, filePath, mustExist);
+      onWritten?.(markdown);
     });
   }
 
   /** The write itself; the caller holds the lock of `filePath`. */
-  private async commitDocument(doc: MindMapDocument, filePath: string, mustExist: boolean): Promise<void> {
+  private async commitDocument(doc: MindMapDocument, filePath: string, mustExist: boolean): Promise<string> {
     if (doc.derived?.kind === "workspace") {
       throw new Error("Workspace maps are derived views and cannot be saved as one Markdown file.");
     }
@@ -309,6 +312,7 @@ export class FileStore {
     saved.rawMarkdown = markdown;
     saved.frontmatter.updated = parseFile(filePath, markdown).frontmatter.updated;
     this.parsedFiles.set(filename, { raw: markdown, result: { document: saved } });
+    return markdown;
   }
 
   async delete(filename: string): Promise<void> {
@@ -495,7 +499,7 @@ export class FileStore {
     let from = at;
     for (const markdown of versions) {
       const used = await this.createBackupFile(filePath, from, (target) => writeFile(target, markdown, { encoding: "utf-8", flag: "wx" }));
-      if (used === null) break;
+      if (used === null) throw new Error("The version could not be kept in the history.");
       from = used + 1;
     }
     await this.pruneBackups(filePath);

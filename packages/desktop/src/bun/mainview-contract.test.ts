@@ -101,7 +101,8 @@ describe("desktop mainview contract", () => {
       "onImport={() => toolbarRef.current?.triggerImport()}",
       "onExport={() => toolbarRef.current?.triggerExport()}",
       "onReload={() => void reload()}",
-      "onOpenMindmap={loadFile}",
+      "onOpenMindmap={navigateToFile}",
+      "onNewFile={handlePaletteNewFile}",
       "onNew: () => toolbarRef.current?.triggerNew()",
       "onImport: () => toolbarRef.current?.triggerImport()",
       "onExport: () => toolbarRef.current?.triggerExport()",
@@ -172,7 +173,7 @@ describe("desktop mainview contract", () => {
     const main = compact(await readFile(BUN_SOURCE, "utf8"));
 
     expect(renderer).toContain("const result = await importFile(); if (!(\"frontmatter\" in result)) { if (result.error)");
-    expect(renderer).toContain("setDocument(doc); const importedFilename = result.filePath.split(\"/\").pop() || \"\"; currentFileRef.current = importedFilename;");
+    expect(renderer).toContain("setDocument(doc); return filename;");
     expect(renderer).toContain("await refreshFileList();");
     expect(renderer).toContain("const { markdown } = await serializeMindmap(serializedDoc);");
     expect(renderer).toContain("const result = await saveExport(file.filename, bytesToBase64(file.data)); if (\"error\" in result) throw new Error(result.error);");
@@ -190,7 +191,7 @@ describe("desktop mainview contract", () => {
     expect(importSource).toContain("content = importOpml(content).markdown;");
     expect(main).toContain("const filename = sanitizeMarkdownFilename(sourceName);");
     expect(main).toContain("await saveExportFile(Utils.paths.downloads, filename, dataBase64)");
-    expect(main).toContain("const destPath = resolveMarkdownPath(bloommdDir, filename); const doc = parseFile(destPath, content); await localStore.write(doc);");
+    expect(main).toContain("const doc = await importLocalMindmap(bloommdDir, filename, content);");
     expect(main).toContain("const nextWatcher = watchWorkspace(bloommdDir,");
     expect(main).toContain("if (watcher !== nextWatcher) return;");
   });

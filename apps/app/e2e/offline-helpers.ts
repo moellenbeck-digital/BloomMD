@@ -319,7 +319,7 @@ export async function openDocument(page: Page, run: Run, options: { requireSync:
   if (!options.requireSync) return;
   for (const title of options.titles ?? ["Alpha", "Beta", "Gamma"]) await expect(node(page, title)).toBeVisible();
   const status = page.getByTestId("sync-status");
-  await expect(status, `sync status: ${await status.innerText().catch(() => "n/a")}`).toContainText("Synced", { timeout: 30_000 });
+  await expect(status, `sync status: ${await status.innerText().catch(() => "n/a")}`).toContainText(/Synced|Synchronisiert/, { timeout: 30_000 }); // `?lang=de` shows the German label
 }
 
 export function node(page: Page, title: string): Locator {

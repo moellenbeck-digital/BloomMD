@@ -14,6 +14,7 @@ import {
   type AgentRights,
   type RightsDraft,
 } from "./agent-rights-form";
+import { planBatch, pruneSelection, runBatch, toggleAll, toggleOne, type BatchAction, type BatchOutcome } from "./agent-proposal-batch";
 
 interface AgentToken {
   tokenId: string;
@@ -82,6 +83,21 @@ const copy = {
     confirmReject: "Ablehnen bestätigen",
     cancel: "Abbrechen",
     stale: "Die Map hat sich seit dem Vorschlag geändert.",
+    selectAll: "Alle auswählen",
+    selectOne: "Vorschlag auswählen",
+    approveSelection: "Auswahl freigeben",
+    rejectSelection: "Auswahl ablehnen",
+    selectedCount: (count: number) => `${count} ausgewählt`,
+    previewApprove: (count: number) => `Vorschau: ${count} Vorschläge freigeben`,
+    previewReject: (count: number) => `Vorschau: ${count} Vorschläge ablehnen`,
+    previewStale: "Veraltet: wird übersprungen und gemeldet.",
+    previewArea: "Bereichsanfrage: vergibt das gewünschte Recht",
+    previewNoChanges: "Keine Änderungen in der Gliederung.",
+    confirmApprove: "Freigabe bestätigen",
+    confirmRejectBatch: "Ablehnung bestätigen",
+    batchDone: (done: number, skipped: number, failed: number) => `${done} erledigt, ${skipped} übersprungen, ${failed} fehlgeschlagen.`,
+    batchSkipped: "Übersprungen (veraltet, bitte einzeln prüfen): ",
+    batchFailed: "Fehlgeschlagen: ",
     area: "Bereich",
     topLevel: "(oberste Ebene)",
     rights: "Rechte je Agent-Token",
@@ -129,6 +145,21 @@ const copy = {
     confirmReject: "Confirm rejection",
     cancel: "Cancel",
     stale: "The map changed since the proposal was made.",
+    selectAll: "Select all",
+    selectOne: "Select proposal",
+    approveSelection: "Approve selection",
+    rejectSelection: "Reject selection",
+    selectedCount: (count: number) => `${count} selected`,
+    previewApprove: (count: number) => `Preview: approve ${count} proposals`,
+    previewReject: (count: number) => `Preview: reject ${count} proposals`,
+    previewStale: "Outdated: skipped and reported.",
+    previewArea: "Area request: grants the requested right",
+    previewNoChanges: "No changes in the outline.",
+    confirmApprove: "Confirm approval",
+    confirmRejectBatch: "Confirm rejection",
+    batchDone: (done: number, skipped: number, failed: number) => `${done} done, ${skipped} skipped, ${failed} failed.`,
+    batchSkipped: "Skipped (outdated, review them one by one): ",
+    batchFailed: "Failed: ",
     area: "Area",
     topLevel: "(top level)",
     rights: "Rights per agent token",
@@ -200,6 +231,11 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
   const [conflict, setConflict] = useState<Record<string, string>>({});
   /** The right the owner grants for an area request; without a choice the one the agent asked for. */
   const [granted, setGranted] = useState<Record<string, AgentAccessLevel>>({});
+  /** Batch review (#1298): the ticked proposals, the open preview (what the owner is about to do) and the reason for a batch rejection. */
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [preview, setPreview] = useState<BatchAction | null>(null);
+  const [batchReason, setBatchReason] = useState("");
+  const [batchResult, setBatchResult] = useState<BatchOutcome | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -211,6 +247,7 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
       setTokens(rights.tokens);
       setKnownAreas(rights.areas);
       setProposals(open.proposals);
+      setSelected((current) => pruneSelection(current, open.proposals));
       setChanges(log.changes);
       // A saved draft follows the server; one the owner is editing stays.
       setDrafts((current) => Object.fromEntries(rights.tokens.map((token) => [token.tokenId, current[token.tokenId] && !draftMatches(current[token.tokenId]!, token.rights) ? current[token.tokenId]! : draftFromRights(token.rights)])));
@@ -258,6 +295,24 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
       await load();
     });
 
+  /** The existing way for one proposal; a conflict (the map moved on) is not overwritten in a batch. */
+  const reviewOne = (proposal: TokenProposal, action: BatchAction, reasonText: string) =>
+    api(`${base}/agent-token-proposals/${encodeURIComponent(proposal.id)}`, {
+      method: "POST",
+      body: JSON.stringify({ action, ...(action === "reject" && reasonText.trim() ? { reason: reasonText.trim() } : {}), ...(action === "approve" && proposal.kind === "area" ? { access: granted[proposal.id] ?? proposal.requestedAccess ?? "propose" } : {}) }),
+    }).then(() => undefined);
+
+  const confirmBatch = (action: BatchAction) =>
+    run("batch", async () => {
+      const outcome = await runBatch(action, selected, proposals, (proposal, kind) => reviewOne(proposal, kind, batchReason));
+      setBatchResult(outcome);
+      setPreview(null);
+      setBatchReason("");
+      setSelected(new Set());
+      if (action === "approve" && outcome.done.length > 0) await onApplied();
+      await load();
+    });
+
   const save = (token: AgentToken) =>
     run(token.tokenId, async () => {
       let rights: AgentRights;
@@ -287,6 +342,13 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
     setDrafts((current) => ({ ...current, [tokenId]: update(current[tokenId] ?? { access: "kein", rows: [] }) }));
   const when = (iso: string) => new Date(iso).toLocaleString(locale === "de" ? "de-DE" : "en-GB", { dateStyle: "short", timeStyle: "short" });
   const area = (value: string) => value || text.topLevel;
+  const entryLabel = (id: string) => {
+    const proposal = proposals.find((entry) => entry.id === id);
+    return proposal ? `${proposal.agentName} · ${proposal.kind === "area" ? text.areaRequest : proposal.filename}` : id;
+  };
+  // The preview shows the selection in list order; the stale ones are marked and will be skipped.
+  const { run: willRun, skip: willSkip } = planBatch(selected, proposals);
+  const planBatchView = proposals.filter((proposal) => willRun.includes(proposal) || willSkip.includes(proposal));
   const selectClass = "rounded border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 py-1 text-xs";
 
   return (
@@ -306,6 +368,58 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
       ) : (
         <>
           <h4 className="mt-4 text-xs font-semibold uppercase tracking-wide text-[var(--color-ink-muted)]">{text.proposals} ({proposals.length})</h4>
+          {batchResult && (
+            <div className="mt-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200" role="status" data-testid="agent-batch-result">
+              <p>{text.batchDone(batchResult.done.length, batchResult.skipped.length, batchResult.failed.length)}</p>
+              {batchResult.skipped.length > 0 && <p data-testid="agent-batch-skipped">{text.batchSkipped}{batchResult.skipped.map((entry) => entryLabel(entry.id)).join(", ")}</p>}
+              {batchResult.failed.length > 0 && <p data-testid="agent-batch-failed">{text.batchFailed}{batchResult.failed.map((entry) => `${entryLabel(entry.id)} (${entry.message})`).join(", ")}</p>}
+            </div>
+          )}
+          {proposals.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" data-testid="agent-batch-toolbar">
+              <label className="flex items-center gap-1">
+                <input type="checkbox" checked={proposals.every((proposal) => selected.has(proposal.id))} onChange={() => setSelected((current) => toggleAll(current, proposals))} data-testid="agent-proposal-select-all" />
+                {text.selectAll}
+              </label>
+              <span className="text-[var(--color-ink-faint)]" data-testid="agent-batch-count">{text.selectedCount(selected.size)}</span>
+              <button type="button" disabled={busy !== null || selected.size === 0} onClick={() => { setPreview("approve"); setBatchResult(null); }} className="rounded bg-[#FF6B35] px-2 py-1 font-semibold text-white disabled:opacity-50" data-testid="agent-batch-approve"><Check size={12} className="mr-1 inline" />{text.approveSelection}</button>
+              <button type="button" disabled={busy !== null || selected.size === 0} onClick={() => { setPreview("reject"); setBatchResult(null); }} className="rounded border border-red-500/30 px-2 py-1 text-red-700 disabled:opacity-50 dark:text-red-300" data-testid="agent-batch-reject"><X size={12} className="mr-1 inline" />{text.rejectSelection}</button>
+            </div>
+          )}
+          {preview && (
+            <div className="mt-2 rounded border border-[var(--color-border)] bg-[var(--color-surface-sunken)] p-3 text-xs" data-testid="agent-batch-preview" role="dialog" aria-label={preview === "approve" ? text.previewApprove(selected.size) : text.previewReject(selected.size)}>
+              <p className="font-semibold">{preview === "approve" ? text.previewApprove(selected.size) : text.previewReject(selected.size)}</p>
+              <ul className="mt-2 grid gap-2">
+                {planBatchView.map((proposal) => (
+                  <li key={proposal.id} className="rounded border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-2" data-testid="agent-batch-preview-item">
+                    <span className="font-semibold">{proposal.agentName}</span> · {proposal.kind === "area" ? text.areaRequest : proposal.filename} · {text.area}: {area(proposal.area)}
+                    {proposal.kind === "area" ? (
+                      <p className="mt-1">{text.previewArea}: {accessLabel(granted[proposal.id] ?? proposal.requestedAccess ?? "propose", locale)}</p>
+                    ) : (
+                      <>
+                        <p className="mt-1">{proposal.summary}</p>
+                        {proposal.changes.length > 0 ? (
+                          <ul className="mt-1 font-mono text-[11px] leading-5" data-testid="agent-batch-preview-outline">
+                            {proposal.changes.map((change) => (
+                              <li key={`${change.mark}${change.id}`} style={{ paddingLeft: `${Math.max(0, change.level - 1) * 12}px` }}>{change.mark} {change.title}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="mt-1 text-[var(--color-ink-faint)]">{text.previewNoChanges}</p>
+                        )}
+                      </>
+                    )}
+                    {proposal.stale && <p className="mt-1 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-amber-900 dark:text-amber-200" data-testid="agent-batch-preview-stale">{text.previewStale}</p>}
+                  </li>
+                ))}
+              </ul>
+              {preview === "reject" && <input value={batchReason} onChange={(event) => setBatchReason(event.target.value)} maxLength={500} placeholder={text.rejectReason} aria-label={text.rejectReason} className={`${selectClass} mt-2 w-full`} />}
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button type="button" disabled={busy !== null} onClick={() => void confirmBatch(preview)} className={preview === "approve" ? "rounded bg-[#FF6B35] px-2 py-1 font-semibold text-white disabled:opacity-50" : "rounded bg-red-600 px-2 py-1 font-semibold text-white disabled:opacity-50"} data-testid="agent-batch-confirm">{preview === "approve" ? text.confirmApprove : text.confirmRejectBatch}</button>
+                <button type="button" onClick={() => { setPreview(null); setBatchReason(""); }} className="rounded border border-[var(--color-border)] px-2 py-1" data-testid="agent-batch-cancel">{text.cancel}</button>
+              </div>
+            </div>
+          )}
           {proposals.length === 0 ? (
             <p className="mt-2 text-xs text-[var(--color-ink-faint)]">{text.noProposals}</p>
           ) : (
@@ -313,7 +427,8 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
               {proposals.map((proposal) => (
                 <li key={proposal.id} className="rounded border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-3 text-xs" data-testid={proposal.kind === "area" ? "agent-area-request" : "agent-token-proposal"}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
+                    <input type="checkbox" checked={selected.has(proposal.id)} onChange={() => setSelected((current) => toggleOne(current, proposal.id))} aria-label={`${text.selectOne}: ${proposal.kind === "area" ? text.areaRequest : proposal.filename}`} data-testid="agent-proposal-select" />
+                    <div className="flex-1">
                       <span className="font-semibold" data-testid="agent-proposal-agent">{proposal.agentName}</span> · {proposal.kind === "area" ? text.areaRequest : proposal.filename}
                       <div className="mt-0.5 text-[var(--color-ink-faint)]">{text.area}: <span data-testid="agent-proposal-area">{area(proposal.area)}</span> · {when(proposal.createdAt)}</div>
                     </div>

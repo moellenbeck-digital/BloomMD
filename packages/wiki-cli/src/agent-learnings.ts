@@ -93,7 +93,7 @@ const TARGET_HELP = `  --vault <ordner>   Vault (z. B. /data/learnings) — oder
 
 const COMMANDS: Record<string, CommandSpec> = {
   search: {
-    usage: "agent search <text> [--rolle <r>] [--tag <t>] [--komponente <c>] [--status <s>] [--include-stale] [--alle-bereiche] [--limit <n>] [--mode <keyword|semantic|hybrid>] (--vault <ordner> | --cloud <url> [--workspace <id>])",
+    usage: "agent search <text> [--rolle <r>] [--tag <t>] [--komponente <c>] [--status <s>] [--include-stale] [--nur-freigegeben] [--alle-bereiche] [--limit <n>] [--mode <keyword|semantic|hybrid>] (--vault <ordner> | --cloud <url> [--workspace <id>])",
     help: `Sucht Learnings (Bereich Learnings), mit --alle-bereiche alle Maps, die der Agent lesen darf, und gibt die Treffer als JSON aus.
   <text>             Suchtext; darf fehlen, wenn --rolle, --tag, --komponente oder --status gesetzt ist
   --rolle <r>        nur Learnings mit diesem Rollen-Tag (architect, coder, tester, chief …)
@@ -103,6 +103,7 @@ const COMMANDS: Record<string, CommandSpec> = {
                      bestaetigt = bestätigt). Der Filter hat Vorrang vor dem Ausblenden von Abgelaufenem und Ausgemustertem.
                      Ohne --status bleibt die Suche wie sie ist (der Standard ist nicht „nur bestätigt“)
   --include-stale    auch abgelaufene (stale_after) und veraltete/ersetzte/verworfene Learnings
+  --nur-freigegeben  nur freigegebene und gültige Learnings (wie bloommd_search onlyReleased), vor der Trefferkappung
   --alle-bereiche    alle Bereiche durchsuchen, die der Agent lesen darf (wie bloommd_search), nicht nur Learnings.
                      agent read, append, decide und set bleiben auf Learnings; andere Maps liest bloommd_get_map (MCP)
   --limit <n>        höchstens n Treffer (Standard ${DEFAULT_SEARCH_LIMIT}, höchstens ${MAX_SEARCH_LIMIT})
@@ -117,7 +118,7 @@ Ausgabe: {"treffer":[{"pfad","titel","status","rolle","tags","auszug","stale_aft
          auch im Modus keyword "hinweis": „Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)“ (nach „semantisch nicht verfügbar“ mit " · " angehängt)`,
     values: ["--rolle", "--limit", "--komponente", "--status", "--mode", ...TARGET_FLAGS],
     many: ["--tag"],
-    bools: ["--include-stale", "--alle-bereiche"],
+    bools: ["--include-stale", "--nur-freigegeben", "--alle-bereiche"],
     positional: { min: 0, max: 1 },
   },
   read: {
@@ -522,8 +523,7 @@ export function learningSimilarity(a: { title: string; tags: string[] }, b: { ti
 /** The most similar existing learning at or above the threshold (retired ones are left out: they may be re-learned). */
 async function findDuplicate(service: KnowledgeService, candidate: { title: string; tags: string[] }) {
   let best: { pfad: string; titel: string; aehnlichkeit: number } | null = null;
-  for (const entry of (await service.store.list()).filter((map) => map.available !== false && areaCovers(LEARNINGS_AREA, map.area))) {
-    const document = await service.store.read(entry.path).catch(() => null);
+  for await (const { map: entry, document } of service.readListed((await service.store.list()).filter((map) => map.available !== false && areaCovers(LEARNINGS_AREA, map.area)))) {
     if (!document) continue;
     const frontmatter = readKnowledgeFrontmatter(document.markdown);
     if (frontmatter.status && RETIRED.has(frontmatter.status.toLowerCase())) continue;
@@ -554,7 +554,7 @@ async function search(service: KnowledgeService, parsed: Parsed, deps: LearningD
   const all = parsed.bools.has("--alle-bereiche");
   // The keyword search stops after `limit` node hits, in listing order: across all areas a cap would drop whole maps.
   // `fallbackLimit` is the same for `hybrid` without a semantic side, which answers with the keyword hits.
-  const answer = await service.search(text, { area: all ? undefined : LEARNINGS_AREA, tags, scope: komponente, status, includeStale: parsed.bools.has("--include-stale"), limit: mode === "keyword" ? (all ? Number.MAX_SAFE_INTEGER : 500) : limit, ...(all ? { fallbackLimit: Number.MAX_SAFE_INTEGER } : {}), now, mode });
+  const answer = await service.search(text, { area: all ? undefined : LEARNINGS_AREA, tags, scope: komponente, status, includeStale: parsed.bools.has("--include-stale"), onlyReleased: parsed.bools.has("--nur-freigegeben"), limit: mode === "keyword" ? (all ? Number.MAX_SAFE_INTEGER : 500) : limit, ...(all ? { fallbackLimit: Number.MAX_SAFE_INTEGER } : {}), now, mode });
   const { hits } = answer;
   // One entry per map: maps with a hit in title or frontmatter first, then the ones with more hits.
   const byMap = new Map<string, typeof hits>();
@@ -589,6 +589,16 @@ async function read(service: KnowledgeService, parsed: Parsed, deps: LearningDep
   };
 }
 
+/** Folders that did not load (#1291), as JSON field; nothing when the listing is complete. */
+function missingFolders(folders: string[] | undefined) {
+  return folders?.length ? { nicht_geladene_ordner: folders } : {};
+}
+
+/** The same as closing lines of a plain-text message, so that a routine never takes a gap for "nothing to report". */
+export function missingFolderLines(folders: string[] | undefined): string[] {
+  return folders?.length ? ["", `Nicht geladen (vermutlich nur in iCloud), Karten daraus fehlen (${folders.length}):`, ...folders.map((folder) => `• ${folder}`)] : [];
+}
+
 async function stale(service: KnowledgeService, parsed: Parsed, deps: LearningDeps) {
   const days = Number(one(parsed, "--days") ?? 0);
   if (!Number.isInteger(days) || days < 0 || days > 3650) throw usageError("--days erwartet eine ganze Zahl von 0 bis 3650.");
@@ -597,7 +607,7 @@ async function stale(service: KnowledgeService, parsed: Parsed, deps: LearningDe
   // --ohne-owner lists the knowledge maps without owner instead of the expired ones.
   if (withoutOwner) {
     const list = (result.withoutOwner ?? []).map((entry) => ({ pfad: entry.path, titel: entry.title, bereich: entry.area }));
-    return { ohne_owner: list, anzahl: list.length };
+    return { ohne_owner: list, anzahl: list.length, ...missingFolders(result.unavailableFolders) };
   }
   const list = result.stale.map((entry) => ({
     pfad: entry.path,
@@ -610,7 +620,8 @@ async function stale(service: KnowledgeService, parsed: Parsed, deps: LearningDe
     abgelaufen: entry.daysOverdue >= 0,
     scope: entry.scope ?? null,
   }));
-  return { stale: list, anzahl: list.length, tage: days };
+  const unreadable = (result.unreadable ?? []).map((entry) => ({ pfad: entry.path, titel: entry.title, bereich: entry.area, feld: entry.field, wert: entry.value ?? null }));
+  return { stale: list, anzahl: list.length, tage: days, ...(unreadable.length ? { unlesbar: unreadable } : {}), ...missingFolders(result.unavailableFolders) };
 }
 
 /** Splits `--inhalt` into the sections "## Symptom", "## Ursache", "## Regel"; text without these headings is the Regel. */
@@ -818,8 +829,7 @@ async function reviewData(service: KnowledgeService, parsed: Parsed, deps: Learn
   const now = deps.now?.();
   const day = (now ?? new Date()).toISOString().slice(0, 10);
   const learnings = [];
-  for (const entry of (await service.store.list()).filter((map) => map.available !== false && areaCovers(LEARNINGS_AREA, map.area))) {
-    const document = await service.store.read(entry.path).catch(() => null);
+  for await (const { map: entry, document } of service.readListed((await service.store.list()).filter((map) => map.available !== false && areaCovers(LEARNINGS_AREA, map.area)))) {
     if (!document) continue;
     const frontmatter = readKnowledgeFrontmatter(document.markdown);
     learnings.push({
@@ -836,7 +846,8 @@ async function reviewData(service: KnowledgeService, parsed: Parsed, deps: Learn
   const isRetired = (status: string | undefined) => status !== undefined && RETIRED.has(status);
 
   const open = learnings.filter((entry) => entry.status === "neu").sort((a, b) => (b.age ?? -1) - (a.age ?? -1) || a.path.localeCompare(b.path));
-  const stale = (await service.stale({ area: LEARNINGS_AREA, days, now })).stale.filter((entry) => !isRetired(entry.status?.toLowerCase()));
+  const { stale: expiredMaps, unavailableFolders = [] } = await service.stale({ area: LEARNINGS_AREA, days, now });
+  const stale = expiredMaps.filter((entry) => !isRetired(entry.status?.toLowerCase()));
   const active = learnings.filter((entry) => !isRetired(entry.status));
   const duplicates = [];
   for (let i = 0; i < active.length; i += 1) {
@@ -849,7 +860,7 @@ async function reviewData(service: KnowledgeService, parsed: Parsed, deps: Learn
   // Created on or after (today - 7 days); a learning without a created date is not counted.
   const recent = open.filter((entry) => entry.created !== undefined && entry.age !== undefined && entry.age <= QUALITY_WINDOW_DAYS).length;
   const quality = recent > QUALITY_NEW_LIMIT ? `Qualitätsmeldung: ${recent} neue Learnings ohne Bestätigung` : null;
-  return { day, days, open, stale, duplicates, recent, quality, empty: open.length === 0 && stale.length === 0 && duplicates.length === 0 && quality === null };
+  return { day, days, open, stale, duplicates, recent, quality, unavailableFolders, empty: open.length === 0 && stale.length === 0 && duplicates.length === 0 && quality === null && unavailableFolders.length === 0 };
 }
 
 /** The weekly message as short text: one line per learning, no content; exactly `NO_REPLY` when there is nothing. */
@@ -866,6 +877,7 @@ function reviewText(data: Awaited<ReturnType<typeof reviewData>>): string {
     ...(expired.length ? ["", `Abgelaufen (${expired.length}):`, ...expired.map(staleLine)] : []),
     ...(expiring.length ? ["", `Läuft in den nächsten ${days} ${days === 1 ? "Tag" : "Tagen"} ab (${expiring.length}):`, ...expiring.map(staleLine)] : []),
     ...(duplicates.length ? ["", `Duplikat-Kandidaten (${duplicates.length}), Ähnlichkeit ab ${DUPLICATE_THRESHOLD}:`, ...duplicates.map((pair) => `• ${pair.a.title} ↔ ${pair.b.title} (${pair.score}): ${pair.a.path} | ${pair.b.path}`)] : []),
+    ...missingFolderLines(data.unavailableFolders),
   ].join("\n");
 }
 
@@ -879,6 +891,7 @@ function reviewJson(data: Awaited<ReturnType<typeof reviewData>>) {
     duplikate: data.duplicates.map((pair) => ({ a: { pfad: pair.a.path, titel: pair.a.title }, b: { pfad: pair.b.path, titel: pair.b.title }, aehnlichkeit: pair.score })),
     qualitaet: { neu_letzte_7_tage: data.recent, grenze: QUALITY_NEW_LIMIT, meldung: data.quality },
     tage: data.days,
+    ...missingFolders(data.unavailableFolders),
   };
 }
 

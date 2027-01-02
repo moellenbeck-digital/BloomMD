@@ -275,8 +275,8 @@ Body.
     const issues = await lintWikiBundle(root);
     expect(issues.some((issue) => issue.code === "expired-page")).toBe(true);
     expect(issues.some((issue) => issue.code === "invalid-status")).toBe(true);
-    // Graceful degradation: an unrecognised status still resolves to stable.
-    expect((await readWikiBundle(root)).pages[0]!.status).toBe("stable");
+    // Graceful degradation: an unrecognised status is no error, but never stable (OKF v0.3 §5.4).
+    expect((await readWikiBundle(root)).pages[0]!.status).toBe("draft");
     await rm(root, { recursive: true, force: true });
   });
 

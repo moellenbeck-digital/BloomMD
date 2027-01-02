@@ -1,6 +1,6 @@
 {
   "name": "@bloommd/web-app",
-  "version": "0.8.0-develop.85",
+  "version": "0.8.0-develop.95",
   "license": "Elastic-2.0",
   "private": true,
   "type": "module",
@@ -57,6 +57,7 @@
   "dependencies": {
     "@bloommd/core": "workspace:*",
     "@bloommd/ui": "workspace:*",
+    "@bloommd/wiki-cli": "workspace:*",
     "@sentry/nextjs": "^10.76.2",
     "fumadocs-core": "^16.14.2",
     "import-in-the-middle": "^3.3.3",

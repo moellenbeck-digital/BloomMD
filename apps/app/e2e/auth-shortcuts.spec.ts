@@ -89,6 +89,23 @@ async function withoutSyncRoom(page: Page) {
   await page.route("**/api/config", (route) => route.fulfill({ json: { syncUrl: "", ticketEndpoint: "" } }));
 }
 
+/** Opens a map from the command palette by its title and returns its root node. */
+async function openMindmapByTitle(page: Page, title: string) {
+  await page.keyboard.press("Control+K");
+  await expect(page.getByTestId("command-palette")).toBeVisible();
+  await page.getByTestId("command-palette-input").fill(title);
+  await page.getByTestId("command-palette-item-mindmap").first().click();
+  const rootNode = page.locator(`[data-node-label="${title}"]`).first();
+  await expect(rootNode).toBeVisible();
+  return rootNode;
+}
+
+/** Removes a map the test created. Waits for the pending save first, so that autosave cannot bring the file back. */
+async function deleteMindmapAfterSave(page: Page, request: APIRequestContext, filename: string) {
+  await expect(page.getByTestId("mindmap-tab-unsaved")).toHaveCount(0, { timeout: 5_000 }).catch(() => undefined);
+  await request.delete(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
+}
+
 /** Titel und Metadaten aller Knoten, wie der Server die Karte ausliefert (nicht, was die Oberfläche zuletzt gesendet hat). */
 async function storedNodes(request: APIRequestContext, filename: string) {
   const response = await request.get(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
@@ -410,36 +427,87 @@ test.describe("discoverable workflows", () => {
   });
 
   test("keeps every letter typed right after Tab and Enter @t1262", async ({ page, request }) => {
+    // Own map and unique names per run (#1553): the map "TypeScript" is the repository fixture and is shared by all
+    // accounts on a test system in file mode, so nodes of earlier runs stay in it and made the name match several nodes.
+    const stamp = Date.now();
+    const filename = `e2e-type-after-create-${stamp}.md`;
+    const title = `E2E Type After Create ${stamp}`;
+    const name = `Anruf Herr Meier ${stamp}`;
     const email = uniqueEmail("type-after-create");
     await createAccount(request, email);
+    await createMindmapFixture(request, filename, title);
     await suppressOnboarding(page);
     await login(page, email);
 
-    const rootNode = page.locator('[data-node-label="TypeScript"]').first();
-    await expect(rootNode).toBeVisible();
-    await rootNode.click();
-    await expect(rootNode).toBeFocused();
+    try {
+      const rootNode = await openMindmapByTitle(page, title);
+      await rootNode.click();
+      await expect(rootNode).toBeFocused();
 
-    // No pause between the keys: the name field is not open yet when the letters arrive.
-    await page.keyboard.press("Tab");
-    await page.keyboard.type("Anruf Herr Meier");
-    await expect(page.getByTestId("node-rename-input")).toHaveValue("Anruf Herr Meier");
-    await page.keyboard.press("Enter");
-    await expect(page.locator('[data-node-label="Anruf Herr Meier"]')).toBeVisible();
-    await expect(page.locator('[data-node-label="Anruf Herr Meier"]')).toBeFocused();
+      // No pause between the keys: the name field is not open yet when the letters arrive.
+      await page.keyboard.press("Tab");
+      await page.keyboard.type(name);
+      await expect(page.getByTestId("node-rename-input")).toHaveValue(name);
+      await page.keyboard.press("Enter");
+      await expect(page.locator(`[data-node-label="${name}"]`)).toBeVisible();
+      await expect(page.locator(`[data-node-label="${name}"]`)).toBeFocused();
 
-    // A German keyboard sends a key event for "ü". keyboard.type() would only insert the text,
-    // which has no target while the name field is not open yet. The session is opened before
-    // Enter, so that it adds no pause in which the field could open.
-    const cdp = await page.context().newCDPSession(page);
-    await page.keyboard.press("Enter");
-    await page.keyboard.type("R");
-    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ü", text: "ü" });
-    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ü" });
-    await page.keyboard.type("ckruf");
-    await expect(page.getByTestId("node-rename-input")).toHaveValue("Rückruf");
-    await page.keyboard.press("Enter");
-    await expect(page.locator('[data-node-label="Rückruf"]')).toBeVisible();
+      // A German keyboard sends a key event for "ü". keyboard.type() would only insert the text,
+      // which has no target while the name field is not open yet. The session is opened before
+      // Enter, so that it adds no pause in which the field could open.
+      const cdp = await page.context().newCDPSession(page);
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("R");
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ü", text: "ü" });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ü" });
+      await page.keyboard.type("ckruf");
+      await expect(page.getByTestId("node-rename-input")).toHaveValue("Rückruf");
+      await page.keyboard.press("Enter");
+      await expect(page.locator('[data-node-label="Rückruf"]')).toHaveCount(1);
+      await expect(page.locator('[data-node-label="Rückruf"]')).toBeVisible();
+    } finally {
+      await deleteMindmapAfterSave(page, request, filename);
+    }
+  });
+
+  test("creates exactly one node after Tab, typing and Enter @t1553", async ({ page, request }) => {
+    const stamp = Date.now();
+    const filename = `e2e-tab-one-node-${stamp}.md`;
+    const title = `E2E Tab One Node ${stamp}`;
+    const name = `Anruf Frau Schulz ${stamp}`;
+    const email = uniqueEmail("tab-one-node");
+    await createAccount(request, email);
+    await createMindmapFixture(request, filename, title);
+    await withoutSyncRoom(page);
+    await suppressOnboarding(page);
+    await login(page, email);
+
+    try {
+      const rootNode = await openMindmapByTitle(page, title);
+      await rootNode.click();
+      await expect(rootNode).toBeFocused();
+
+      await page.keyboard.press("Tab");
+      await page.keyboard.type(name);
+      await expect(page.getByTestId("node-rename-input")).toHaveValue(name);
+      await page.keyboard.press("Enter");
+
+      const created = page.locator(`[data-node-label="${name}"]`);
+      await expect(created).toHaveCount(1);
+      await expect(created).toBeFocused();
+      // One Tab makes one child: no leftover placeholder node next to the named one.
+      await expect(page.locator(NEW_NODE_SELECTOR)).toHaveCount(0);
+
+      // The server holds the same: exactly one node with this name. Save through the palette like the other cases do.
+      await page.keyboard.press("Control+K");
+      await page.locator('[data-command-id="action-save"]').click();
+      await expect(page.getByTestId("command-palette")).toHaveCount(0);
+      await expectSavedOnServer(page, request, filename, (node) => node.title === name);
+      const stored = await storedNodes(request, filename);
+      expect(stored.filter((node) => node.title === name)).toHaveLength(1);
+    } finally {
+      await deleteMindmapAfterSave(page, request, filename);
+    }
   });
 
   test("opens command palette and switches to a searched mindmap", async ({ page, request }) => {
@@ -1336,6 +1404,96 @@ test.describe("focus after renaming from the file list (#1187)", () => {
       renamed = (await renamedRow.getAttribute("data-filename")) ?? "";
     } finally {
       await removeRenameFocusMaps(request, filename, renamed);
+    }
+  });
+});
+
+/**
+ * #1542 — Umbenennen aus der Dateiliste legt keine Konfliktkopie „<alter Name> (Sync-Konflikt).md“ mehr an (K1–K3, @t1542).
+ * Der Fokus (Kriterium 5) ist durch @t1187 K1, K2 und K4 belegt und wird hier nicht doppelt geprüft.
+ * Jeder Fall legt Konto und Karte selbst an und löscht Karte (und etwaige Konfliktkopien) am Ende wieder.
+ * Nicht prüfbar: ob ein Sync-Server beteiligt ist. Der Fehler tritt nur im Dateimodus mit laufendem Sync-Server auf;
+ * wo der Server fehlt, sind die Fälle auch ohne Fix grün (Beleg dann: Unit-Tests `packages/sync/src/room-file-changed.test.ts`).
+ */
+const SYNC_CONFLICT = /Sync-Konflikt|Namenskonflikt|sync conflict|name conflict/i;
+
+async function renameAndSettle(page: Page, request: APIRequestContext, label: string) {
+  const { filename, title, newTitle } = await prepareRenameFocus(page, request, label);
+  const dialog = await renameFromFileList(page, filename, title, newTitle);
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(`[data-testid="mindmap-node"][data-node-label="${newTitle}"]`).first()).toBeVisible();
+  return { filename, title, newTitle };
+}
+
+/** Räumt Karte, umbenannte Karte und deren mögliche Konfliktkopien weg (nur Namen, die dieser Fall selbst angelegt hat). */
+async function removeRenameConflictMaps(request: APIRequestContext, filename: string, renamed: string) {
+  const names: string[] = [];
+  for (const name of [filename, renamed].filter(Boolean)) {
+    const stem = name.replace(/\.md$/, "");
+    names.push(name, `${stem} (Sync-Konflikt).md`, `${stem} (Sync-Konflikt 2).md`, `${stem} (Sync-Konflikt 3).md`);
+  }
+  await removeRenameFocusMaps(request, ...names);
+}
+
+test.describe("rename from the file list leaves no duplicate (#1542)", () => {
+  test("K1: Suche nach dem neuen Titel zeigt genau 1 Eintrag mit neuem Dateinamen @t1542", async ({ page, request }) => {
+    const { filename, newTitle } = await renameAndSettle(page, request, "d1");
+    let renamed = "";
+    try {
+      await openFileBrowser(page);
+      await page.getByTestId("file-browser-search").fill(newTitle);
+      const rows = page.locator('[data-testid="file-drawer-item"]');
+      await expect(rows).toHaveCount(1);
+      renamed = (await rows.first().getAttribute("data-filename")) ?? "";
+      expect(renamed).not.toBe("");
+      expect(renamed).not.toBe(filename);
+      expect(renamed).not.toMatch(SYNC_CONFLICT);
+    } finally {
+      await removeRenameConflictMaps(request, filename, renamed);
+    }
+  });
+
+  test("K2: bei leerer Suche fehlt der alte Dateiname, auch nach 3 s und nach Neuladen @t1542", async ({ page, request }) => {
+    const { filename, newTitle } = await renameAndSettle(page, request, "d2");
+    let renamed = "";
+    try {
+      await openFileBrowser(page);
+      await page.getByTestId("file-browser-search").fill(newTitle);
+      renamed = (await page.locator('[data-testid="file-drawer-item"]').first().getAttribute("data-filename")) ?? "";
+      expect(renamed).not.toBe("");
+      await page.getByTestId("file-browser-search").fill("");
+      const old = page.locator(`[data-testid="file-drawer-item"][data-filename="${filename}"]`);
+      await expect(page.locator(`[data-testid="file-drawer-item"][data-filename="${renamed}"]`)).toBeVisible();
+      await expect(old).toHaveCount(0);
+      // Der Sync-Server legt die Konfliktkopie erst beim Verlassen des Raums an: länger warten als sein Nachlauf.
+      await page.waitForTimeout(3000);
+      await expect(old).toHaveCount(0);
+      await page.reload();
+      await openFileBrowser(page);
+      await page.getByTestId("file-browser-search").fill("");
+      await expect(page.locator(`[data-testid="file-drawer-item"][data-filename="${renamed}"]`)).toBeVisible();
+      await expect(page.locator(`[data-testid="file-drawer-item"][data-filename="${filename}"]`)).toHaveCount(0);
+    } finally {
+      await removeRenameConflictMaps(request, filename, renamed);
+    }
+  });
+
+  test("K3: nirgends „(Sync-Konflikt)“ in der Dateiliste, keine Meldung zum Namenskonflikt @t1542", async ({ page, request }) => {
+    const { filename, newTitle } = await renameAndSettle(page, request, "d3");
+    let renamed = "";
+    try {
+      await page.waitForTimeout(3000);
+      await openFileBrowser(page);
+      await page.getByTestId("file-browser-search").fill("");
+      await expect(page.getByTestId("file-drawer")).toBeVisible();
+      await expect(page.locator('[data-testid="file-drawer-item"]').first()).toBeVisible();
+      await expect(page.locator('[data-testid="file-drawer-item"][data-filename*="Sync-Konflikt"]')).toHaveCount(0);
+      await expect(page.getByTestId("file-drawer")).not.toContainText(SYNC_CONFLICT);
+      await expect(page.locator('[role="alert"], [role="status"]').filter({ hasText: SYNC_CONFLICT })).toHaveCount(0);
+      await page.getByTestId("file-browser-search").fill(newTitle);
+      renamed = (await page.locator('[data-testid="file-drawer-item"]').first().getAttribute("data-filename")) ?? "";
+    } finally {
+      await removeRenameConflictMaps(request, filename, renamed);
     }
   });
 });

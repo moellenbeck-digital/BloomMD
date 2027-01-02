@@ -308,47 +308,63 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
 
   const onFileSelected = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-
-      const reader = new FileReader();
-      reader.onload = () => {
-        let raw = reader.result as string;
-        let name = file.name;
-        if (/\.opml$/i.test(name)) {
-          // OPML becomes a new map; the title follows the file name, exactly as for .md files.
-          try {
-            raw = importOpml(raw).markdown;
-          } catch (error) {
-            if (!(error instanceof OpmlError)) throw error;
-            console.error("[BloomMD] OPML import failed:", error);
-            setStatusMessage(`${t.importOpmlFailed} ${error.message}`);
-            return;
-          }
-          name = name.replace(/\.opml$/i, ".md");
-        }
-        let doc: ReturnType<typeof parseFile>;
-        try {
-          doc = parseFile(name, raw);
-        } catch (error) {
-          const issue = workspaceLoadIssue(name, error);
-          if (issue.kind !== "yaml") throw error;
-          setStatusMessage(`${name}: ${loadIssueExplanation(issue, locale)}`);
-          return;
-        }
-        if (onNewFile) {
-          Promise.resolve(onNewFile(doc)).catch((err: unknown) => console.error("Import save failed:", err));
-          return;
-        }
-        setDocument(doc);
-
-        const markdown = serializeToMarkdown(doc);
-        const filename = name.endsWith(".md") ? name : `${name}.md`;
-
-        platform.files.create(filename, markdown).catch((err: unknown) => console.error("Import save failed:", err));
-      };
-      reader.readAsText(file);
+      // Copied before the input is reset: resetting empties the live FileList.
+      const files = Array.from(e.target.files ?? []);
       e.target.value = "";
+      if (files.length === 0) return;
+
+      const readText = (file: File) =>
+        new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as string);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsText(file);
+        });
+
+      // One map per file, one after the other: the host saves and opens each map before the next one starts. A file that
+      // cannot be read as a map is reported and skipped; a host that refuses to create a map ends the run (it says why).
+      void (async () => {
+        for (const file of files) {
+          let raw = await readText(file);
+          let name = file.name;
+          if (/\.opml$/i.test(name)) {
+            // OPML becomes a new map; the title follows the file name, exactly as for .md files.
+            try {
+              raw = importOpml(raw).markdown;
+            } catch (error) {
+              if (!(error instanceof OpmlError)) throw error;
+              console.error("[BloomMD] OPML import failed:", error);
+              setStatusMessage(`${t.importOpmlFailed} ${error.message}`);
+              continue;
+            }
+            name = name.replace(/\.opml$/i, ".md");
+          }
+          let doc: ReturnType<typeof parseFile>;
+          try {
+            doc = parseFile(name, raw);
+          } catch (error) {
+            const issue = workspaceLoadIssue(name, error);
+            if (issue.kind !== "yaml") throw error;
+            setStatusMessage(`${name}: ${loadIssueExplanation(issue, locale)}`);
+            continue;
+          }
+          if (onNewFile) {
+            try {
+              if ((await onNewFile(doc)) === false) return;
+            } catch (err: unknown) {
+              console.error("Import save failed:", err);
+              return;
+            }
+            continue;
+          }
+          setDocument(doc);
+
+          const markdown = serializeToMarkdown(doc);
+          const filename = name.endsWith(".md") ? name : `${name}.md`;
+
+          await platform.files.create(filename, markdown).catch((err: unknown) => console.error("Import save failed:", err));
+        }
+      })().catch((err: unknown) => console.error("Import failed:", err));
     },
     [setDocument, onNewFile, platform, setStatusMessage, locale, t.importOpmlFailed],
   );
@@ -358,6 +374,7 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept=".md,.markdown,.opml,text/markdown,text/x-opml+xml,text/xml"
         className="hidden"
         onChange={onFileSelected}

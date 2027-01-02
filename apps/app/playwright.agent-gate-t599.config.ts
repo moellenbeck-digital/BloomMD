@@ -1,10 +1,10 @@
 import { defineConfig, devices } from "@playwright/test";
 import { MAIL_OUTBOX_PATH } from "./e2e/fixtures/mail-outbox";
-import { nextServerCommand } from "./playwright-server";
+import { firstFailureTrace, nextServerCommand } from "./playwright-server";
 
 /**
  * `agent gate start` and `agent gate finish` in the cloud (#599 K6, #600 K7), local stage: real database, real auth (no auth bypass), a real agent token.
- * Only `agent-gate-start-cloud-t599.spec.ts`, `agent-gate-finish-cloud-t600.spec.ts` `team-init-cloud-t743.spec.ts` (`agent team init` in the cloud, #743) `palette-inhaltssuche-cloud-t835.spec.ts` (read boundary of the command palette, #835) `knoten-kommentare-t469.spec.ts` (comments on nodes, #469) and `cross-map-save-target-t882.spec.ts` (save target after switching maps, #882; also in the default suite) run here. It reads the app from `PLAYWRIGHT_BASE_URL`, which this config
+ * Only `agent-gate-start-cloud-t599.spec.ts`, `agent-gate-finish-cloud-t600.spec.ts` `team-init-cloud-t743.spec.ts` (`agent team init` in the cloud, #743) `palette-inhaltssuche-cloud-t835.spec.ts` (read boundary of the command palette, #835) `knoten-kommentare-t469.spec.ts` (comments on nodes, #469) and `cross-map-save-target-t882.spec.ts` (save target after switching maps, #882; also in the default suite) `freigabe-verifiziert-cloud-t1596.spec.ts` (release by the owner signs the card off, #1596) and `remote-mcp-t1301.spec.ts` (remote MCP at `/mcp`, #1301) run here. It reads the app from `PLAYWRIGHT_BASE_URL`, which this config
  * sets to its own local server.
  *
  * Needs a migrated throwaway Postgres: `PLAYWRIGHT_AGENT_GATE_DATABASE_URL` (or `DATABASE_URL`), after `bun run db:migrate`
@@ -31,10 +31,17 @@ if (!databaseUrl) {
 
 process.env.PLAYWRIGHT_BASE_URL = baseURL;
 process.env.PLAYWRIGHT_MAIL_OUTBOX = MAIL_OUTBOX_PATH;
+// Remote MCP (#1301): low limits so the 429 and the "answer too large" cases are reachable; the spec reads both limits from here.
+const mcpRateLimit = "12";
+const mcpMaxResponseBytes = "8000";
+process.env.BLOOMMD_MCP_RATE_LIMIT = mcpRateLimit;
+process.env.BLOOMMD_MCP_MAX_RESPONSE_BYTES = mcpMaxResponseBytes;
+// More heap than the default 6144 MB: the suite compiles many routes, `/mcp` with the knowledge tools among them (#1301); see `nextDevCommand`.
+process.env.PLAYWRIGHT_NODE_HEAP_MB = process.env.PLAYWRIGHT_NODE_HEAP_MB ?? "9216";
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /(agent-gate-(start-cloud-t599|finish-cloud-t600)|agent-bereich-unbekannt-t1297|agent-karte-doppelt-409-t1310|team-init-cloud-t743|palette-inhaltssuche-cloud-t835|knoten-kommentare-t469|cross-map-save-target-t882)\.spec\.ts/,
+  testMatch: /(agent-gate-(start-cloud-t599|finish-cloud-t600)|agent-bereich-unbekannt-t1297|agent-vorschlaege-sichtbar-t1298|agent-karte-doppelt-409-t1310|team-init-cloud-t743|palette-inhaltssuche-cloud-t835|knoten-kommentare-t469|cross-map-save-target-t882|remote-mcp-t1301|freigabe-verifiziert-cloud-t1596)\.spec\.ts/,
   // Generous waits: they were set for `next dev`, which compiles a route on its first request (CI run of #662).
   timeout: 300_000,
   expect: { timeout: 60_000 },
@@ -45,7 +52,7 @@ export default defineConfig({
   use: {
     baseURL,
     actionTimeout: 30_000,
-    trace: "on-first-retry",
+    trace: firstFailureTrace,
     screenshot: "only-on-failure",
   },
   webServer: {
@@ -71,6 +78,9 @@ export default defineConfig({
       NEXT_PUBLIC_SYNC_URL: `ws://localhost:${syncPort}`,
       BLOOMMD_SYNC_INTERNAL_URL: `ws://127.0.0.1:${syncPort}`,
       BLOOMMD_SYNC_SECRET: syncSecret,
+      BLOOMMD_MCP_RATE_LIMIT: mcpRateLimit,
+      BLOOMMD_MCP_MAX_RESPONSE_BYTES: mcpMaxResponseBytes,
+      BLOOMMD_MCP_SELF_URL: baseURL,
     },
   },
   projects: [{ name: "chromium-agent-gate", use: { ...devices["Desktop Chrome"] } }],

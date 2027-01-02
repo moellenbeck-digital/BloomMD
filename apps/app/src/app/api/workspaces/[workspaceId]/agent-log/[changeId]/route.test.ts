@@ -18,6 +18,7 @@ mock.module("../../../../../../lib/db", () => ({
   getWorkspaceForUser: async () => ({ id: WORKSPACE, name: "Team", slug: "team", kind: "team", role }),
   listAgentTokenChanges: async () => { listed += 1; return []; },
   listAgentTokenProposals: async () => { listed += 1; return []; },
+  countPendingAgentProposals: async () => 0,
   // Bun shares module mocks across test files; every export agent-review imports must exist.
   getAgentTokenChangeForUndo: async () => ({ id: "c-1", tokenId: TOKEN, agentName: "OpenClaw", event: "approved", origin: "approved", tool: "bloommd_update_map", filename: "Arbeit – Plan.md", area: "Arbeit", afterVersion: 5, undoable: true, undoneAt: null, beforeMarkdown: MAP, createdMap: false }),
   completeAgentTokenUndo: async (input: Record<string, unknown>) => { undone.push(input); return true; },

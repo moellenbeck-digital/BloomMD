@@ -570,8 +570,11 @@ test.describe("Remote-MCP (Cloud)", () => {
       expect(await ownerMap(), "U1: noch nichts angewendet").toBe(before);
 
       // U2: Freigabe durch den Besitzer wendet die ersetzte Karte an.
+      const reviewed = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes("/agent-token-proposals/"));
       await row.getByTestId("agent-proposal-approve").click();
-      await expect(access.getByTestId("agent-token-proposal")).toHaveCount(0);
+      const reviewResponse = await reviewed;
+      expect(reviewResponse.status(), `U2: Antwort der Freigabe: ${(await reviewResponse.text()).slice(0, 500)}`).toBeLessThan(300);
+      await expect(access.getByTestId("agent-token-proposal"), `U2: Zeile nach der Freigabe: ${await access.getByTestId("agent-token-proposal").allInnerTexts().then((texts) => texts.join(" | ").slice(0, 600))}`).toHaveCount(0);
       await closePanel(page);
       await expect(badge, "U2: kein Badge mehr").toHaveCount(0);
       await expect.poll(ownerMap, { message: "U2: Karte hat den vorgeschlagenen Inhalt" }).toContain(proposedPoint);

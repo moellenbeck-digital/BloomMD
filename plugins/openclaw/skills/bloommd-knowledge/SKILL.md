@@ -15,6 +15,9 @@ apps (cloud) right away and are meant to be read, presented and explained by peo
 2. `bloommd_search` for the main subject. If a map for it exists, extend it; do not create duplicates.
 3. Existing map: `bloommd_get_map`, then `bloommd_update_map` with the `version` you read. Put new
    nodes under the fitting parent id; update existing nodes by `id` (content is appended).
+   To replace the whole map instead, pass `markdown` (the complete map) with the `version` you read,
+   and no `nodes` or trust fields (they belong in the frontmatter); a stale `version` is a
+   `VERSION_CONFLICT`, with propose rights the answer is `proposed`.
 4. New map: `bloommd_templates` → pick `meeting`, `conversation`, `discussion`, `lesson`, `project`
    or `weekly`; read its guidance with `bloommd_templates {id}`; then `bloommd_create_map` with
    `template` and nodes whose `parent` is a skeleton ref (e.g. `aufgaben`, `begriffe`, `themen`).

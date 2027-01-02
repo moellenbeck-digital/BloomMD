@@ -18,6 +18,10 @@
  * Ein Konto, ein Team-Workspace (und ein zweiter), vier Agent-Tokens mit Rechten je Bereich. Die Kriterien des Tickets stehen als
  * Schritte (`K1` … `K8`) in einem Fall, damit nur ein Konto angelegt und gelöscht wird (Limit: 5 Löschungen je Stunde und IP).
  * Der Agent ruft nur `POST /mcp` auf, kein Browser, keine Sitzung. Die Oberfläche prüft der tester.
+ *
+ * Ticket #1587 (@t1587 K1–K5, zweiter Fall in dieser Datei, eigenes Konto): `bloommd_update_map` mit `markdown` ersetzt die ganze Karte
+ * (write), legt einen Vorschlag an (propose), meldet VERSION_CONFLICT bei veralteter `version` und lehnt `markdown` mit `nodes`,
+ * Trust-Feldern oder ohne `version` ab. Gleicher Lauf wie @t1301 (`--grep @t1587`).
  */
 import { expect, request as playwrightRequest, test, type APIRequestContext, type APIResponse, type BrowserContext, type Page } from "@playwright/test";
 import { spawnSync } from "node:child_process";
@@ -317,5 +321,147 @@ test.describe("Remote-MCP (Cloud)", () => {
         expect(readFileSync(path.resolve(path.dirname(DOC), "OPENCLAW-WORKSPACE-AGENT.md"), "utf8")).toContain("REMOTE-MCP.md");
       });
     }
+  });
+
+  // #1587: `bloommd_update_map` mit `markdown` ersetzt die ganze Karte wie REST `PUT /api/mindmaps/[filename]`.
+  test("@t1587 K1–K5 Remote-MCP: bloommd_update_map ersetzt die Karte mit markdown (write), Vorschlag (propose), Konflikt bei veralteter version, Ablehnungen, nodes-Aufrufe unverändert", async ({ page, request }) => {
+    const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const email = `e2e-t1587-${run}@bloommd.local`;
+    const teamName = `Team T1587 ${run}`;
+    const file = "Team – Ersetzen.md";
+    const oldPoint = `Alter Punkt ${run}`;
+    const newTitle = `Neue Karte ${run}`;
+    const newPoint = `Neuer Punkt ${run}`;
+    const proposedPoint = `Vorgeschlagener Punkt ${run}`;
+    const replacement = (title: string, point: string) => `# ${title}\n\n## ${point}\n\nInhalt ${point}\n`;
+
+    const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN, ...OWN_SOURCE }, form: { name: "T1587 Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
+    expect(signup.status()).toBe(303);
+    expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
+    created.email = email;
+    created.tokenIds = [];
+    created.storageState = null;
+    await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
+    await page.route("**/api/auth/verify-email*", (route) => route.continue({ headers: { ...route.request().headers(), ...OWN_SOURCE } }));
+    await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
+    await login(page, email);
+    created.storageState = await page.context().storageState();
+    const owner = page.request;
+    const tokenIds = created.tokenIds;
+
+    // Workspace und Token anlegen zählen je Client-Adresse (10 je Stunde); die Suite teilt sich eine. Dieser Fall nimmt eine eigene,
+    // sonst bringt er mit seinen Tokens und Workspaces fremde Fälle (@t743 …) an die Grenze.
+    const ownCreate = { headers: { ...json().headers, ...clientAddressHeaders() } };
+    const workspaceResponse = await owner.post("/api/workspaces", { ...ownCreate, data: { name: teamName } });
+    expect(workspaceResponse.status(), await workspaceResponse.text()).toBe(201);
+    const workspaceId = ((await workspaceResponse.json()) as { workspace: { id: string } }).workspace.id;
+    const issue = async (label: string, access: "read" | "propose" | "write") => {
+      const issued = await owner.post("/api/account/access-tokens", { ...ownCreate, data: { name: `T1587 ${label} ${run}`, agentName: `${label}-${run}`, scope: "write", workspaceIds: [workspaceId], expiresInDays: 1 } });
+      expect(issued.status(), await issued.text()).toBe(201);
+      const body = (await issued.json()) as { id: string; token: string };
+      tokenIds.push(body.id);
+      const saved = await owner.put(`/api/workspaces/${workspaceId}/agent-rights`, { ...json(), data: { tokenId: body.id, access: "kein", areas: { Team: access } } });
+      expect(saved.status(), await saved.text()).toBe(200);
+      return { token: body.token, id: body.id };
+    };
+    const writer = await issue("write", "write");
+    const proposer = await issue("propose", "propose");
+    const reader = await issue("read", "read");
+
+    const seeded = await owner.post("/api/mindmaps", { headers: { Origin: API_ORIGIN, "Content-Type": "application/json", "X-BloomMD-Workspace-ID": workspaceId }, data: { filename: file, markdown: map("Ausgangskarte", oldPoint) } });
+    expect(seeded.ok(), await seeded.text()).toBe(true);
+    const ownerMap = async () => {
+      const response = await owner.get(`/api/mindmaps/${encodeURIComponent(file)}`, { headers: { Origin: API_ORIGIN, "X-BloomMD-Workspace-ID": workspaceId } });
+      expect(response.status(), await response.text()).toBe(200);
+      return response.text();
+    };
+    const proposals = async () => {
+      const response = await owner.get(`/api/workspaces/${workspaceId}/agent-token-proposals?status=pending`, { headers: { Origin: API_ORIGIN } });
+      expect(response.status(), await response.text()).toBe(200);
+      return ((await response.json()) as { proposals: Array<{ id: string; tokenId: string; filename: string }> }).proposals;
+    };
+    const versionOf = async (token: string) => {
+      const read = await tool(request, token, workspaceId, "bloommd_get_map", { path: file });
+      expect(read.isError, read.text).toBe(false);
+      return String(read.value?.version ?? "");
+    };
+
+    const staleVersion = await versionOf(writer.token);
+    expect(staleVersion).not.toBe("");
+
+    await test.step("K1 tools/list: bloommd_update_map bietet markdown neben nodes an", async () => {
+      const list = await mcp(request, writer.token, workspaceId, rpc("tools/list", undefined, 2));
+      expect(list.status()).toBe(200);
+      const found = ((await list.json()) as { result: { tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown> } }> } }).result.tools.find((entry) => entry.name === "bloommd_update_map");
+      expect(Object.keys(found?.inputSchema.properties ?? {})).toEqual(expect.arrayContaining(["markdown", "nodes", "version"]));
+    });
+
+    await test.step("K2 write: markdown mit aktueller version ersetzt die Karte; get_map und die Karte des Besitzers zeigen den neuen Inhalt", async () => {
+      const replaced = await tool(request, writer.token, workspaceId, "bloommd_update_map", { path: file, version: staleVersion, markdown: replacement(newTitle, newPoint), reason: "T1587" });
+      expect(replaced.isError, replaced.text).toBe(false);
+      expect(replaced.value).toMatchObject({ status: "applied", mode: "written" });
+      const newVersion = String(replaced.value?.version ?? "");
+      expect(newVersion).not.toBe("");
+      expect(newVersion).not.toBe(staleVersion);
+      const read = await tool(request, writer.token, workspaceId, "bloommd_get_map", { path: file });
+      expect(read.text).toContain(newTitle);
+      expect(read.text).toContain(newPoint);
+      expect(read.text).not.toContain(oldPoint);
+      const shown = await ownerMap();
+      expect(shown).toContain(newTitle);
+      expect(shown).toContain(newPoint);
+      expect(shown).not.toContain(oldPoint);
+    });
+
+    await test.step("K3 veraltete version: VERSION_CONFLICT mit der aktuellen Version, die Karte bleibt unverändert", async () => {
+      const current = await versionOf(writer.token);
+      const before = await ownerMap();
+      const conflict = await tool(request, writer.token, workspaceId, "bloommd_update_map", { path: file, version: staleVersion, markdown: replacement(`Konflikt ${run}`, `Konfliktpunkt ${run}`) });
+      expect(conflict.isError, conflict.text).toBe(true);
+      expect(conflict.text).toContain("VERSION_CONFLICT");
+      expect(conflict.text).toContain(current);
+      expect(await ownerMap()).toBe(before);
+    });
+
+    await test.step("K4 propose: die Karte bleibt unverändert, die Antwort meldet proposed, der Besitzer sieht den Vorschlag", async () => {
+      const version = await versionOf(proposer.token);
+      const before = await ownerMap();
+      const proposalsBefore = await proposals();
+      const proposed = await tool(request, proposer.token, workspaceId, "bloommd_update_map", { path: file, version, markdown: replacement(`Vorschlag ${run}`, proposedPoint), reason: "T1587" });
+      expect(proposed.isError, proposed.text).toBe(false);
+      expect(proposed.value).toMatchObject({ status: "proposed" });
+      const proposalId = String(proposed.value?.proposalId ?? "");
+      expect(proposalId).not.toBe("");
+      const after = await proposals();
+      expect(after.length).toBe(proposalsBefore.length + 1);
+      expect(after.find((entry) => entry.id === proposalId)).toMatchObject({ tokenId: proposer.id, filename: file });
+      expect(await ownerMap()).toBe(before);
+      expect(before).not.toContain(proposedPoint);
+    });
+
+    await test.step("K5 Ablehnungen schreiben nichts: read, markdown mit nodes, mit Trust-Feld, ohne version; nodes- und Trust-Aufrufe gehen wie bisher", async () => {
+      const version = await versionOf(writer.token);
+      const before = await ownerMap();
+      const proposalsBefore = await proposals();
+      const refused = async (token: string, args: Record<string, unknown>, expected: RegExp) => {
+        const answer = await tool(request, token, workspaceId, "bloommd_update_map", { path: file, ...args });
+        expect(answer.isError, answer.text).toBe(true);
+        expect(answer.text).toMatch(expected);
+      };
+      await refused(reader.token, { version, markdown: replacement("Lesen", "Lesepunkt") }, /./);
+      await refused(writer.token, { version, markdown: replacement("Beides", "Beidespunkt"), nodes: [{ title: "Beides" }] }, /markdown/);
+      await refused(writer.token, { version, markdown: replacement("Trust", "Trustpunkt"), status: "bestätigt" }, /status.*markdown|markdown.*status/);
+      await refused(writer.token, { markdown: replacement("Ohne", "Ohnepunkt") }, /version/);
+      expect(await ownerMap()).toBe(before);
+      expect(await proposals()).toHaveLength(proposalsBefore.length);
+
+      const added = await tool(request, writer.token, workspaceId, "bloommd_update_map", { path: file, version, nodes: [{ title: `Ergänzung ${run}` }] });
+      expect(added.isError, added.text).toBe(false);
+      expect(added.value).toMatchObject({ status: "applied" });
+      const trust = await tool(request, writer.token, workspaceId, "bloommd_update_map", { path: file, status: "bestätigt" });
+      expect(trust.isError, trust.text).toBe(false);
+      expect(trust.value).toMatchObject({ status: "applied" });
+      expect(await ownerMap()).toContain(`Ergänzung ${run}`);
+    });
   });
 });

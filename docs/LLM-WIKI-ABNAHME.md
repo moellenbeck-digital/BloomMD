@@ -26,6 +26,7 @@ Der erste Lauf mit allen Werten: [`docs/nachweise/t698.md`](nachweise/t698.md).
 5. English summary
 6. Server-Zeilen: E2E-Lauf und Testsystem
 7. K8c: zehn Zitate durch einen Menschen prüfen
+8. Abnahmeregel „einwandfrei“ (Entwurf)
 
 ## 1. Kriterien
 
@@ -225,3 +226,43 @@ Mindestens 9 von 10 Ja bestehen K8c. Leere oder ungültige Felder sind
 „nicht messbar“; das ist kein Bestehen. Geänderte Aussagen oder ein anderer
 Suchstand machen die alte Datei ebenfalls nicht messbar. Für den vollständigen
 Messlauf `--nur K8` weglassen.
+
+## 8. Abnahmeregel „einwandfrei“ (Entwurf)
+
+> **Status: Entwurf, Stand 29.12.2026, nicht freigegeben.** Er ändert keine Schwelle. Freigabe: Eigentümer, in Ticket #698.
+
+**Regel.** Das LLM-Wiki gilt als einwandfrei, wenn alle Bedingungen am selben `main`-Commit gelten:
+
+1. `bun run wiki:abnahme` endet mit Exit 0, und jede Zeile K1–K10 steht auf „bestanden“.
+2. Die fünf Server-Zeilen (K3b, K4f, K6b, K9b, K10d) misst die CI im Job `e2e-core` mit `--e2e-streng`.
+3. K8c: Eine zweite Person prüft zehn Zitate (§7). Der Eigentümer prüft nur bei Abweichung.
+4. „Nicht messbar“ zählt nie als bestanden. Eine Ausnahme braucht eine Freigabe des Eigentümers.
+5. Keine Schwelle wird gelockert, um zu bestehen.
+
+Bedingung 2 hat der Eigentümer am 29.12.2026 entschieden. Sie ersetzt den Beschluss vom 12.12. (Messung im Testsystem). Grund: K3b und K4f sind am Testsystem nicht
+messbar (§6), die Regel wäre dort nie erfüllbar. Die CI misst dagegen alle fünf Zeilen.
+Die semantische Stufe und der Pilot haben eigene Abnahmen (#688, #689, #945) und gehören nicht zu dieser Regel.
+
+**Messwerte**
+
+| Zeilen | Messwert | Beleg |
+| --- | --- | --- |
+| K1, K2 | 0 Befunde; 14 von 14 Befundarten erkannt; 0 falsche Befunde | lokal, `7a8005f`, 29.12. |
+| K3a, K3c | 8 von 8 Tickets grün (85 Tests); 0 Abweichungen bei 313 Doku-Aufrufen | lokal, `7a8005f` |
+| K4a–e | 14/14, 21/21, 7/7; 22 von 22 Applies byte-gleich; 22 Log-Einträge | lokal, `7a8005f` |
+| K5, K6a, K7 | 0 Abweichungen; 20 von 20 Zitaten wörtlich | lokal, `7a8005f` |
+| K8a, K8b | Recall@5 1,00 (20 von 20); Falschverweigerung 0,00 | lokal, `7a8005f` |
+| K9a, K9c | 0 Lecks in 20 und 510 Prüfungen | lokal, `7a8005f` |
+| K10a–c | p95 0,91 s, 0,50 s, 0,50 s bei 1.000 Seiten (Rechner war dabei anderweitig belastet) | lokal, `7a8005f` |
+| K3d | 8 von 8 Fällen grün, lint 0 Befunde; selbst gebaute CLI 0.8.0-develop.83, noch nicht ausgegeben | lokal, `7a8005f` |
+| K3b | 36 von 36 Fällen grün | CI, `7a8005f`, Lauf 52556826347 |
+| K4f, K6b, K9b | 0 Abweichungen, 0 defekte Verweise, 0 Lecks | CI, derselbe Lauf |
+| K10d | p95 207 ms (Grenze 500 ms) | CI, derselbe Lauf |
+
+**Was noch fehlt**
+
+| Lücke | Stand | Wer |
+| --- | --- | --- |
+| K3d: zuletzt ausgegebene CLI | der Release-Workflow misst sie vor dem Veröffentlichen; letzte Ausgabe ist `cli-v0.4.6` vom 11.12., eine neue steht aus | Eigentümer |
+| K8c: zehn Zitate | Stichprobe lässt sich erzeugen (§7), Bewertung fehlt | zweite Person |
+| Freigabe der ganzen Regel | offen; entschieden ist bisher Bedingung 2 | Eigentümer |

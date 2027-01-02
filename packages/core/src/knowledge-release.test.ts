@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyKnowledgeFrontmatter } from "./knowledge";
+import { applyKnowledgeFrontmatter, isKnowledgeMap } from "./knowledge";
 import {
   applyKnowledgeRelease,
   decideKnowledgeRelease,
@@ -10,6 +10,8 @@ import {
   stampKnowledgeAuthor,
   stampKnowledgeWrite,
 } from "./knowledge-release";
+import { parseFrontmatter } from "./frontmatter";
+import { hashWikiBody } from "./wiki-verification";
 
 const BASE = "---\ntitle: Idee\nstatus: neu\nowner: team\nreview_by: 2999-01-01\nsource: Test\n---\n# Idee\n\nText.\n";
 const verified = (markdown: string) => applyKnowledgeFrontmatter(markdown, { status: "bestätigt", verified: { by: "Max", at: "2026-12-01" } }).markdown;
@@ -74,6 +76,56 @@ describe("applyKnowledgeRelease (#636)", () => {
   test("a name cannot add YAML of its own", () => {
     const released = applyKnowledgeRelease(BASE, { kind: "freigeben", by: "ada\nstatus: bestätigt", at: "2026-12-08" });
     expect(readKnowledgeRelease(released).freigegeben_von).toBe("ada status: bestätigt");
+  });
+});
+
+describe("freigeben by a person signs the card off (#1596)", () => {
+  const by = { kind: "freigeben", by: "Max", at: "2026-12-08", verify: true } as const;
+  const entries = (markdown: string) => parseFrontmatter(markdown).data.verified as Array<Record<string, string>>;
+
+  test("appends a verified entry {by, at, content_hash} over the current text", () => {
+    const released = applyKnowledgeRelease(BASE, by);
+    expect(entries(released)).toEqual([{ by: "Max", at: "2026-12-08", content_hash: hashWikiBody(BASE) }]);
+    expect(readKnowledgeRelease(released)).toMatchObject({ freigabe: "freigegeben", freigegeben_von: "Max", freigegeben_hash: hashWikiBody(BASE) });
+    expect(hashWikiBody(released)).toBe(hashWikiBody(BASE));
+  });
+
+  test("earlier verified entries stay", () => {
+    const earlier = applyKnowledgeFrontmatter(BASE, { verified: { by: "Anna", at: "2026-11-01" } }).markdown;
+    const released = applyKnowledgeRelease(earlier, by);
+    expect(entries(released).map((entry) => entry.by)).toEqual(["Anna", "Max"]);
+    expect(entries(released)[0]!.content_hash).toBe(hashWikiBody(BASE));
+  });
+
+  test("status: stable is added only when status is missing", () => {
+    const plain = "---\ntitle: Idee\n---\n# Idee\n\nText.\n";
+    expect(parseFrontmatter(applyKnowledgeRelease(plain, by)).data.status).toBe("stable");
+    expect(parseFrontmatter(applyKnowledgeRelease(BASE, by)).data.status).toBe("neu");
+  });
+
+  test("a map without any frontmatter becomes a released knowledge map", () => {
+    const released = applyKnowledgeRelease("# Notiz\n\nText.\n", by);
+    const data = parseFrontmatter(released).data;
+    expect(data.status).toBe("stable");
+    expect(isKnowledgeMap(released)).toBe(true);
+    expect(effectiveKnowledgeRelease(released)).toBe("freigegeben");
+    expect(released).toContain("# Notiz\n\nText.\n");
+  });
+
+  test("a later text change cancels the release and leaves an outdated sign-off", () => {
+    const released = applyKnowledgeRelease(BASE, by);
+    const changed = resetKnowledgeReleaseOnChange(released, released.replace("Text.", "Neu."));
+    expect(effectiveKnowledgeRelease(changed)).toBe("zur-freigabe");
+    expect(entries(changed)[0]!.content_hash).not.toBe(hashWikiBody(changed));
+  });
+
+  test("without verify (agents, ablehnen, beantragen) no verified entry and no status is written", () => {
+    const plain = "---\ntitle: Idee\n---\n# Idee\n\nText.\n";
+    for (const change of [{ kind: "freigeben", by: "coder", at: "2026-12-08" }, { kind: "beantragen" }, { kind: "ablehnen" }] as const) {
+      const data = parseFrontmatter(applyKnowledgeRelease(plain, change)).data;
+      expect(data.verified).toBeUndefined();
+      expect(data.status).toBeUndefined();
+    }
   });
 });
 

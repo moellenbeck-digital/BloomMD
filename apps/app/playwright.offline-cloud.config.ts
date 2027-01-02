@@ -43,7 +43,7 @@ if (!databaseUrl) {
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /(offline-collaboration|sync-unsaved-t1248|sync-reopen-t1213|rename-open-note-t1221|unsent-notes-t1307|offline-textloeschung-voll-speichern-t1567)\.spec\.ts/,
+  testMatch: /(offline-collaboration|sync-unsaved-t1248|sync-reopen-t1213|rename-open-note-t1221|unsent-notes-t1307|offline-textloeschung-voll-speichern-t1567|offline-zwei-tabs-t1580)\.spec\.ts/,
   // Reset (see docs/offline-konflikt.md): deletes the test workspace with its snapshots; the spec creates its documents itself.
   // Then it warms the routes of the cloud run: a cold `next dev` would compile them during the first test.
   globalSetup: "./playwright-offline-cloud-setup.ts",

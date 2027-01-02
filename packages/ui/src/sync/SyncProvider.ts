@@ -248,7 +248,6 @@ export class SyncProvider {
   /** Set while a discard is under way: nothing is written to the queue (#1373). */
   private queueHeld = false;
   /** Set by `destroy`: nothing this session writes after that is a change of its own (#1564). */
-  private destroyed = false;
   private pending = false;
   private persistHandler: (() => void) | null = null;
   private pageHideHandler: (() => void) | null = null;
@@ -308,7 +307,7 @@ export class SyncProvider {
       this.doc.on("update", this.persistHandler);
       // A reload right after an edit must not lose it: write what is pending when the page goes away.
       if (typeof window !== "undefined") {
-        this.pageHideHandler = () => void this.saveNow(true);
+        this.pageHideHandler = () => void this.saveNow();
         window.addEventListener("pagehide", this.pageHideHandler);
       }
       this.pending = this.base ? hasPendingChanges(Y.encodeStateAsUpdate(this.doc), this.base) : false;
@@ -750,7 +749,6 @@ export class SyncProvider {
   }
 
   destroy(): void {
-    this.destroyed = true;
     this.disconnect();
     if (this.logHandler) this.doc.off("update", this.logHandler);
     this.logHandler = null;
@@ -1282,9 +1280,11 @@ export class SyncProvider {
 
   /**
    * Writes the local state and the base. Failures are logged, never thrown: sync keeps working.
-   * `closing`: the page or the session goes away, also for a tab that did nothing since its last write.
+   * Every write goes through the storage's checked write (#1580): where another tab queued input, the
+   * two are put together, and a tab never writes over it, whether the connection dropped, the session
+   * goes away or it is just typing.
    */
-  private async saveNow(closing = this.destroyed): Promise<void> {
+  private async saveNow(): Promise<void> {
     const offline = this.offline;
     if (!offline || this.queueHeld) return;
     if (this.saveTimer) {
@@ -1302,13 +1302,14 @@ export class SyncProvider {
       ...(this.lineageId ? { lineageId: this.lineageId, ...(this.logGone ? { logGone: true as const } : { log: [...this.log] }) } : {}),
     };
     try {
-      // While the server refuses the queue, and when this session goes away, another tab's queued
-      // input is not written over (#1564). The storage compares and writes by itself: reading first
-      // and writing here would lose the input of a tab that closes right after it.
-      if (!this.conflicted && !closing) await offline.storage.save(offline.key, record);
-      else if (!(await offline.storage.saveIfContained(offline.key, record))) {
-        // Without a conflict nothing is wrong with this tab: it just leaves the other one's input.
-        if (!this.conflicted || this.offline !== offline || this.queueHeld) return;
+      // The storage compares and writes by itself: reading first and writing here would lose the
+      // input of a tab that closes right after it (#1564).
+      if (!(await offline.storage.saveIfContained(offline.key, record))) {
+        // The two cannot be put together (another history): this tab's input is not stored. It is
+        // still on screen, so the queue is held and the tab says so, offering to keep it as a copy.
+        // A tab with nothing queued has nothing to lose.
+        if (this.offline !== offline || this.queueHeld) return;
+        if (!this.conflicted && !(base && hasPendingChanges(state, base))) return;
         this.holdQueue();
         this.onForeignQueued?.();
         return;

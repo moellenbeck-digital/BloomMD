@@ -389,6 +389,13 @@ describe("conflict dialog with a sync session (#1419)", () => {
       records.set(key, record);
       await write.call(queue, key, record);
     };
+    // The session writes through the checked write (#1580): what it stored is what the queue now holds.
+    const { saveIfContained: writeChecked } = queue;
+    queue.saveIfContained = async (key, record) => {
+      const stored = await writeChecked.call(queue, key, record);
+      if (stored) records.set(key, (await read.call(queue, key))!);
+      return stored;
+    };
     load = (key) => read.call(queue, key);
     clear = async (key, record) => {
       cleared += 1;

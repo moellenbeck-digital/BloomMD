@@ -293,6 +293,54 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
   };
 }
 
+/** A second tab of a client's browser profile: the same storage, so the same offline queue (#1580). */
+export interface Tab {
+  page: Page;
+  /** Cuts the sync connection of this tab. The network of the profile is cut with `Client.goOffline`. */
+  goOffline(): Promise<void>;
+  /** The tab may reach the sync server again (it reconnects by itself once the profile is online). */
+  allowSync(): void;
+  /** Closes the page the way a person closes the tab. */
+  close(): Promise<void>;
+}
+
+/**
+ * Opens the run's file in another tab of `client`'s browser profile. Like `openClient`, only frames are passed on
+ * or the connection is closed; nothing is faked.
+ */
+export async function openTab(client: Client, run: Run): Promise<Tab> {
+  const page = await client.page.context().newPage();
+  const state = { blocked: false, route: null as WebSocketRoute | null };
+  await page.routeWebSocket(/\/ws\//, (route) => {
+    if (state.blocked) {
+      void route.close({ code: 1000, reason: "offline" });
+      return;
+    }
+    state.route = route;
+    const server = route.connectToServer();
+    route.onClose((code, reason) => {
+      if (state.route === route) state.route = null;
+      const allowed = code === 1000 || (code !== undefined && code >= 3000 && code <= 4999);
+      void server.close({ code: allowed ? code : 1000, reason });
+    });
+  });
+  await page.goto(`/app?lang=en`);
+  await expect(page.getByTestId("mindmap-canvas")).toBeVisible({ timeout: 90_000 });
+  await openDocument(page, run);
+  return {
+    page,
+    async goOffline() {
+      state.blocked = true;
+      await state.route?.close({ code: 1000, reason: "offline" });
+      await expect(page.getByTestId("sync-status")).not.toContainText("Synced");
+    },
+    allowSync() {
+      state.blocked = false;
+    },
+    close: () => page.close(),
+  };
+}
+
 function clientAddress() {
   return `10.48.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
 }

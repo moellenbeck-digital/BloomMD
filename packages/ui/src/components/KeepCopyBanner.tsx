@@ -33,7 +33,10 @@ export function KeepCopyBanner({ onKeep, onOpen }: { onKeep: () => void; onOpen:
 
   const here = actionPath === filePath;
   const result = here && outcome !== dismissed ? outcome : null;
-  if (!filePath || (!stuck && !result && !(here && running))) return null;
+  // A queue held because another tab's input cannot be put together with this one's (#1580): no conflict with the
+  // server, but input that is stored nowhere must not go unsaid.
+  const heldOnly = unstored && !stuck && !result && !(here && running);
+  if (!filePath || (!stuck && !result && !heldOnly && !(here && running))) return null;
 
   const name = result?.copies[0] ?? "";
   const failures: Record<KeepCopyFailure, string> = {
@@ -52,7 +55,9 @@ export function KeepCopyBanner({ onKeep, onOpen }: { onKeep: () => void; onOpen:
       ? (connected ? t.keepCopyDone : t.keepCopyConnecting).replace("%name%", name)
       : result && !result.ok
         ? `${failures[result.failure ?? "copy-failed"]}${result.copies.length ? ` ${t.keepCopyKept.replace("%name%", result.copies.join(", "))}` : ""}`
-        : t.keepCopyHint +
+        : heldOnly
+          ? t.keepCopyQueueKept
+          : t.keepCopyHint +
           (globalThis.navigator?.locks ? "" : ` ${t.keepCopyCloseTabs}`) +
           // Refused again after a copy was made: the offer stands, and the copy is named.
           (result ? ` ${t.keepCopyKept.replace("%name%", result.copies.join(", "))}` : "");

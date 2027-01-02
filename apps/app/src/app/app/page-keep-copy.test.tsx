@@ -544,7 +544,7 @@ describe("keep my version as a copy, on the page (#1378)", () => {
     expect(queue.records.get("local:original-1")).toEqual(record);
   });
 
-  test("another tab queued after the refusal, this tab types on: its record is not written over (#1564)", async () => {
+  test("another tab queued after the refusal, this tab types on: both inputs are stored, nothing to warn about (#1580)", async () => {
     await stuck();
     await ticks();
     const mine = queue.records.get("local:original-1")!;
@@ -552,6 +552,27 @@ describe("keep my version as a copy, on the page (#1378)", () => {
     Y.applyUpdate(theirs, mine.state);
     theirs.getMap("meta").set("preamble", "Aus dem zweiten Tab");
     await queue.save("local:original-1", { ...mine, state: Y.encodeStateAsUpdate(theirs), savedAt: mine.savedAt + 2 });
+
+    await rename("Nur auf diesem Geraet", "Weiter getippt");
+    await until(() => {
+      const stored = queue.records.get("local:original-1");
+      if (!stored) return false;
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, stored.state);
+      return doc.getMap("meta").get("preamble") === "Aus dem zweiten Tab" && new TextDecoder().decode(stored.state).includes("Weiter getippt");
+    });
+    expect(shown("keep-copy-unstored")).toBeNull();
+    expect(unloadRefused()).toBe(false);
+  });
+
+  test("another tab queued under another history after the refusal, this tab types on: its record is not written over (#1564)", async () => {
+    await stuck();
+    await ticks();
+    const mine = queue.records.get("local:original-1")!;
+    const theirs = new Y.Doc();
+    Y.applyUpdate(theirs, mine.state);
+    theirs.getMap("meta").set("preamble", "Aus dem zweiten Tab");
+    await queue.save("local:original-1", { ...mine, state: Y.encodeStateAsUpdate(theirs), savedAt: mine.savedAt + 2, lineageId: "another-room" });
     const record = queue.records.get("local:original-1")!;
 
     await rename("Nur auf diesem Geraet", "Weiter getippt");

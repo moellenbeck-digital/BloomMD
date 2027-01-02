@@ -102,7 +102,8 @@ offen, ob sie ankam. Das Gerät entscheidet danach nach der Lage, die es kennt:
   keine Konfliktkopie. Kam sie nicht an und ein anderes Gerät änderte denselben Knoten, bleiben beide Texte (Konfliktkopie).
 - **Sonst (keine Verlaufs-Angabe, Protokoll verworfen, Gerät ohne Warteschlange):** wie vor #861. `base` rückt beim Abbruch
   auf den ganzen Stand vor, es gibt keine Proben und kein erneutes Senden. Eine Eingabe, die der Server nicht bekam, geht
-  über den normalen Yjs-Abgleich trotzdem hin, nur ohne Konflikterkennung.
+  nur mit dem normalen Yjs-Abgleich hin, ohne Konflikterkennung. Der Handshake-Schutz des Servers kann sie dabei
+  zurücksetzen; dann meldet das Gerät das (siehe unten, #1592).
 - **Der Raum hat inzwischen einen anderen Verlauf** (der Server lud ihn ohne Verlauf neu): Das Gerät wartet mit dem
   Abgleich auf die Antwort auf `MSG_LINEAGE` (eine Roundtrip-Zeit; bei einem Server ohne Antwort bis `capabilityWaitMs`).
   Nennt der Raum eine andere ID, rückt `base` auf den Stand des Verbindungsendes vor und das Gerät arbeitet wie im zweiten
@@ -115,6 +116,14 @@ offen, ob sie ankam. Das Gerät entscheidet danach nach der Lage, die es kennt:
   Der Stand im Speicherformat abzulegen hieße, das Format zu ändern; das ist hier nicht Teil der Änderung.
 - **Passt der Abgleich (`base` und Stand) nicht in eine Nachricht** (1 MiB, ohne Differenz-Antwort des Servers), rückt `base`
   ebenfalls vor. Sonst endete jede Verbindung in der Schleife „Nachricht zu groß“.
+
+**Meldung bei verlorener Eingabe (#1592).** Eine Verbindung kann offen aussehen und nichts mehr zustellen. Das Gerät merkt
+sich die Knoten, in denen es seit der letzten Antwort etwas geändert und gesendet hat. Nennt es nach dem Wiederverbinden
+keinen gemeinsamen Verlauf und zeigt ein solcher Knoten nach dem Handshake nicht mehr den Stand des Geräts (Titel, Inhalt,
+Vorhandensein), meldet die App die Titel (`onEditsDropped`). Nichts wird erneut gesendet. Grenzen: Die Liste liegt nur im
+Arbeitsspeicher (keine Meldung nach einem Neustart der App); Verschiebungen und Metadaten werden nicht geprüft; hat ein
+anderes Gerät denselben Knoten geändert, erscheint die Meldung auch, wenn die Eingabe angekommen war; das Obsidian-Plugin
+zeigt sie nicht.
 
 Speicherformat und Protokoll sind unverändert.
 

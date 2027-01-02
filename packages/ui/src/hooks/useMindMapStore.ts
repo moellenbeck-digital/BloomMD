@@ -404,6 +404,12 @@ let pendingDiscard: { doc: Y.Doc; provider: SyncProvider; kept: Uint8Array; rele
 function warnUnstored(yDoc: unknown, savedRevision: number): void {
   if (useKeepCopyStore.getState().kept?.yDoc !== yDoc) useKeepCopyStore.setState({ kept: { yDoc, copiedRevision: savedRevision } });
 }
+/** The note lost input that was sent into a dead connection (#1592): say which, so it can be typed again. */
+function droppedEditsMessage(titles: string[]): string {
+  const named = titles.slice(0, 3).map((title) => `„${title}“`).join(", ");
+  const more = titles.length > 3 ? ` und ${titles.length - 3} weitere` : "";
+  return `Die Verbindung war unterbrochen. Eine letzte Eingabe steht nicht mehr in der Notiz, bitte prüfen: ${named}${more}`;
+}
 function revisionOfState(state: Uint8Array): string {
   const doc = new Y.Doc();
   try {
@@ -864,6 +870,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       onForeignQueued: () => {
         if (get().yDoc === yDoc) warnUnstored(yDoc, get().savedRevision);
       },
+      onEditsDropped: (titles) => {
+        if (get().yDoc === yDoc) set({ statusMessage: droppedEditsMessage(titles) });
+      },
       onAwarenessChange: (states) => {
         const localClientID = yDoc.clientID;
         const users: RemoteUser[] = [];
@@ -957,6 +966,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       // The last write of a note already left must not replace what is reported for the open one (#1564).
       onForeignQueued: () => {
         if (get().yDoc === yDoc) warnUnstored(yDoc, get().savedRevision);
+      },
+      onEditsDropped: (titles) => {
+        if (get().yDoc === yDoc) set({ statusMessage: droppedEditsMessage(titles) });
       },
       onAwarenessChange: (states) => {
         const localClientID = yDoc.clientID;

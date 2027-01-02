@@ -63,6 +63,11 @@ export interface SyncProviderOptions {
   onFailure?: (failure: SyncFailure) => void;
   /** The queue was put on hold: it holds input of another tab that this session would replace (#1564). */
   onForeignQueued?: () => void;
+  /**
+   * Called after a reconnect when the note no longer shows input that had been sent but not answered
+   * for (#1592), with the titles of the nodes as the device showed them.
+   */
+  onEditsDropped?: (titles: string[]) => void;
   /** Called when the server revokes the current workspace/document access. */
   onAccessRevoked?: () => void;
   onAwarenessChange?: (states: Map<number, AwarenessUserState>) => void;
@@ -122,6 +127,9 @@ export interface UnsentSession {
   logGone?: true;
 }
 
+/** The texts of a node as the device shows them (#1592). */
+type ShownNode = { title: string; content: string };
+
 export class SyncProvider {
   private ws: WebSocket | null = null;
   private doc: Y.Doc;
@@ -138,6 +146,13 @@ export class SyncProvider {
   private unsentStep = 0;
   private onFailure: ((failure: SyncFailure) => void) | null;
   private onForeignQueued: (() => void) | null;
+  private onEditsDropped: ((titles: string[]) => void) | null;
+  /**
+   * Nodes with own input that went out and is not answered for (#1592), as the device shows them.
+   * `step` is the number of SyncStep1s sent before the input; Infinity once the connection ended.
+   */
+  private readonly unanswered = new Map<string, { step: number; node: ShownNode | null }>();
+  private unansweredHandler: ((events: Y.YEvent<Y.AbstractType<unknown>>[], transaction: Y.Transaction) => void) | null = null;
   /** The server refused this session's queue as `document-conflict` at least once. */
   private conflicted = false;
   private onAccessRevoked: (() => void) | null;
@@ -261,6 +276,8 @@ export class SyncProvider {
     this.onUnsentLargeChange = opts.onUnsentLargeChange ?? null;
     this.onFailure = opts.onFailure ?? null;
     this.onForeignQueued = opts.onForeignQueued ?? null;
+    this.onEditsDropped = opts.onEditsDropped ?? null;
+    this.trackUnanswered();
     this.onAccessRevoked = opts.onAccessRevoked ?? null;
     this.onAwarenessChange = opts.onAwarenessChange ?? null;
     this.resyncIntervalMs = opts.resyncIntervalMs ?? DEFAULT_RESYNC_INTERVAL_MS;
@@ -499,8 +516,10 @@ export class SyncProvider {
         // therefore says that it handled everything this connection sent before that probe: the
         // state taken then counts as agreed. Anything later stays queued until its own answer.
         // The handshake ends with the probe behind our own SyncStep2.
+        let handshakeEnded = false;
         if (syncType === syncProtocol.messageYjsSyncStep2) {
           this.step2Seen += 1;
+          for (const [id, entry] of this.unanswered) if (entry.step < this.step2Seen) this.unanswered.delete(id);
           if (this.unsentStep && this.step2Seen >= this.unsentStep) {
             this.setUnsentLarge(false);
             this.baseDirty = true;
@@ -509,6 +528,7 @@ export class SyncProvider {
           }
           if (!this.acked && this.step2Seen >= this.settleAt) {
             this.acked = true;
+            handshakeEnded = true;
             this.handshake = null;
             this.baseIsStartState = false;
             // Even a handshake that changes nothing establishes the base, which a reload may need.
@@ -521,6 +541,8 @@ export class SyncProvider {
         const enc = encoding.createEncoder();
         encoding.writeVarUint(enc, MSG_SYNC);
         syncProtocol.readSyncMessage(decoder, enc, this.doc, SYNC_ORIGIN);
+        // The server puts back what it refused before it answers the probe behind our own state.
+        if (handshakeEnded) this.reportDroppedEdits();
         if (encoding.length(enc) > 1) {
           this.transmit(ws, encoding.toUint8Array(enc));
         }
@@ -754,6 +776,9 @@ export class SyncProvider {
     this.disconnect();
     if (this.logHandler) this.doc.off("update", this.logHandler);
     this.logHandler = null;
+    if (this.unansweredHandler) this.doc.getMap("nodes").unobserveDeep(this.unansweredHandler);
+    this.unansweredHandler = null;
+    this.unanswered.clear();
     if (this.offline) {
       void this.saveNow();
       this.stopPersisting();
@@ -798,6 +823,7 @@ export class SyncProvider {
       const wasAcked = this.acked;
       this.refreshBase();
       if (wasAcked) this.cutAt = this.sharesHistory() ? this.log.length : null;
+      for (const entry of this.unanswered.values()) entry.step = Infinity;
       this.acked = false;
       this.candidates.clear();
       // Numbers count per connection; a change still unsent waits for the next one.
@@ -1092,6 +1118,49 @@ export class SyncProvider {
     }
     this.log.push(update);
     this.logBytes += update.length;
+  }
+
+  /**
+   * Remembers which nodes the user changed while the server had not answered yet. A connection can
+   * look open and deliver nothing, and the reconnect may then not send this input again (#1592).
+   */
+  private trackUnanswered(): void {
+    this.unansweredHandler = (events, transaction) => {
+      if (transaction.origin === SYNC_ORIGIN) return;
+      const sentNow = this.acked && this.ws?.readyState === WebSocket.OPEN;
+      for (const event of events) {
+        const ids = event.path.length > 0 ? [String(event.path[0])] : [...(event as Y.YMapEvent<unknown>).keysChanged];
+        for (const id of ids) {
+          const entry = this.unanswered.get(id);
+          if (sentNow) this.unanswered.set(id, { step: this.step1Sent, node: this.shownNode(id) });
+          else if (entry) entry.node = this.shownNode(id);
+        }
+      }
+    };
+    this.doc.getMap("nodes").observeDeep(this.unansweredHandler);
+  }
+
+  private shownNode(id: string): ShownNode | null {
+    const node = this.doc.getMap<Y.Map<unknown>>("nodes").get(id);
+    return node ? { title: String(node.get("title") ?? ""), content: String(node.get("content") ?? "") } : null;
+  }
+
+  /**
+   * After a reconnect: names the input from the last connection that the note no longer shows. With
+   * a shared history the reconcile carried it (and keeps both texts on a conflict), so nothing is
+   * reported then. Not kept in the offline queue: after an app restart there is no message.
+   */
+  private reportDroppedEdits(): void {
+    const titles: string[] = [];
+    for (const [id, entry] of this.unanswered) {
+      if (entry.step !== Infinity) continue;
+      this.unanswered.delete(id);
+      if (this.sharesHistory()) continue;
+      const now = this.shownNode(id);
+      if (now?.title === entry.node?.title && now?.content === entry.node?.content) continue;
+      titles.push((entry.node ?? now)!.title);
+    }
+    if (titles.length > 0) this.onEditsDropped?.(titles);
   }
 
   /** `base` moved: what happened since it is nothing yet. */

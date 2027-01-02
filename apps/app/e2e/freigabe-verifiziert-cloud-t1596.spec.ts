@@ -217,8 +217,20 @@ test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (
       const current = await agentApi.get(`/api/mindmaps/${encodeURIComponent(SKILL_FILE)}?format=markdown`, { headers: agentHeaders });
       expect(current.status()).toBe(200);
       const changedText = `${(await current.text()).trimEnd()}\n\nNachträglich geändert ${run}.\n`;
-      const changed = await agentApi.put(`/api/mindmaps/${encodeURIComponent(SKILL_FILE)}`, { headers: agentHeaders, data: { markdown: changedText, overwrite: true } });
-      expect(changed.status(), await changed.text()).toBe(200);
+      // Der Owner hat die Karte noch im Browser offen: der Sync-Server speichert keine Karte, die in einer Sitzung offen ist (503 SYNC_ROOM_ACTIVE).
+      // Erst die Sitzung verlassen, dann schreiben; solange der Raum noch schließt, erneut versuchen.
+      await page.goto("about:blank");
+      let lastAnswer = "";
+      await expect
+        .poll(
+          async () => {
+            const changed = await agentApi.put(`/api/mindmaps/${encodeURIComponent(SKILL_FILE)}`, { headers: agentHeaders, data: { markdown: changedText, overwrite: true } });
+            lastAnswer = await changed.text();
+            return changed.status();
+          },
+          { message: () => `Agent ändert die freigegebene Karte: ${lastAnswer}`, timeout: 60_000, intervals: [1_000, 2_000, 5_000] },
+        )
+        .toBe(200);
       const afterChange = agentContext(issuedBody.token, workspaceId);
       expect(afterChange.code, afterChange.stdout + afterChange.stderr).toBe(0);
       expect(paths(afterChange.json.karten), "die geänderte Karte steht nicht mehr unter karten").toEqual([START_FILE]);

@@ -964,7 +964,7 @@ jobs:
           set -o pipefail
           log="$RUNNER_TEMP/offline.log"
           bun run test:e2e:offline 2>&1 | tee "$log"
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline file mode" 44 0
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline file mode" 45 0
       - &first-failure
         name: Summarize the first failed attempt without publishing traces
         if: failure() && steps.playwright.outcome == 'failure'

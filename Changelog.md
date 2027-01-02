@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.95, Marketing 0.8.0-develop.95, Sync 0.8.0-develop.95] - 02.01.2027
+- Keine Änderungen für Anwender (Ticket 1596: nur Tests). / No user-facing changes (ticket 1596: tests only).
+
 ## [Web-App 0.8.0-develop.94, Marketing 0.8.0-develop.94, Sync 0.8.0-develop.94] - 02.01.2027
 - Keine Änderungen für Anwender (Tickets 1557 und 1596: nur Tests; die Fehlerbehebungen stehen bereits in 0.8.0-develop.93). / No user-facing changes (tickets 1557 and 1596: tests only; the fixes are already in 0.8.0-develop.93).
 

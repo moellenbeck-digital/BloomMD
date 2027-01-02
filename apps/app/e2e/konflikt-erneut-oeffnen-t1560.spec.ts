@@ -88,17 +88,25 @@ test("@t1560 K2 input after opening the note again is not lost silently after a 
     await expect(node(a.page, run.rootTitle)).toBeVisible({ timeout: 60_000 });
     await openDocument(a.page, run, { requireSync: false });
 
-    // Either the note stands visibly in conflict (the queue is kept, the way out is there) or the input is stored.
+    // After the reload the input comes back from the device's queue at once; the sync server only refuses it (4014)
+    // again when the new connection is up. So wait for the outcome itself: the note stands visibly in conflict (queue
+    // kept, way out there) or the input is stored, with the input still on screen. Nothing is checked once afterwards.
+    const reloaded = Date.now();
+    let first = "";
+    let last = "";
     await expect
       .poll(async () => {
-        const conflict = STATUS.test(await status(a.page).innerText().catch(() => "")) && (await keepCopy(a.page).isVisible().catch(() => false));
+        const text = (await status(a.page).innerText({ timeout: 1_000 }).catch(() => "")).trim();
+        const conflict = STATUS.test(text) && (await keepCopy(a.page).isVisible().catch(() => false));
         const stored = (await serverTitles(run!)).includes("Danach getippt");
-        return { conflict, stored, onScreen: await node(a.page, "Danach getippt").isVisible().catch(() => false) };
-      }, { message: "after the reload: still in conflict with the input on screen, or the input stored", timeout: 60_000, intervals: [1_000, 2_000] })
-      .toEqual(expect.objectContaining({ onScreen: true }));
-    const conflict = STATUS.test(await status(a.page).innerText()) && (await keepCopy(a.page).isVisible());
-    const stored = (await serverTitles(run)).includes("Danach getippt");
-    expect(conflict || stored, `silently lost: conflict=${conflict}, stored=${stored}`).toBe(true);
+        const onScreen = await node(a.page, "Danach getippt").isVisible().catch(() => false);
+        last = `status "${text}", conflict=${conflict}, stored=${stored}, onScreen=${onScreen}`;
+        if (!first) first = `${Date.now() - reloaded} ms after the reload: ${last}`;
+        return { ok: (conflict || stored) && onScreen, state: last };
+      }, { message: "after the reload: still in conflict with the input on screen, or the input stored and on screen", timeout: 60_000, intervals: [500, 1_000, 2_000] })
+      .toMatchObject({ ok: true });
+    // Evidence for the run log: what the first look after the reload showed, and when the outcome was reached (#1560).
+    console.log(`@t1560 K2 first look ${first}; outcome after ${Date.now() - reloaded} ms: ${last}`);
   } finally {
     await finish(run, testInfo);
   }

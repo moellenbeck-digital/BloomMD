@@ -70,13 +70,17 @@ async function expectText(page: Page, title: string, text: string, label: string
   await closeEditor(page);
 }
 
-/** Deletes the end of the text of a node with the keyboard, like a person would; nothing is typed. */
+/**
+ * Deletes the end of the text of a node in the editor; nothing is typed. `fill` replaces the text in one step, the
+ * way the other editor specs set text (auth-shortcuts). 45 single Backspace presses did not reliably end in the
+ * shortened text in CI (first CI run of #1607: timeout at the check below).
+ */
 async function deleteTail(page: Page, title: string, tail: string) {
   await openEditor(page, title);
-  await textField(page).click();
-  await page.keyboard.press("Control+End");
-  for (let index = 0; index < tail.length; index++) await page.keyboard.press("Backspace");
-  await expect(textField(page)).toHaveText(KEPT);
+  const field = textField(page);
+  await expect(field).toHaveText(KEPT + tail);
+  await field.fill(KEPT);
+  await expect(field).toHaveText(KEPT);
   await closeEditor(page);
 }
 

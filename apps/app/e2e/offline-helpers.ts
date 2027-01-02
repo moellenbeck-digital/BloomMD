@@ -113,7 +113,11 @@ export async function createFile(run: Run, filename: string, markdown: string) {
 }
 
 /** Signs up the test account in a first client context and creates the starting files through the app API. */
-export async function startRun(browser: Browser, testInfo: TestInfo, options: { viewport?: Viewport } = {}): Promise<{ run: Run; a: Client; b: Client }> {
+export async function startRun(
+  browser: Browser,
+  testInfo: TestInfo,
+  options: { viewport?: Viewport; /** Starting file instead of `alphaMarkdown` (#1567: nodes with a text). */ alphaMarkdown?: (run: Run) => string } = {},
+): Promise<{ run: Run; a: Client; b: Client }> {
   testInfo.setTimeout(240_000);
   const tag = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const run = {
@@ -129,7 +133,7 @@ export async function startRun(browser: Browser, testInfo: TestInfo, options: { 
   } as unknown as Run;
 
   const a = await openClient(browser, run, "A", options.viewport);
-  await createFile(run, run.alphaFile, alphaMarkdown(run));
+  await createFile(run, run.alphaFile, options.alphaMarkdown?.(run) ?? alphaMarkdown(run));
   await createFile(run, run.compareFile, compareMarkdown(tag));
   await openDocument(a.page, run);
   const b = await openClient(browser, run, "B", options.viewport);

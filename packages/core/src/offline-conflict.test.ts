@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { parseFile, serializeToMarkdown } from "./parser";
+import { parseFile, serializeForTransport, serializeToMarkdown } from "./parser";
 import { deleteHeadingBranch, flattenHeadings, parseHeadingTree } from "./obsidian-markdown";
 import { documentToYDoc, yDocToDocument, yReplaceNodeEntry } from "./yjs-bridge";
 import type { MindMapNode, MindMapNodeMetadata } from "./types";
@@ -554,7 +554,7 @@ Text
     planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(a), device: "Gerät A", at: AT_B }).commit();
     return server;
   }
-  const reload = (server: Y.Doc) => parseFile("offline.md", serializeToMarkdown(yDocToDocument(server)));
+  const reload = (server: Y.Doc) => parseFile("offline.md", serializeForTransport(yDocToDocument(server)));
   const titlesOf = (document: ReturnType<typeof reload>) => [...document.nodes.values()].map((node) => node.title);
 
   test("the device's open code block does not swallow the copy that follows (the device text stays in the node)", () => {
@@ -1374,6 +1374,67 @@ describe("what a device brings into an entry the room has written anew (#1567, #
     deliver();
     yUpdateContentDiff(server, "alpha", "alt und Eingabe", "alt");
     expect(plan().changed).toBe(false);
+  });
+
+  describe("a pure text deletion after the room saved the whole note (#1567)", () => {
+    const ORIGINAL = "Erster Absatz mit Details.\n\nZweiter Absatz, den das Gerät kürzt.";
+    const CUT = "Erster Absatz mit Details.\n\nZweiter Absatz.";
+    /** Every node has a text; the room and the device start from the same state. */
+    function wholeNote() {
+      const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+      yUpdateContentDiff(server, "alpha", "", ORIGINAL);
+      yUpdateContentDiff(server, "beta", "", "Text von Beta");
+      yUpdateContentDiff(server, "gamma", "", "Text von Gamma");
+      const base = Y.encodeStateAsUpdate(server);
+      const device = replica(server);
+      const plan = () => planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(device), device: "Gerät A", at: AT_A, sharedHistory: true });
+      /** The save over the API: the note leaves as Markdown and every entry of the room is built anew. */
+      const saveOverApi = (change?: (document: ReturnType<typeof yDocToDocument>) => void) => {
+        const document = parseFile("offline.md", serializeForTransport(yDocToDocument(server)));
+        change?.(document);
+        documentToYDoc(document, server);
+      };
+      return { server, device, plan, saveOverApi };
+    }
+    const contents = (doc: Y.Doc) => Object.fromEntries(["alpha", "beta", "gamma"].map((id) => [id, node(doc, id).content]));
+
+    test("the room has the whole note saved unchanged: the node shows the shortened text, nothing else moves", () => {
+      const { server, device, plan, saveOverApi } = wholeNote();
+      saveOverApi();
+      yUpdateContentDiff(device, "alpha", ORIGINAL, CUT);
+      merge(plan);
+      expect(contents(server)).toEqual({ alpha: CUT, beta: "Text von Beta", gamma: "Text von Gamma" });
+      expect(titles(server)).toEqual(["Alpha", "Beta", "Gamma", "Wurzel"]);
+      expect(copies(server)).toEqual([]);
+    });
+
+    test("the room changed the text of the node itself: both versions stay, the device's as a copy", () => {
+      const { server, device, plan, saveOverApi } = wholeNote();
+      saveOverApi((document) => { document.nodes.get("alpha")!.content = "Erster Absatz neu vom Raum."; });
+      yUpdateContentDiff(device, "alpha", ORIGINAL, CUT);
+      merge(plan);
+      expect(contents(server)).toEqual({ alpha: "Erster Absatz neu vom Raum.", beta: "Text von Beta", gamma: "Text von Gamma" });
+      expect(copies(server)).toEqual([{ originalId: "alpha", content: CUT }]);
+      const [copy] = listConflictCopies(yDocToDocument(server));
+      expect(copy!.title).toBe("Alpha");
+    });
+
+    test("the room changed another node: the deletion still goes into its node, no node gets a copy", () => {
+      const { server, device, plan, saveOverApi } = wholeNote();
+      saveOverApi((document) => { document.nodes.get("beta")!.content = "Beta neu vom Raum"; });
+      yUpdateContentDiff(device, "alpha", ORIGINAL, CUT);
+      merge(plan);
+      expect(contents(server)).toEqual({ alpha: CUT, beta: "Beta neu vom Raum", gamma: "Text von Gamma" });
+      expect(copies(server)).toEqual([]);
+    });
+
+    test("a device that changed nothing adds nothing after the whole note was saved", () => {
+      const { server, plan, saveOverApi } = wholeNote();
+      saveOverApi();
+      expect(plan().changed).toBe(false);
+      expect(contents(server)).toEqual({ alpha: ORIGINAL, beta: "Text von Beta", gamma: "Text von Gamma" });
+      expect(copies(server)).toEqual([]);
+    });
   });
 });
 

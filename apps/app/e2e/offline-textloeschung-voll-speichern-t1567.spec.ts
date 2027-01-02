@@ -187,6 +187,14 @@ test("@t1567 K2 the room changed the text of the node itself: the deletion is ta
     };
     await expect.poll(async () => verdict(await shown()), { timeout: 30_000, intervals: [1_000, 2_000, 3_000] }).toBe("ok");
 
+    // Cloud mode (playwright.offline-cloud.config.ts, project "chromium-offline-cloud"): the strict outcome. The room's own
+    // text stays in Alpha and the device's shortened text lies next to it as exactly one copy "Konflikt: Alpha (…)".
+    if (testInfo.project.name.endsWith("-cloud")) {
+      const strict = await shown();
+      expect(strict.alpha, "Alpha shows the text of the room").toBe(ROOM_TEXT);
+      expect(strict.copies, "one conflict copy with the shortened text of the device").toEqual([KEPT]);
+    }
+
     // Beta and Gamma stay as they are, without a copy.
     await expectText(a.page, "Beta", BETA, "A");
     await expectText(a.page, "Gamma", GAMMA, "A");

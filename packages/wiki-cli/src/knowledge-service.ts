@@ -2,6 +2,7 @@
  * The agent-facing knowledge operations on top of a store: access rules per area, a change log,
  * undo, and proposals that only a person can apply (never the agent itself).
  */
+import { parseFile } from "@bloommd/core/parser";
 import { resolveCrossMapNode } from "@bloommd/core/obsidian-markdown";
 import { hasReadableFrontmatter, parseFrontmatter } from "@bloommd/core/frontmatter";
 import { lesestandExclusion, unreadableReviewDates } from "@bloommd/core/knowledge-lesestand";
@@ -90,7 +91,7 @@ import { rankMaps, similarMaps, type SimilarMap, type SimilarMapInput } from "@b
 import { keywordSearchHint, retiredSearchHint } from "@bloommd/core/search-hint";
 import { readAhead, readInBatches, SEARCH_READ_CONCURRENCY } from "./read-ahead";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
-import { accessFor, CloudKnowledgeStore, READ_MANY_BATCH, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeMapEntry, type KnowledgeStore } from "./knowledge-store";
+import { accessFor, CloudKnowledgeStore, READ_MANY_BATCH, foldName, KnowledgeConflictError, KnowledgeVersionConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeMapEntry, type KnowledgeStore } from "./knowledge-store";
 import { agentRightsByName, isBoundToPerson, NarrowedVaultStore, onBehalfEntry, readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
 import { CloudAgentError, type CloudAreaRequest, type CloudChange, type CloudOwnProposal } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
@@ -2138,6 +2139,35 @@ export class KnowledgeService {
   }
 
   /**
+   * Replaces the whole map with `markdown` (#1587), like `PUT /api/mindmaps/:filename`: the agent's right decides between
+   * a direct write and a proposal, a read-only agent is refused, the change is logged for undo. `version` (from
+   * `getMap`) is mandatory: a map that moved on is refused with a `KnowledgeVersionConflictError` and stays as it is.
+   * Rights, proposal and log are those of every other write (`commit`).
+   */
+  async replaceMap(input: { path: string; version?: string; markdown?: string } & ChangeMeta): Promise<CommitResult> {
+    if (typeof input.markdown !== "string" || !input.markdown.trim()) throw new KnowledgeInputError("markdown must be the whole map as a non-empty string.");
+    if (!input.version) throw new KnowledgeInputError("markdown replaces the whole map and needs the version from bloommd_get_map. Nothing was written.");
+    const { path, version, markdown } = input;
+    return this.withLock(path, async () => {
+      const document = await this.store.read(path);
+      if (version !== document.version) throw new KnowledgeVersionConflictError(path, version, document.version);
+      // Refused before anything is sent when the text is no map BloomMD can read.
+      try {
+        parseFile(path, markdown);
+      } catch (error) {
+        throw new KnowledgeInputError(`markdown is not a readable map: ${error instanceof Error ? error.message : "invalid"}. Nothing was written.`);
+      }
+      try {
+        return await this.commit("bloommd_update_map", path, document.markdown, document.version, markdown, { created: [], updated: [], ids: {}, summary: "Map replaced" }, input);
+      } catch (error) {
+        // The map moved on between the check and the write (the server answers 409): same answer, now with the version it has.
+        if (!(error instanceof KnowledgeConflictError)) throw error;
+        throw new KnowledgeVersionConflictError(path, version, (await this.store.read(path).catch(() => document)).version);
+      }
+    });
+  }
+
+  /**
    * Changes one existing node partially: the fields in `patch` (title, content, kind, status,
    * decision, due, assignee, note, citation, url, relations) and/or new `children`, appended at the
    * end of the node. Everything not named stays as it is. Same rules as `updateMap` and the server's
@@ -2172,14 +2202,14 @@ export class KnowledgeService {
     before: string | null,
     baseVersion: string | null,
     after: string,
-    change: { created: string[]; updated: string[]; ids: Record<string, string>; frontmatter?: string[] },
+    change: { created: string[]; updated: string[]; ids: Record<string, string>; frontmatter?: string[]; summary?: string },
     meta: ChangeMeta,
   ): Promise<CommitResult> {
     // An agent's write marks the author of a changed text and takes back a release of the old text (#636).
     after = stampKnowledgeWrite(before, after, this.agent);
     const area = this.areaOf(path);
     const fields = change.frontmatter ?? [];
-    const summary = `${change.created.length} node(s) created, ${change.updated.length} updated${fields.length > 0 ? `, frontmatter: ${fields.join(", ")}` : ""}`;
+    const summary = change.summary ?? `${change.created.length} node(s) created, ${change.updated.length} updated${fields.length > 0 ? `, frontmatter: ${fields.join(", ")}` : ""}`;
     if (this.cloud) {
       // The server checks the token's right for the area: refused, kept as a proposal, or written and logged.
       const result = await this.cloud.write(path, after, baseVersion, { tool, summary, reason: meta.reason, source: meta.source });

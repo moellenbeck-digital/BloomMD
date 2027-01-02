@@ -2,7 +2,7 @@
  * `bloommd-wiki agent-mcp`: the MCP tools an agent (OpenClaw, Claude) uses to file notes into
  * BloomMD maps and act on them. There is deliberately no tool to approve proposals.
  */
-import { KNOWLEDGE_NODE_PATCH_FIELDS, KNOWLEDGE_STATUSES, KNOWLEDGE_TASK_STATUSES, parseKnowledgeFrontmatterInput, parseKnowledgeNodeInputs, type KnowledgeNodeInput, type KnowledgeTaskStatus } from "@bloommd/core/knowledge";
+import { KNOWLEDGE_NODE_PATCH_FIELDS, KNOWLEDGE_STATUSES, KNOWLEDGE_TASK_STATUSES, KnowledgeInputError, parseKnowledgeFrontmatterInput, parseKnowledgeNodeInputs, type KnowledgeNodeInput, type KnowledgeTaskStatus } from "@bloommd/core/knowledge";
 import { SEARCH_MODES } from "@bloommd/core/hybrid-ranking";
 import { AgentLoopGuard, AGENT_LOOP_DEFAULT_MAX_STEPS, AGENT_LOOP_MESSAGES, AgentLoopRefusedError, parseAgentLoopId } from "@bloommd/core/agent-loop";
 import { assertForAgentSupported, McpTextResult, mcpResultText, type McpServerOptions, type McpTool } from "./mcp";
@@ -339,11 +339,11 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_update_map",
     title: "Map ergänzen",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    description: "Add nodes to or update nodes of an existing map by id, and/or set frontmatter fields (status, stale_after, owner, review_by, verified, scope, replaced_by): only the fields you pass change, the rest of the map stays as it is; give nodes, frontmatter fields or both. Node ids follow the titles and can change with a write. verified appends one sign-off to the list. review_by later than the date in force extends the review period and is refused without a non-empty source (the evidence; it goes into the change log). Pass the version from bloommd_get_map to avoid overwriting edits made meanwhile. The answer is compact: status (applied or proposed), changeId or proposalId, the new version and only the created and changed nodes (ids maps your refs to node ids), never the whole map.",
+    description: "Add nodes to or update nodes of an existing map by id, and/or set frontmatter fields (status, stale_after, owner, review_by, verified, scope, replaced_by): only the fields you pass change, the rest of the map stays as it is; give nodes, frontmatter fields or both. Node ids follow the titles and can change with a write. verified appends one sign-off to the list. review_by later than the date in force extends the review period and is refused without a non-empty source (the evidence; it goes into the change log). Pass the version from bloommd_get_map to avoid overwriting edits made meanwhile. Alternatively pass markdown: the WHOLE map as Markdown replaces the map as a whole (like saving the map in the app); then version from bloommd_get_map is mandatory, and nodes and the trust fields are refused (set them in the frontmatter of the markdown). With write access the map is replaced; with propose access it stays as it is and the answer is proposed (the owner reviews it); a version that is no longer current is refused as VERSION_CONFLICT with the current version, nothing is written. The answer is compact: status (applied or proposed), changeId or proposalId, the new version and only the created and changed nodes (ids maps your refs to node ids), never the whole map.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
-      properties: { path: { type: "string" }, version: { type: "string" }, nodes: { type: "array", items: nodeSchema, minItems: 1 }, ...trustProperties, ...changeMeta, ...targetProperty },
+      properties: { path: { type: "string" }, version: { type: "string", description: "Map version from bloommd_get_map. Mandatory together with markdown." }, nodes: { type: "array", items: nodeSchema, minItems: 1 }, markdown: { type: "string", description: "The whole map as Markdown (frontmatter and headings): replaces the map as a whole. Needs version; not together with nodes or the trust fields (they belong in the frontmatter of this markdown)." }, ...trustProperties, ...changeMeta, ...targetProperty },
       required: ["path"],
     },
   },
@@ -497,6 +497,17 @@ function string(args: Record<string, unknown>, key: string, required = false): s
   if (value === undefined && !required) return undefined;
   if (typeof value !== "string" || (required && !value.trim())) throw new Error(`"${key}" must be a non-empty string.`);
   return value;
+}
+
+/** Fields of `bloommd_update_map` that cannot go with `markdown`: trust fields belong in the frontmatter of the markdown (#1587). */
+const TRUST_FIELDS = Object.keys(trustProperties);
+
+/** `markdown` replaces the whole map: refused with nothing written when it comes with `nodes`, trust fields or without `version`. */
+function assertReplaceMapArguments(args: Record<string, unknown>): void {
+  if (args.nodes !== undefined) throw new KnowledgeInputError("Give either markdown (replaces the whole map) or nodes (adds or changes nodes), not both. Nothing was written.");
+  const trust = TRUST_FIELDS.filter((field) => args[field] !== undefined);
+  if (trust.length > 0) throw new KnowledgeInputError(`${trust.join(", ")} cannot be given together with markdown: set them in the frontmatter of the markdown. Nothing was written.`);
+  if (args.version === undefined || args.version === null || args.version === "") throw new KnowledgeInputError("markdown replaces the whole map and needs version (from bloommd_get_map). Nothing was written.");
 }
 
 function nodes(args: Record<string, unknown>, minItems: number): KnowledgeNodeInput[] | undefined {
@@ -677,6 +688,10 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           });
         }
         case "bloommd_update_map": {
+          if (args.markdown !== undefined) {
+            assertReplaceMapArguments(args);
+            return service.replaceMap({ path: string(args, "path", true)!, version: string(args, "version", true), markdown: string(args, "markdown", true), ...meta });
+          }
           const trust = parseKnowledgeFrontmatterInput(args);
           return service.updateMap({ path: string(args, "path", true)!, version: string(args, "version"), nodes: nodes(args, trust ? 0 : 1), frontmatter: trust, ...meta });
         }

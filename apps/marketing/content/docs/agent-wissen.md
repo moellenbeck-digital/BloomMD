@@ -98,7 +98,7 @@ Der Server bietet 30 Werkzeuge `bloommd_*`, davon 21 lesend und 9 schreibend. Le
 |---|---|
 | `bloommd_overview` | Bereiche, Rechte und Maps |
 | `bloommd_search` | Suche in Knoten, Tags und Frontmatter (Filter `status`, `tag`, `scope`) |
-| `bloommd_get_map` | eine Map als Gliederung mit `version` |
+| `bloommd_get_map` | eine Map als Gliederung mit `version`; mit `nodeId` nur dieser Teilbaum |
 | `bloommd_get_node` | **ein** Knoten: Titel, Inhalt, Metadaten, Eltern, Kinder-IDs, Beziehungen und `version` der Map |
 | `bloommd_backlinks` | **Rückverweise**: Maps und Knoten, die auf eine Map oder Note verlinken |
 | `bloommd_workspace_index` | **Link-Gesundheit**: defekte Links, veraltete Anker und Ziele, doppelte Knoten-IDs; mit `path` die Rückverweise je Überschrift einer Map |
@@ -406,6 +406,10 @@ PATCH /api/mindmaps/<datei>/nodes/<knoten-id>
 | 400 `INVALID_NODES` | ungültige oder unbekannte Felder, ungültiges Datum, `children` mit `id` |
 
 `POST /api/mindmaps/<datei>/nodes` bleibt für mehrere Knoten auf einmal (anlegen und ändern per ID).
+
+Die Antwort der Werkzeuge, die eine Map anlegen oder ändern, ist knapp: `status` (`applied` oder `proposed`), `changeId` bzw.
+`proposalId`, die neue `version` und nur die angelegten und geänderten Knoten (`nodes`, `ids` ordnet deine `ref` zu).
+Die ganze Map liest `bloommd_get_map`, einen Teilbaum `bloommd_get_map` mit `nodeId`.
 
 ## Mit Kolleg:innen teilen
 

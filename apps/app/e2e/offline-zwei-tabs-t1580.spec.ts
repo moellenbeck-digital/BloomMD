@@ -13,9 +13,15 @@ import { expect, expectQueued, finish, node, openDocument, openTab, rename, serv
 // offline-queue-close.test.ts and offline-queue-merge.test.ts): it needs two room histories, which a run here
 // does not have.
 //
-// K1 covers both measured cases in one run (the file-mode job of the CI has a step limit of 28 minutes); K2 and K3 carry
-// `@cloud-only` and run in the cloud config and at a test system only. Three tabs and one tab alone are also covered by
-// unit tests (offline-queue-close.test.ts).
+// Assignment to the acceptance criteria of #1580 (file mode = `playwright.offline.config.ts`, the file-mode job of the CI
+// has a step limit of 28 minutes, so only K1 runs there; K2 to K5 carry `@cloud-only` and run in the cloud config and at
+// a test system):
+//   1 two tabs, A closes, B types on ........................ K1 (file mode and cloud)
+//   2 A types, then B, A closes without further input ........ K1 (same sequence, end state) and K2 (strict, cloud)
+//   3 three tabs, closing one after the other ................ K3 (cloud)
+//   4 cannot be put together: message and input stay ......... K4 (cloud)
+//   5 one tab alone, no needless message ..................... K5 (cloud)
+// The repeated runs of criterion 2 and the deeper cases are unit tests (offline-queue-close.test.ts, offline-queue-merge.test.ts).
 //
 // Locally with `playwright.offline.config.ts` (`bun run --cwd apps/app test:e2e:offline`), against a test system
 // with `playwright.testsystem.config.ts --grep @t1580`.
@@ -73,7 +79,29 @@ test("@t1580 K1 two tabs offline, A and B type, A closes, then B types on: the n
   }
 });
 
-test("@t1580 @cloud-only K2 three tabs offline type, the tabs close one after the other: all three inputs are in the note", async ({ browser }, testInfo) => {
+test("@t1580 @cloud-only K2 A types, then B, A closes without further input: both inputs are in the note", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a } = started;
+    const tabA = await openTab(a, run);
+    await allOffline(a, [tabA]);
+
+    await rename(tabA.page, "Alpha", "Alpha von Tab A");
+    await expectQueued(tabA.page);
+    await rename(a.page, "Beta", "Beta von Tab B");
+    await expectQueued(a.page);
+    // No further input in A: what is in the queue is all there is when the tab closes.
+    await tabA.close();
+
+    await expectDelivered(run, a, ["Alpha von Tab A", "Beta von Tab B"], ["Alpha", "Beta"]);
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+test("@t1580 @cloud-only K3 three tabs offline type, the tabs close one after the other: all three inputs are in the note", async ({ browser }, testInfo) => {
   let run: Run | undefined;
   try {
     const started = await startRun(browser, testInfo);
@@ -98,7 +126,56 @@ test("@t1580 @cloud-only K2 three tabs offline type, the tabs close one after th
   }
 });
 
-test("@t1580 @cloud-only K3 one tab alone: offline input stays over a lost and regained connection, without a conflict message", async ({ browser }, testInfo) => {
+test("@t1580 @cloud-only K4 two versions that cannot be put together: the tab says so and the input stays on the screen", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a } = started;
+    const tabA = await openTab(a, run);
+    await allOffline(a, [tabA]);
+
+    await rename(tabA.page, "Alpha", "Alpha von Tab A");
+    await expectQueued(tabA.page);
+    await tabA.close();
+    // The queue that tab A left names another history of the note, as after a restore of the room: it cannot be put
+    // together with the one of tab B. The stored record is changed in the browser's own storage, nothing is sent.
+    await a.page.evaluate(async () => {
+      const database = await new Promise<IDBDatabase>((resolve, reject) => {
+        const opening = indexedDB.open("bloommd-offline", 1);
+        opening.onsuccess = () => resolve(opening.result);
+        opening.onerror = () => reject(opening.error);
+      });
+      await new Promise<void>((resolve, reject) => {
+        const transaction = database.transaction("documents", "readwrite");
+        const documents = transaction.objectStore("documents");
+        const listing = documents.getAllKeys();
+        listing.onsuccess = () => {
+          for (const key of listing.result) {
+            const reading = documents.get(key);
+            reading.onsuccess = () => {
+              if (reading.result?.base) documents.put({ ...reading.result, lineageId: "another-history" }, key);
+            };
+          }
+        };
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error);
+      });
+      database.close();
+    });
+
+    await rename(a.page, "Beta", "Beta von Tab B");
+    await expectQueued(a.page);
+    // Not dropped silently: the tab says that its input is not stored and offers to keep it as a copy; it is still on the screen.
+    await expect(a.page.getByTestId("keep-copy-unstored")).toBeVisible({ timeout: 30_000 });
+    await expect(a.page.getByTestId("keep-copy-button")).toBeVisible();
+    await expect(node(a.page, "Beta von Tab B")).toBeVisible();
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+test("@t1580 @cloud-only K5 one tab alone: offline input stays over a lost and regained connection, without a conflict message", async ({ browser }, testInfo) => {
   let run: Run | undefined;
   try {
     const started = await startRun(browser, testInfo);

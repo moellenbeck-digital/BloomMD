@@ -349,11 +349,14 @@ test.describe("Remote-MCP (Cloud)", () => {
     const owner = page.request;
     const tokenIds = created.tokenIds;
 
-    const workspaceResponse = await owner.post("/api/workspaces", { ...json(), data: { name: teamName } });
+    // Workspace und Token anlegen zählen je Client-Adresse (10 je Stunde); die Suite teilt sich eine. Dieser Fall nimmt eine eigene,
+    // sonst bringt er mit seinen Tokens und Workspaces fremde Fälle (@t743 …) an die Grenze.
+    const ownCreate = { headers: { ...json().headers, ...clientAddressHeaders() } };
+    const workspaceResponse = await owner.post("/api/workspaces", { ...ownCreate, data: { name: teamName } });
     expect(workspaceResponse.status(), await workspaceResponse.text()).toBe(201);
     const workspaceId = ((await workspaceResponse.json()) as { workspace: { id: string } }).workspace.id;
     const issue = async (label: string, access: "read" | "propose" | "write") => {
-      const issued = await owner.post("/api/account/access-tokens", { ...json(), data: { name: `T1587 ${label} ${run}`, agentName: `${label}-${run}`, scope: "write", workspaceIds: [workspaceId], expiresInDays: 1 } });
+      const issued = await owner.post("/api/account/access-tokens", { ...ownCreate, data: { name: `T1587 ${label} ${run}`, agentName: `${label}-${run}`, scope: "write", workspaceIds: [workspaceId], expiresInDays: 1 } });
       expect(issued.status(), await issued.text()).toBe(201);
       const body = (await issued.json()) as { id: string; token: string };
       tokenIds.push(body.id);

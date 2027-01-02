@@ -330,7 +330,8 @@ export async function keepAsCopy(
 ): Promise<KeepCopyOutcome | null> {
   if (useKeepCopyStore.getState().running) return null;
   const { syncProvider, document, yDoc } = useMindMapStore.getState();
-  const key = syncProvider?.queue?.key;
+  // The note's key, not the entry of this tab: the other tabs of the note are what is asked about.
+  const key = syncProvider?.queue?.lockKey;
   if (!key || !document) return null;
   useKeepCopyStore.setState({ running: true, filePath: document.filePath, outcome: null });
   const copies: string[] = [];

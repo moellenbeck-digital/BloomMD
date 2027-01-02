@@ -249,6 +249,50 @@ describe("#1564: input right before the tab closes", () => {
     expect([...pages.data.keys()]).toEqual(["k"]);
   });
 
+  const waitingKey = (ms: number) => `k\u0000pending\u0000${String(ms).padStart(15, "0")}-000001-zzzzzz`;
+
+  test("the own write goes last, also when the clock jumped back behind a leftover (#1580)", async () => {
+    const pages = closablePages();
+    const { storage } = pages.page();
+    await storage.load("k");
+    const older = otherTabRecord();
+    // Delivered meanwhile: the own record holds the leftover and has nothing queued.
+    const delivered = { state: older.state, base: older.state, savedAt: Date.now() };
+    const written = storage.saveIfContained("k", delivered);
+    pages.data.set(waitingKey(Date.now() + 60_000), older);
+
+    expect(await written).toBe(true);
+    expect((await storage.load("k"))?.base).toEqual(delivered.base);
+    expect([...pages.data.keys()]).toEqual(["k"]);
+  });
+
+  test("a write that lands between the two own transactions is not written over (#1580)", async () => {
+    const pages = closablePages();
+    const { storage } = pages.page();
+    await storage.load("k");
+    const doc = documentToYDoc(parseFile("close.md", MARKDOWN));
+    const base = Y.encodeStateAsUpdate(doc);
+    yRenameNode(doc, "alpha", "Mine");
+    const written = storage.saveIfContained("k", { state: Y.encodeStateAsUpdate(doc), base, savedAt: Date.now() });
+    await microtasks();
+    pages.data.set(waitingKey(Date.now() - 1), otherTabRecord());
+
+    expect(await written).toBe(false);
+    expect(titleIn(await storage.load("k"), "beta")).toBe("Other tab");
+  });
+
+  test("an entry moves to another key in one step, never over queued input (#1580)", async () => {
+    const pages = closablePages();
+    const { storage } = pages.page();
+    await storage.save("from", otherTabRecord());
+    await storage.save("taken", otherTabRecord());
+
+    expect(await storage.move!("from", "taken")).toBe(false);
+    expect(await storage.move!("from", "to")).toBe(true);
+    expect([...pages.data.keys()].sort()).toEqual(["taken", "to"]);
+    expect(titleIn(await storage.load("to"), "beta")).toBe("Other tab");
+  });
+
   test("clear also drops a write left waiting", async () => {
     const pages = closablePages();
     const first = pages.page();

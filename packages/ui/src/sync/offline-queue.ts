@@ -47,7 +47,19 @@ export interface OfflineStorage {
   clearIfUnchanged(key: string, record: OfflineRecord): Promise<boolean>;
   /** The keys of all stored records; absent where a storage cannot list them. */
   keys?(): Promise<string[]>;
+  /**
+   * Puts the record of `from` under `to` and removes `from`, in one step (#1580). False, and nothing
+   * changes, when `from` has no record or `to` holds queued edits.
+   */
+  move?(from: string, to: string): Promise<boolean>;
 }
+
+/** Marks the entry one tab writes for a note (#1580); a key without it is the note's own. */
+const TAB = "\u0000tab\u0000";
+export const tabEntryKey = (noteKey: string, tabId: string): string => `${noteKey}${TAB}${tabId}`;
+export const noteKeyOf = (key: string): string => key.split(TAB)[0]!;
+/** Web Lock a session holds on the entry it writes (#1580). */
+export const entryLockName = (key: string): string => `bloommd-entry:${key}`;
 
 const sameBytes = (a: ArrayBuffer | Uint8Array | null | undefined, b: Uint8Array | null): boolean => {
   if (!a || !b) return !a && !b;
@@ -122,6 +134,13 @@ export function createMemoryOfflineStorage(): OfflineStorage & { records: Map<st
     },
     async keys() {
       return [...records.keys()];
+    },
+    async move(from, to) {
+      const record = records.get(from);
+      if (!record || hasQueuedEdits(records.get(to) ?? null)) return false;
+      records.set(to, record);
+      records.delete(from);
+      return true;
     },
   };
 }
@@ -200,12 +219,11 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
       let failure: unknown;
       const listing = documents.getAllKeys();
       listing.onsuccess = () => {
-        // By the millisecond of the write. Within one, the suffix says nothing about the order of two
-        // tabs: what another tab left there was asked for before `own`, so `own` goes last.
-        const at = (entry: string): string => entry.slice(0, key.length + PENDING.length + 15);
+        // By the time of the write, `own` always last: it is what this call writes now, and a clock
+        // that jumped back must not let a leftover of before count as newer (#1580).
         const entries = (listing.result as string[])
           .filter((entry) => entry !== key && keyOfEntry(entry) === key)
-          .sort((a, b) => (at(a) === at(b) && (a === own?.entry || b === own?.entry) ? (a === own.entry ? 1 : -1) : a < b ? -1 : 1));
+          .sort((a, b) => (a === own?.entry ? 1 : b === own?.entry ? -1 : a < b ? -1 : 1));
         const stored = documents.get(key);
         const waiting = entries.map((entry) => ({ entry, reading: documents.get(entry) }));
         // Answers come in the order asked for: with this one, all of the above are there.
@@ -300,6 +318,29 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
           dropped = true;
         };
         documents.transaction.oncomplete = () => resolve(dropped);
+        documents.transaction.onabort = () => reject(documents.transaction.error);
+      });
+    },
+    async move(from, to) {
+      await settleLeftovers(from);
+      await settleLeftovers(to);
+      const documents = await store("readwrite");
+      return new Promise<boolean>((resolve, reject) => {
+        let moved = false;
+        const source = documents.get(from);
+        const target = documents.get(to);
+        target.onsuccess = () => {
+          const value = source.result as OfflineRecord | undefined;
+          try {
+            if (!value || hasQueuedEdits(storedRecord(target.result as OfflineRecord | undefined))) return;
+          } catch {
+            return; // Unreadable: not to be written over.
+          }
+          documents.put(value, to);
+          documents.delete(from);
+          moved = true;
+        };
+        documents.transaction.oncomplete = () => resolve(moved);
         documents.transaction.onabort = () => reject(documents.transaction.error);
       });
     },

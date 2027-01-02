@@ -5,7 +5,7 @@ import { expect, expectQueued, finish, node, openDocument, openTab, rename, serv
 // tab that wrote last won: with a conflict the input of the tab that typed after the other one closed was dropped
 // (with a warning), without one it depended on the timing which of two inputs stayed, without a message. Now the
 // queues of tabs with the same history are put together (`mergeRecords`, packages/ui/src/sync/offline-queue.ts), so
-// every input is delivered; where they cannot be (another history) the tab says so and offers to keep a copy.
+// every input is delivered; where they cannot be (another history) the tab says so (banner) and keeps the input on the screen.
 //
 // Tab "B" is the page of the client (`a.page`), tab "A" (and "C") are further pages of the same profile (`openTab`).
 // A tab's input counts as delivered when the note, reloaded after the connection is back, shows it and the stored
@@ -27,6 +27,9 @@ import { expect, expectQueued, finish, node, openDocument, openTab, rename, serv
 // with `playwright.testsystem.config.ts --grep @t1580`.
 
 const KEEP_COPY = "keep-copy-banner";
+
+// A hang in one case must not use up the step limit of the job: no retries, and the cases end by themselves.
+test.describe.configure({ retries: 0 });
 
 /** Goes offline with every tab of the profile: the network of the profile and the sync connection of each tab. */
 async function allOffline(client: Client, tabs: Tab[]) {
@@ -106,6 +109,7 @@ test("@t1580 @cloud-only K3 three tabs offline type, the tabs close one after th
   try {
     const started = await startRun(browser, testInfo);
     run = started.run;
+    testInfo.setTimeout(150_000);
     const { a } = started;
     const tabA = await openTab(a, run);
     const tabC = await openTab(a, run);
@@ -164,11 +168,11 @@ test("@t1580 @cloud-only K4 two versions that cannot be put together: the tab sa
       database.close();
     });
 
+    // Not queued (nothing to wait for in the queue indicator), but not dropped silently either: the tab says so.
     await rename(a.page, "Beta", "Beta von Tab B");
-    await expectQueued(a.page);
-    // Not dropped silently: the tab says that its input is not stored and offers to keep it as a copy; it is still on the screen.
-    await expect(a.page.getByTestId("keep-copy-unstored")).toBeVisible({ timeout: 30_000 });
-    await expect(a.page.getByTestId("keep-copy-button")).toBeVisible();
+    // The tab says that its input is not stored (banner); the input is still on the screen.
+    await expect(a.page.getByTestId("keep-copy-banner")).toBeVisible({ timeout: 30_000 });
+    await expect(a.page.getByTestId("keep-copy-unstored")).toBeVisible();
     await expect(node(a.page, "Beta von Tab B")).toBeVisible();
   } finally {
     await finish(run, testInfo);

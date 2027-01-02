@@ -33,7 +33,7 @@ describe("keep-copy banner (#1378)", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    useKeepCopyStore.setState({ running: false, filePath: null, outcome: null });
+    useKeepCopyStore.setState({ running: false, filePath: null, outcome: null, kept: null });
     useMindMapStore.setState({ ...stuck, remoteUsers: [], offlinePending: false, document: parseFile("a.md", "# a\n") });
     render();
   });
@@ -42,8 +42,8 @@ describe("keep-copy banner (#1378)", () => {
     root?.unmount();
     root = null;
     document.body.innerHTML = "";
-    useKeepCopyStore.setState({ running: false, filePath: null, outcome: null });
-    useMindMapStore.setState({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, document: null });
+    useKeepCopyStore.setState({ running: false, filePath: null, outcome: null, kept: null });
+    useMindMapStore.setState({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, document: null, yDoc: null, editRevision: 0, savedRevision: 0 });
   });
 
   test("offers the button for a document conflict with a queue, and nowhere else", () => {
@@ -51,6 +51,21 @@ describe("keep-copy banner (#1378)", () => {
     set({ syncProvider: { queue: null } as unknown as SyncProvider });
     expect(find("keep-copy-banner")).toBeNull();
     set({ syncProvider: provider, syncFailure: { kind: "message-too-large", code: 1009, reason: "message-too-large" } });
+    expect(find("keep-copy-banner")).toBeNull();
+  });
+
+  test("says so when another tab's input cannot be put together and this tab's input is stored nowhere (#1580)", () => {
+    const yDoc = {};
+    set({ syncProvider: { queue: null } as unknown as SyncProvider, syncStatus: "connected", syncFailure: null, yDoc, editRevision: 1, savedRevision: 0 } as never);
+    expect(find("keep-copy-banner")).toBeNull();
+    flushSync(() => useKeepCopyStore.setState({ kept: { yDoc, copiedRevision: 0 } }));
+    render();
+    expect(find("keep-copy-banner")!.textContent).toContain("Ein anderer Tab hat diese Notiz geändert.");
+    expect(find("keep-copy-unstored")).not.toBeNull();
+    // Not a conflict with the server: no way out to press.
+    expect(find("keep-copy-button")).toBeNull();
+    flushSync(() => useKeepCopyStore.setState({ kept: null }));
+    render();
     expect(find("keep-copy-banner")).toBeNull();
   });
 

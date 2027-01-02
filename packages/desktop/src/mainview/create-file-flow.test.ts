@@ -740,7 +740,7 @@ function expectInputBlocked() {
   expect(key.defaultPrevented).toBe(true);
 }
 
-test("conflict dialog: keep mine writes what was typed after the refused save (#1557)", async () => {
+test("@t1557 conflict dialog: keep mine writes what was typed after the refused save", async () => {
   await conflictingSave();
   typeAfterRefusedSave();
   click("conflict-keep-mine");
@@ -749,7 +749,7 @@ test("conflict dialog: keep mine writes what was typed after the refused save (#
   await waitFor(() => serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Typed after the refused save"));
 });
 
-test("conflict dialog: keep mine shows the current input when it has to ask again (#1557)", async () => {
+test("@t1557 conflict dialog: keep mine shows the current input when it has to ask again", async () => {
   await conflictingSave();
   typeAfterRefusedSave();
   await disk.write(parseFile(join(directory, createdFilename), "# Changed a second time\n"));
@@ -758,7 +758,7 @@ test("conflict dialog: keep mine shows the current input when it has to ask agai
   expect(byId("conflict-diff")!.textContent).toContain("Typed after the refused save");
 });
 
-test("conflict dialog: keep mine takes no input until the file is written (#1557)", async () => {
+test("@t1557 conflict dialog: keep mine takes no input until the file is written", async () => {
   await conflictingSave();
   saveDelay = deferred();
   saveStarted = false;
@@ -769,7 +769,7 @@ test("conflict dialog: keep mine takes no input until the file is written (#1557
   await waitFor(() => !shell().hasAttribute("inert") && !byId("conflict-dialog"));
 });
 
-test("conflict dialog: save copy holds what was typed after the refused save (#1557)", async () => {
+test("@t1557 conflict dialog: save copy holds what was typed after the refused save", async () => {
   await conflictingSave();
   typeAfterRefusedSave();
   click("conflict-save-copy");
@@ -779,7 +779,7 @@ test("conflict dialog: save copy holds what was typed after the refused save (#1
   expect(await readFile(join(directory, copies[0]!), "utf8")).toContain("Typed after the refused save");
 });
 
-test("conflict dialog: save copy takes no input until the stored version is shown (#1557)", async () => {
+test("@t1557 conflict dialog: save copy takes no input until the stored version is shown", async () => {
   await conflictingSave();
   delayedCreation = deferred();
   createWritten = false;

@@ -13,9 +13,14 @@
  *     ohne Fehlermeldung „keine Wissens-Map“. Im Dokument stehen `status: stable`, ein `verified`-Eintrag mit dem Namen des Owners und die Freigabe.
  *  K5 `agent context` liefert Startseite und Skill-Karte als `karten`; die selbst verifizierte Karte bleibt ein Hinweis und wird nicht geladen.
  *
+ *  K6 Ändert der Agent die freigegebene Skill-Karte danach im Text, steht sie in `agent context` nur noch unter `hinweise`, nicht mehr in `karten`
+ *     (die Startseite bleibt geladen).
+ *  K7 Hat der Owner kein Freigaberecht (eigene Karte: `autor` ist der Owner, Regel `selbstfreigabe`), sagt der Status `darfFreigeben: false`,
+ *     in der Karte erscheinen weder Banner noch Button, und `agent context` lädt sie nicht.
+ *
  * Läuft wie die anderen Cloud-Fälle mit eigener App und Postgres (`bun run test:e2e:agent-gate`, `playwright.agent-gate-t599.config.ts`).
  * Alle Testdaten entstehen über die API und werden am Ende entfernt (Token widerrufen, Konto gelöscht; Workspace und Karten gehen mit).
- * Dass eine freigegebene Karte nach einer Textänderung wieder nur Hinweis ist, belegen die Bun-Tests (`agent-context.test.ts`, `knowledge-release.test.ts`).
+ * Kriterium „/freigabe wirkt wie der Button“: K3 (Eintrag verschwindet, Karte wird geladen) gegen K4 (Button an der Karte, Karte wird geladen).
  */
 import { expect, request as playwrightRequest, test, type APIRequestContext } from "@playwright/test";
 import { spawnSync } from "node:child_process";
@@ -207,6 +212,58 @@ test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (
       expect(after.code, after.stdout + after.stderr).toBe(0);
       expect(paths(after.json.karten)).toEqual([START_FILE, SKILL_FILE]);
       expect(paths(after.json.hinweise)).toEqual([SELF_FILE]);
+
+      // K6: der Agent ändert die freigegebene Skill-Karte im Text; sie ist danach nur noch Hinweis.
+      const current = await agentApi.get(`/api/mindmaps/${encodeURIComponent(SKILL_FILE)}?format=markdown`, { headers: agentHeaders });
+      expect(current.status()).toBe(200);
+      const changedText = `${(await current.text()).trimEnd()}\n\nNachträglich geändert ${run}.\n`;
+      // Der Owner hat die Karte noch im Browser offen: der Sync-Server speichert keine Karte, die in einer Sitzung offen ist (503 SYNC_ROOM_ACTIVE).
+      // Erst die Sitzung verlassen, dann schreiben; solange der Raum noch schließt, erneut versuchen.
+      await page.goto("about:blank");
+      let lastAnswer = "";
+      await expect
+        .poll(
+          async () => {
+            const changed = await agentApi.put(`/api/mindmaps/${encodeURIComponent(SKILL_FILE)}`, { headers: agentHeaders, data: { markdown: changedText, overwrite: true } });
+            lastAnswer = await changed.text();
+            return changed.status();
+          },
+          { message: () => `Agent ändert die freigegebene Karte: ${lastAnswer}`, timeout: 60_000, intervals: [1_000, 2_000, 5_000] },
+        )
+        .toBe(200);
+      const afterChange = agentContext(issuedBody.token, workspaceId);
+      expect(afterChange.code, afterChange.stdout + afterChange.stderr).toBe(0);
+      expect(paths(afterChange.json.karten), "die geänderte Karte steht nicht mehr unter karten").toEqual([START_FILE]);
+      expect(paths(afterChange.json.hinweise), "die geänderte Karte steht unter hinweise").toEqual(expect.arrayContaining([SKILL_FILE, SELF_FILE]));
+
+      // K7: eine Karte, die der Owner selbst geschrieben hat (`autor` = Owner), darf er nicht freigeben: kein Banner, kein Button.
+      const OWN_FILE = "Team › ops – Eigene.md";
+      const ownMarkdown = ["---", "title: Eigene", "type: skill", "owner: chief-of-staff", "review_by: 2099-01-01", "source: E2E Ticket 1596", 'autor: "T1596 Owner"', 'freigabe: "zur-freigabe"', "---", "# Eigene", "", "## Regel", "", "Vom Owner selbst geschrieben.", ""].join("\n");
+      const created = await owner.post(`/api/mindmaps?workspace=${workspaceId}`, { ...json, data: { filename: "Team/ops/Eigene.md", markdown: ownMarkdown } });
+      expect(created.status(), await created.text()).toBe(201);
+      const status = await owner.get(`/api/knowledge-release?filename=${encodeURIComponent(OWN_FILE)}&workspace=${workspaceId}`);
+      expect(status.status(), await status.text()).toBe(200);
+      expect(await status.json(), "Status der eigenen Karte").toMatchObject({ darfFreigeben: false, grund: "selbstfreigabe" });
+      await page.goto("/app");
+      await expect(page.locator("#mindmap-canvas")).toBeVisible();
+      const openFromDrawer = async (file: string) => {
+        const entry = page.locator(`[data-testid="file-drawer-open-file"][data-filename="${file}"]`);
+        if (!(await entry.isVisible())) await page.getByTitle(/Open file browser|Datei-Browser/).click();
+        await entry.press("Enter");
+        await expect(page.locator(`[data-testid="mindmap-tab"][data-filename="${file}"]`)).toHaveAttribute("aria-selected", "true");
+      };
+      const releaseBanner = page.getByTestId("knowledge-release-banner");
+      // Gegenprobe im selben Fenster: die durch den Agenten geänderte Skill-Karte wartet wieder auf eine Freigabe, der Owner darf sie freigeben, das Banner erscheint.
+      await openFromDrawer(SKILL_FILE);
+      await expect(releaseBanner).toBeVisible({ timeout: 60_000 });
+      // Danach die eigene Karte: kein Banner, kein Button (der Status ist geladen, sobald die Karte im Tab offen ist; nach kurzer Pause noch einmal prüfen).
+      await openFromDrawer(OWN_FILE);
+      await expect(releaseBanner).toHaveCount(0);
+      await page.waitForTimeout(2_000);
+      await expect(releaseBanner).toHaveCount(0);
+      await expect(page.getByTestId("knowledge-release-approve")).toHaveCount(0);
+      const ownContext = agentContext(issuedBody.token, workspaceId);
+      expect(paths(ownContext.json.karten), "die eigene, nicht freigegebene Karte wird nicht geladen").not.toContain(OWN_FILE);
     } finally {
       await agentApi.dispose().catch(() => undefined);
       if (tokenId) await owner.delete("/api/account/access-tokens", { ...json, data: { tokenId }, timeout: 20_000 }).catch(() => undefined);

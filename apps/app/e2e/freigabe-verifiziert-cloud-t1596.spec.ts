@@ -37,7 +37,7 @@ const API_ORIGIN = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${proces
 const json = { headers: { Origin: API_ORIGIN, "Content-Type": "application/json" } };
 
 // Was der Fall angelegt hat; `afterEach` räumt es weg, auch wenn der Test abbricht oder die Zeit überschreitet.
-const created: { email: string; from: Record<string, string>; tokenId: string; storageState: Awaited<ReturnType<BrowserContext["storageState"]>> | null } = { email: "", from: {}, tokenId: "", storageState: null };
+const angelegt: { email: string; from: Record<string, string>; tokenId: string; storageState: Awaited<ReturnType<BrowserContext["storageState"]>> | null } = { email: "", from: {}, tokenId: "", storageState: null };
 
 const START_FILE = "Team › ops – Übersicht.md";
 const SKILL_FILE = "Team › ops – Skill.md";
@@ -113,11 +113,11 @@ function agentContext(token: string, workspaceId: string): Run {
 const paths = (list: Array<{ pfad: string }> | undefined) => (list ?? []).map((entry) => entry.pfad);
 
 test.afterEach(async () => {
-  if (!created.email) return;
-  const { email, from, tokenId, storageState } = created;
-  created.email = "";
-  created.tokenId = "";
-  created.storageState = null;
+  if (!angelegt.email) return;
+  const { email, from, tokenId, storageState } = angelegt;
+  angelegt.email = "";
+  angelegt.tokenId = "";
+  angelegt.storageState = null;
   const api = await playwrightRequest.newContext({ baseURL: API_ORIGIN, ...(storageState ? { storageState } : {}) });
   try {
     // Die Anmeldung des Tests ist nie gelungen: noch einmal versuchen. Gibt es das Konto nicht (Registrierung abgebrochen), ist nichts wegzuräumen.
@@ -148,8 +148,8 @@ test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (
 
     const from = clientAddressHeaders();
     // Sofort merken, bevor das Konto entsteht: bricht schon die Registrierung oder die Anmeldung ab, räumt `afterEach` trotzdem auf.
-    created.email = email;
-    created.from = from;
+    angelegt.email = email;
+    angelegt.from = from;
     const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN, ...from }, form: { name: "T1596 Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
     expect(signup.status()).toBe(303);
     expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
@@ -160,7 +160,7 @@ test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (
     await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));
     const loggedIn = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN, ...from }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
     expect(loggedIn.status(), "Login-Antwort").toBe(303);
-    created.storageState = await page.context().storageState();
+    angelegt.storageState = await page.context().storageState();
     const owner = page.request;
     const agentApi: APIRequestContext = await playwrightRequest.newContext({ baseURL: API_ORIGIN });
     try {
@@ -176,7 +176,7 @@ test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (
       expect(issued.status(), await issued.text()).toBe(201);
       const issuedBody = (await issued.json()) as { id: string; token: string };
       const tokenId = issuedBody.id;
-      created.tokenId = tokenId;
+      angelegt.tokenId = tokenId;
       const rights = await owner.put(`/api/workspaces/${workspaceId}/agent-rights`, { ...json, data: { tokenId, access: "kein", areas: { "Team/ops": "write" } } });
       expect(rights.status(), await rights.text()).toBe(200);
       const agentHeaders = { Authorization: `Bearer ${issuedBody.token}`, "X-BloomMD-Workspace-ID": workspaceId, "Content-Type": "application/json" };

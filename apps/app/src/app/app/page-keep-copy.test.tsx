@@ -14,7 +14,7 @@ import { readdir } from "node:fs/promises";
 
 // The app has no Yjs of its own; this is the one the shared package runs on.
 const Y = (await import(Bun.resolveSync("yjs", join(import.meta.dir, "../../../../../packages/ui")))) as {
-  Doc: new () => { getMap: (name: string) => { set: (key: string, value: unknown) => void } };
+  Doc: new () => { getMap: (name: string) => { set: (key: string, value: unknown) => void; get: (key: string) => unknown } };
   applyUpdate: (doc: unknown, update: Uint8Array) => void;
   encodeStateAsUpdate: (doc: unknown) => Uint8Array;
 };

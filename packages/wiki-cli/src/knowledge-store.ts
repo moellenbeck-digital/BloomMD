@@ -111,6 +111,18 @@ export class KnowledgeConflictError extends Error {
   }
 }
 
+/**
+ * A whole-map replacement (#1587) on a map that moved on: names the version the caller read and the one the map has now,
+ * so the agent can read again and repeat. `code` is what a caller can test for; nothing was written.
+ */
+export class KnowledgeVersionConflictError extends Error {
+  readonly code = "VERSION_CONFLICT";
+  constructor(readonly path: string, readonly expectedVersion: string, readonly currentVersion: string) {
+    super(`VERSION_CONFLICT: ${path} changed since version ${expectedVersion} (now ${currentVersion}). Nothing was written. Read it again with bloommd_get_map and repeat the change.`);
+    this.name = "KnowledgeVersionConflictError";
+  }
+}
+
 /** A map that does not exist, in the vault and in the cloud alike: one message form (`Map "<path>" not found.`), so the CLI answers the same in both modes (#1313). */
 export class KnowledgeMapNotFoundError extends Error {
   constructor(path: string) {

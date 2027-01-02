@@ -1033,15 +1033,15 @@ jobs:
           set -euo pipefail
           psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "create database bloommd_offline_cloud"
           DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud" bun run --cwd apps/app db:migrate
-      # The step is strict (#1014, scripts/ci-playwright-summary.sh): exactly 37 passed and exactly 2 skipped. offline-collaboration has five
-      # cases, sync-unsaved-t1248 nineteen (three of them @t1419), @t1213 (sync-reopen) three, rename-open-note-t1221 eleven (two of them @t1223) and @t1307 (unsent notes) one; the two @t493 cases (restart of the sync server) skip themselves unless the project is chromium-offline, because
+      # The step is strict (#1014, scripts/ci-playwright-summary.sh): exactly 39 passed and exactly 2 skipped. offline-collaboration has five
+      # cases, sync-unsaved-t1248 nineteen (three of them @t1419), @t1213 (sync-reopen) three, rename-open-note-t1221 eleven (two of them @t1223), @t1307 (unsent notes) one and @t1567 (pure text deletion after a whole save) two; the two @t493 cases (restart of the sync server) skip themselves unless the project is chromium-offline, because
       # they need a local sync server to restart. They stay skipped in cloud mode, so the expectation is 2 skipped, not 0; a
       # third skip, a missing case or a failed one turns the step red. Playwright exits 0 for skipped cases, so the exit code
       # alone proves nothing. A flaky case (passed only on a retry; CI: 2 retries) turns the step red (#1049).
-      # Playwright counts it as flaky, not as passed, so passed + flaky must be 37.
+      # Playwright counts it as flaky, not as passed, so passed + flaky must be 39.
       # If a skip is removed or added on purpose, change the two numbers and this comment together.
       - id: playwright
-        name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1221, @t1223, @t1248, @t1307, #492)
+        name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1221, @t1223, @t1248, @t1307, @t1567, #492)
         working-directory: apps/app
         timeout-minutes: 40
         env:
@@ -1052,7 +1052,7 @@ jobs:
           set -o pipefail
           log="$RUNNER_TEMP/offline-cloud.log"
           bun run test:e2e:offline-cloud 2>&1 | tee "$log"
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 37 2
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 39 2
       - *first-failure
 
   # `agent gate` in the cloud: migrated database and its sync server.

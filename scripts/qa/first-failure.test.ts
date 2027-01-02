@@ -33,7 +33,7 @@ test("offline and agent-gate diagnose a failed first attempt even if Playwright 
     expect(index).toBeGreaterThan(0);
     const command = steps[index]!.run!;
     if (job === "e2e-offline-file") expect(command).toContain('"offline file mode" 43 0');
-    if (job === "e2e-offline-cloud") expect(command).toContain('"offline cloud mode" 37 2');
+    if (job === "e2e-offline-cloud") expect(command).toContain('"offline cloud mode" 39 2');
     expect(steps[index + 1]?.if).toBe("failure() && steps.playwright.outcome == 'failure'");
     expect(steps[index + 1]?.run).toContain("first-failure.ts");
     expect(readFileSync(join(root, `apps/app/playwright.${config}.config.ts`), "utf8")).toContain("trace: firstFailureTrace");

@@ -2,6 +2,8 @@
 
 ## In Entwicklung
 
+- Behoben (Web-App): War die Verbindung zum Sync scheinbar offen, kam aber nichts mehr an, konnte eine Eingabe beim Wiederverbinden ohne Hinweis aus der Notiz verschwinden (wenn der Server die Notiz inzwischen mit neuem Verlauf geladen hatte oder das Gerät keinen Verlauf benennt). Die App meldet das jetzt und nennt die betroffenen Knoten. Die Eingabe selbst wird nicht wiederhergestellt. Grenzen: keine Meldung nach einem Neustart der App und nicht im Obsidian-Plugin (Ticket 1592). / Fixed (web app): when the sync connection looked open but nothing arrived any more, input could disappear from the note on reconnect without notice (if the server had meanwhile loaded the note with a new history, or the device names no history). The app now reports this and names the nodes. The input itself is not restored. Limits: no message after an app restart, and not in the Obsidian plugin (ticket 1592).
+
 ## [Web-App 0.8.0-develop.95, Marketing 0.8.0-develop.95, Sync 0.8.0-develop.95] - 02.01.2027
 - Keine Änderungen für Anwender (Ticket 1596: nur Tests). / No user-facing changes (ticket 1596: tests only).
 

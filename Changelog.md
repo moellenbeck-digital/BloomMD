@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.96, Marketing 0.8.0-develop.96, Sync 0.8.0-develop.96] - 02.01.2027
+- Keine Änderungen für Anwender (Ticket 1567: nur Tests und CI; Regressionstest für Textlöschung nach vollem Speichern im Raum). / No user-facing changes (ticket 1567: tests and CI only; regression test for text deletion after full save in the room).
+
 ## [Web-App 0.8.0-develop.95, Marketing 0.8.0-develop.95, Sync 0.8.0-develop.95] - 02.01.2027
 - Keine Änderungen für Anwender (Ticket 1596: nur Tests). / No user-facing changes (ticket 1596: tests only).
 

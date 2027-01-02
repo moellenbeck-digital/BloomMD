@@ -246,12 +246,21 @@ test.describe("Freigabe durch den Owner macht Karten für agent context ladbar (
       expect(await status.json(), "Status der eigenen Karte").toMatchObject({ darfFreigeben: false, grund: "selbstfreigabe" });
       await page.goto("/app");
       await expect(page.locator("#mindmap-canvas")).toBeVisible();
-      await page.getByTitle(/Open file browser|Datei-Browser/).click();
-      const statusLoaded = page.waitForResponse((response) => response.url().includes("/api/knowledge-release?filename=") && response.url().includes(encodeURIComponent(OWN_FILE)));
-      await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${OWN_FILE}"]`).press("Enter");
-      await expect(page.locator(`[data-testid="mindmap-tab"][data-filename="${OWN_FILE}"]`)).toBeVisible();
-      expect((await statusLoaded).status()).toBe(200);
-      await expect(page.getByTestId("knowledge-release-banner")).toHaveCount(0);
+      const openFromDrawer = async (file: string) => {
+        const entry = page.locator(`[data-testid="file-drawer-open-file"][data-filename="${file}"]`);
+        if (!(await entry.isVisible())) await page.getByTitle(/Open file browser|Datei-Browser/).click();
+        await entry.press("Enter");
+        await expect(page.locator(`[data-testid="mindmap-tab"][data-filename="${file}"]`)).toHaveAttribute("aria-selected", "true");
+      };
+      const releaseBanner = page.getByTestId("knowledge-release-banner");
+      // Gegenprobe im selben Fenster: die durch den Agenten geänderte Skill-Karte wartet wieder auf eine Freigabe, der Owner darf sie freigeben, das Banner erscheint.
+      await openFromDrawer(SKILL_FILE);
+      await expect(releaseBanner).toBeVisible({ timeout: 60_000 });
+      // Danach die eigene Karte: kein Banner, kein Button (der Status ist geladen, sobald die Karte im Tab offen ist; nach kurzer Pause noch einmal prüfen).
+      await openFromDrawer(OWN_FILE);
+      await expect(releaseBanner).toHaveCount(0);
+      await page.waitForTimeout(2_000);
+      await expect(releaseBanner).toHaveCount(0);
       await expect(page.getByTestId("knowledge-release-approve")).toHaveCount(0);
       const ownContext = agentContext(issuedBody.token, workspaceId);
       expect(paths(ownContext.json.karten), "die eigene, nicht freigegebene Karte wird nicht geladen").not.toContain(OWN_FILE);

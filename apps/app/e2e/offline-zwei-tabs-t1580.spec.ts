@@ -13,6 +13,10 @@ import { expect, expectQueued, finish, node, openDocument, openTab, rename, serv
 // offline-queue-close.test.ts and offline-queue-merge.test.ts): it needs two room histories, which a run here
 // does not have.
 //
+// K1 covers both measured cases in one run (the file-mode job of the CI has a step limit of 28 minutes); K2 and K3 carry
+// `@cloud-only` and run in the cloud config and at a test system only. Three tabs and one tab alone are also covered by
+// unit tests (offline-queue-close.test.ts).
+//
 // Locally with `playwright.offline.config.ts` (`bun run --cwd apps/app test:e2e:offline`), against a test system
 // with `playwright.testsystem.config.ts --grep @t1580`.
 
@@ -42,7 +46,7 @@ async function expectDelivered(run: Run, client: Client, titles: string[], gone:
   await expect(client.page.getByTestId(KEEP_COPY)).toHaveCount(0);
 }
 
-test("@t1580 K1 two tabs offline, A closes, then B types on: the note holds the input of A and of B", async ({ browser }, testInfo) => {
+test("@t1580 K1 two tabs offline, A and B type, A closes, then B types on: the note holds the input of A and of B", async ({ browser }, testInfo) => {
   let run: Run | undefined;
   try {
     const started = await startRun(browser, testInfo);
@@ -51,12 +55,13 @@ test("@t1580 K1 two tabs offline, A closes, then B types on: the note holds the 
     const tabA = await openTab(a, run);
     await allOffline(a, [tabA]);
 
+    // A types first, then B (the case that depended on chance before), then A closes without further input.
     await rename(tabA.page, "Alpha", "Alpha von Tab A");
     await expectQueued(tabA.page);
     await rename(a.page, "Beta", "Beta von Tab B");
     await expectQueued(a.page);
     await tabA.close();
-    // Typed after A is gone: this is what was lost before.
+    // Typed after A is gone: this is what was lost, with a warning, before.
     await rename(a.page, "Gamma", "Gamma von Tab B");
     await expectQueued(a.page);
 
@@ -68,29 +73,7 @@ test("@t1580 K1 two tabs offline, A closes, then B types on: the note holds the 
   }
 });
 
-test("@t1580 K2 A types, then B, A closes without further input: both inputs are in the note", async ({ browser }, testInfo) => {
-  let run: Run | undefined;
-  try {
-    const started = await startRun(browser, testInfo);
-    run = started.run;
-    const { a } = started;
-    const tabA = await openTab(a, run);
-    await allOffline(a, [tabA]);
-
-    await rename(tabA.page, "Alpha", "Alpha von Tab A");
-    await expectQueued(tabA.page);
-    await rename(a.page, "Beta", "Beta von Tab B");
-    await expectQueued(a.page);
-    // No further input in A: what was in the queue before is all there is when the tab closes.
-    await tabA.close();
-
-    await expectDelivered(run, a, ["Alpha von Tab A", "Beta von Tab B"], ["Alpha", "Beta"]);
-  } finally {
-    await finish(run, testInfo);
-  }
-});
-
-test("@t1580 K3 three tabs offline type, the tabs close one after the other: all three inputs are in the note", async ({ browser }, testInfo) => {
+test("@t1580 @cloud-only K2 three tabs offline type, the tabs close one after the other: all three inputs are in the note", async ({ browser }, testInfo) => {
   let run: Run | undefined;
   try {
     const started = await startRun(browser, testInfo);
@@ -115,7 +98,7 @@ test("@t1580 K3 three tabs offline type, the tabs close one after the other: all
   }
 });
 
-test("@t1580 K4 one tab alone: offline input stays over a lost and regained connection, without a conflict message", async ({ browser }, testInfo) => {
+test("@t1580 @cloud-only K3 one tab alone: offline input stays over a lost and regained connection, without a conflict message", async ({ browser }, testInfo) => {
   let run: Run | undefined;
   try {
     const started = await startRun(browser, testInfo);

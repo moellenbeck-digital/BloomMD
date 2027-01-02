@@ -22,6 +22,10 @@
  * Ticket #1587 (@t1587 K1–K5, zweiter Fall in dieser Datei, eigenes Konto): `bloommd_update_map` mit `markdown` ersetzt die ganze Karte
  * (write), legt einen Vorschlag an (propose), meldet VERSION_CONFLICT bei veralteter `version` und lehnt `markdown` mit `nodes`,
  * Trust-Feldern oder ohne `version` ab. Gleicher Lauf wie @t1301 (`--grep @t1587`).
+ *
+ * Dritter Fall (@t1587 U1–U3, eigenes Konto): Oberfläche des Besitzers. U1 der propose-Vorschlag steht in „Agenten verwalten“ (Badge, Datei, Zusammenfassung
+ * „Map replaced", Begründung, Gliederung), die Karte bleibt; U2 die Freigabe (API-Anfrage des Knopfs, nachdem die Seite verlassen ist: eine in der App offene Karte verweigert sie mit 409 SYNC_ROOM_ACTIVE) wendet ihn an; U3 write ersetzt sofort, nichts bleibt offen. Nicht geprüft:
+ * die Karte als Zeichnung im Canvas (kein stabiler Selektor für Cloud-Karten in der Suite); ihren Inhalt liefert die API, aus der die App sie lädt.
  */
 import { expect, request as playwrightRequest, test, type APIRequestContext, type APIResponse, type BrowserContext, type Page } from "@playwright/test";
 import { spawnSync } from "node:child_process";
@@ -61,6 +65,14 @@ async function login(page: Page, email: string) {
   const response = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN, ...OWN_SOURCE }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(response.status(), "Login-Antwort").toBe(303);
   expect(decodeURIComponent(response.headers().location ?? ""), "Login-Weiterleitung").not.toContain("error");
+}
+
+async function selectTeam(page: Page, teamName: string) {
+  await page.reload();
+  await expect(page.locator("#mindmap-canvas")).toBeVisible();
+  await page.getByTestId("workspace-manager-toggle").click();
+  await page.getByRole("button", { name: teamName }).first().click();
+  await expect(page.getByTestId("open-workspace-agent")).toBeVisible();
 }
 
 type Rpc = { jsonrpc: "2.0"; id?: number; method: string; params?: Record<string, unknown> };
@@ -463,5 +475,139 @@ test.describe("Remote-MCP (Cloud)", () => {
       expect(trust.value).toMatchObject({ status: "applied" });
       expect(await ownerMap()).toContain(`Ergänzung ${run}`);
     });
+  });
+
+  // #1587: Oberfläche des Besitzers (Vorschlag in „Agenten verwalten“, Freigabe, write). Eigenes Konto, räumt selbst auf.
+  test("@t1587 U1–U3 Besitzer sieht den Vorschlag (propose) in der App und gibt ihn frei; write ersetzt die Karte sofort", async ({ page, request }) => {
+    const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const email = `e2e-t1587ui-${run}@bloommd.local`;
+    const teamName = `Team T1587UI ${run}`;
+    const file = "Team – Ersetzen.md";
+    const oldPoint = `Alter Punkt ${run}`;
+    const proposedTitle = `Vorschlag ${run}`;
+    const proposedPoint = `Vorgeschlagener Punkt ${run}`;
+    const writtenTitle = `Geschrieben ${run}`;
+    const writtenPoint = `Geschriebener Punkt ${run}`;
+    const replacement = (title: string, point: string) => `# ${title}\n\n## ${point}\n\nInhalt ${point}\n`;
+
+    const from = OWN_SOURCE;
+    const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN, ...from }, form: { name: "T1587 UI Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
+    expect(signup.status()).toBe(303);
+    expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
+    await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
+    await page.route("**/api/auth/verify-email*", (route) => route.continue({ headers: { ...route.request().headers(), ...from } }));
+    await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
+
+    await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));
+    await login(page, email);
+    await page.goto("/app");
+    const owner = page.request;
+    const agent = request;
+    const tokenIds: string[] = [];
+    try {
+      const created = await owner.post("/api/workspaces", { headers: { ...json().headers, ...from }, data: { name: teamName } });
+      expect(created.status(), await created.text()).toBe(201);
+      const workspaceId = ((await created.json()) as { workspace: { id: string } }).workspace.id;
+      // „Agenten verwalten“ im Team-Panel gibt es erst, wenn ein Agent im Team gekoppelt ist.
+      const paired = await owner.post(`/api/workspaces/${workspaceId}/agents`, { headers: { ...json().headers, ...from }, data: { provider: "openclaw", displayName: `OpenClaw ${run}` } });
+      expect(paired.status(), await paired.text()).toBe(201);
+      const issue = async (label: string, access: "propose" | "write") => {
+        const issued = await owner.post("/api/account/access-tokens", { headers: { ...json().headers, ...clientAddressHeaders() }, data: { name: `T1587UI ${label} ${run}`, agentName: `agent-${label}-${run}`, scope: "write", workspaceIds: [workspaceId], expiresInDays: 1 } });
+        expect(issued.status(), await issued.text()).toBe(201);
+        const body = (await issued.json()) as { id: string; token: string };
+        tokenIds.push(body.id);
+        const rights = await owner.put(`/api/workspaces/${workspaceId}/agent-rights`, { ...json(), data: { tokenId: body.id, access: "kein", areas: { Team: access } } });
+        expect(rights.status(), await rights.text()).toBe(200);
+        return body.token;
+      };
+      const proposer = await issue("propose", "propose");
+      const writer = await issue("write", "write");
+
+      const ownerHeaders = { Origin: API_ORIGIN, "X-BloomMD-Workspace-ID": workspaceId };
+      const seeded = await owner.post("/api/mindmaps", { headers: { ...ownerHeaders, "Content-Type": "application/json" }, data: { filename: file, markdown: `# Ausgangskarte\n\n## ${oldPoint}\n` } });
+      expect(seeded.ok(), await seeded.text()).toBe(true);
+      const ownerMap = async () => {
+        const response = await owner.get(`/api/mindmaps/${encodeURIComponent(file)}`, { headers: ownerHeaders });
+        expect(response.status(), await response.text()).toBe(200);
+        return response.text();
+      };
+      const versionOf = async (token: string) => {
+        const read = await tool(agent, token, workspaceId, "bloommd_get_map", { path: file });
+        expect(read.isError, read.text).toBe(false);
+        return String(read.value?.version ?? "");
+      };
+      const before = await ownerMap();
+      expect(before).toContain(oldPoint);
+
+      // U1: propose → proposed, die Karte bleibt; Badge und Vorschlag in der App.
+      const proposed = await tool(agent, proposer, workspaceId, "bloommd_update_map", { path: file, version: await versionOf(proposer), markdown: replacement(proposedTitle, proposedPoint), reason: "Begründung T1587" });
+      expect(proposed.isError, proposed.text).toBe(false);
+      expect(proposed.value).toMatchObject({ status: "proposed" });
+      expect(await ownerMap(), "U1: Karte bleibt unverändert").toBe(before);
+
+      await selectTeam(page, teamName);
+      const badge = page.getByTestId("open-proposals-badge");
+      await expect(badge, "U1: Badge am Bot-Button").toHaveText("1");
+      await page.getByTestId("open-workspace-agent").click();
+      const access = page.getByTestId("agent-token-access");
+      await expect(access).toBeVisible();
+      await expect(access.getByTestId("agent-token-proposal")).toHaveCount(1);
+      const row = access.getByTestId("agent-token-proposal").filter({ hasText: file });
+      await expect(row, "U1: Vorschlag zur Datei in der Liste").toBeVisible();
+      await expect(row.getByTestId("agent-proposal-agent")).toHaveText(`agent-propose-${run}`);
+      await expect(row, "U1: Zusammenfassung der Ersetzung").toContainText("Map replaced");
+      await expect(row, "U1: Begründung des Agenten").toContainText("Begründung T1587");
+      await expect(row, "U1: Gliederung zeigt den neuen Titel").toContainText(proposedTitle);
+      await expect(row, "U1: Gliederung zeigt den neuen Punkt").toContainText(proposedPoint);
+      await expect(row.getByTestId("agent-proposal-approve")).toBeEnabled();
+      expect(await ownerMap(), "U1: noch nichts angewendet").toBe(before);
+
+      // U2: Freigabe durch den Besitzer wendet die ersetzte Karte an. Solange die Karte in der App offen ist (Sync-Raum), verweigert der Server die
+      // Freigabe mit 409 `SYNC_ROOM_ACTIVE` (Verhalten für jeden Vorschlag zu einer vorhandenen Karte, nicht erst seit #1587): Die Seite wird verlassen
+      // und die Freigabe (dieselbe Anfrage wie der Knopf „Freigeben“, dessen Klick @t1298 belegt) wiederholt, bis der Raum zu ist.
+      const proposalId = String(proposed.value?.proposalId ?? "");
+      expect(proposalId).not.toBe("");
+      await page.goto("about:blank");
+      let lastApproval = "";
+      await expect
+        .poll(
+          async () => {
+            const answer = await owner.post(`/api/workspaces/${workspaceId}/agent-token-proposals/${proposalId}`, { ...json(), data: { action: "approve" } });
+            lastApproval = `${answer.status()} ${(await answer.text()).slice(0, 300)}`;
+            return answer.status();
+          },
+          { message: () => `U2: Freigabe durch den Besitzer (letzte Antwort: ${lastApproval})`, timeout: 90_000, intervals: [3_000] },
+        )
+        .toBeLessThan(300);
+      await expect.poll(ownerMap, { message: "U2: Karte hat den vorgeschlagenen Inhalt" }).toContain(proposedPoint);
+      const approved = await ownerMap();
+      expect(approved).toContain(proposedTitle);
+      expect(approved).not.toContain(oldPoint);
+
+      // U3: write mit aktueller version ersetzt sofort; nichts bleibt offen.
+      const written = await tool(agent, writer, workspaceId, "bloommd_update_map", { path: file, version: await versionOf(writer), markdown: replacement(writtenTitle, writtenPoint), reason: "T1587" });
+      expect(written.isError, written.text).toBe(false);
+      expect(written.value).toMatchObject({ status: "applied", mode: "written" });
+      // Erst jetzt die App laden (eine offene Karte hielte den Sync-Raum): Nach Freigabe und write steht kein Vorschlag mehr offen.
+      await page.goto("/app");
+      await selectTeam(page, teamName);
+      await expect(page.getByTestId("open-proposals-badge"), "U2/U3: kein Vorschlag offen, kein Badge").toHaveCount(0);
+      const shown = await ownerMap();
+      expect(shown, "U3: neuer Titel").toContain(writtenTitle);
+      expect(shown, "U3: neuer Punkt").toContain(writtenPoint);
+      expect(shown, "U3: nichts vom Vorherigen").not.toContain(proposedPoint);
+      expect(shown).not.toContain(oldPoint);
+
+      // Aufräumen als Teil der Prüfung.
+      for (const tokenId of tokenIds.splice(0)) {
+        const revoked = await owner.delete("/api/account/access-tokens", { ...json(), data: { tokenId }, timeout: 20_000 });
+        expect(revoked.status(), "Token widerrufen").toBeLessThan(300);
+      }
+    } finally {
+      for (const tokenId of tokenIds) await owner.delete("/api/account/access-tokens", { ...json(), data: { tokenId }, timeout: 20_000 }).catch(() => undefined);
+      // Eigene Client-Adresse des Kontos: Die Löschung ist je Stunde und Adresse begrenzt (5).
+      const removed = await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN, ...from }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+      expect.soft(decodeURIComponent(removed?.headers().location ?? ""), `Aufräumen: Konto gelöscht (Status ${removed?.status() ?? "keine Antwort"}; Limit: 5 Löschungen je Stunde und IP)`).toContain("account=deleted");
+    }
   });
 });

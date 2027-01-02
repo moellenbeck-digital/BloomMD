@@ -53,6 +53,8 @@ export interface Client {
   /** Number of server frames of the current connection that are held back right now. */
   heldServerFrames(): number;
   goOnline(): Promise<void>;
+  /** Like `goOnline`, but does not wait for "Synced": for a case in which the server refuses the device (#1560). */
+  allowSync(): Promise<void>;
   /**
    * Interrupts the established connection once; the provider reconnects by itself. With a close code the
    * provider treats as final (e.g. 4004) it gives up instead and shows "Reconnect".
@@ -256,6 +258,10 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
       for (const { route, message } of state.held.splice(0)) route.send(message);
     },
     heldServerFrames: () => state.held.length,
+    async allowSync() {
+      state.blocked = false;
+      await context.setOffline(false);
+    },
     async goOnline() {
       state.blocked = false;
       await context.setOffline(false);

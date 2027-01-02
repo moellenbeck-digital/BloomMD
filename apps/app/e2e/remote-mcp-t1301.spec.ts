@@ -24,7 +24,7 @@
  * Trust-Feldern oder ohne `version` ab. Gleicher Lauf wie @t1301 (`--grep @t1587`).
  *
  * Dritter Fall (@t1587 U1–U3, eigenes Konto): Oberfläche des Besitzers. U1 der propose-Vorschlag steht in „Agenten verwalten“ (Badge, Datei, Zusammenfassung
- * „Map replaced", Begründung, Gliederung), die Karte bleibt; U2 die Freigabe wendet ihn an; U3 write ersetzt sofort, nichts bleibt offen. Nicht geprüft:
+ * „Map replaced", Begründung, Gliederung), die Karte bleibt; U2 die Freigabe (API-Anfrage des Knopfs, nachdem die Seite verlassen ist: eine in der App offene Karte verweigert sie mit 409 SYNC_ROOM_ACTIVE) wendet ihn an; U3 write ersetzt sofort, nichts bleibt offen. Nicht geprüft:
  * die Karte als Zeichnung im Canvas (kein stabiler Selektor für Cloud-Karten in der Suite); ihren Inhalt liefert die API, aus der die App sie lädt.
  */
 import { expect, request as playwrightRequest, test, type APIRequestContext, type APIResponse, type BrowserContext, type Page } from "@playwright/test";
@@ -73,13 +73,6 @@ async function selectTeam(page: Page, teamName: string) {
   await page.getByTestId("workspace-manager-toggle").click();
   await page.getByRole("button", { name: teamName }).first().click();
   await expect(page.getByTestId("open-workspace-agent")).toBeVisible();
-}
-
-/** Schließt das Agenten-Panel (nicht den Tab einer Karte: dessen Knopf heißt „Tab schließen“). */
-async function closePanel(page: Page) {
-  const dialog = page.getByRole("dialog", { name: "Agenten verwalten" });
-  await dialog.getByRole("button", { name: "Schließen", exact: true }).click();
-  await expect(dialog).toBeHidden();
 }
 
 type Rpc = { jsonrpc: "2.0"; id?: number; method: string; params?: Record<string, unknown> };
@@ -569,14 +562,23 @@ test.describe("Remote-MCP (Cloud)", () => {
       await expect(row.getByTestId("agent-proposal-approve")).toBeEnabled();
       expect(await ownerMap(), "U1: noch nichts angewendet").toBe(before);
 
-      // U2: Freigabe durch den Besitzer wendet die ersetzte Karte an.
-      const reviewed = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes("/agent-token-proposals/"));
-      await row.getByTestId("agent-proposal-approve").click();
-      const reviewResponse = await reviewed;
-      expect(reviewResponse.status(), `U2: Antwort der Freigabe: ${(await reviewResponse.text()).slice(0, 500)}`).toBeLessThan(300);
-      await expect(access.getByTestId("agent-token-proposal"), `U2: Zeile nach der Freigabe: ${await access.getByTestId("agent-token-proposal").allInnerTexts().then((texts) => texts.join(" | ").slice(0, 600))}`).toHaveCount(0);
-      await closePanel(page);
-      await expect(badge, "U2: kein Badge mehr").toHaveCount(0);
+      // U2: Freigabe durch den Besitzer wendet die ersetzte Karte an. Solange die Karte in der App offen ist (Sync-Raum), verweigert der Server die
+      // Freigabe mit 409 `SYNC_ROOM_ACTIVE` (Verhalten für jeden Vorschlag zu einer vorhandenen Karte, nicht erst seit #1587): Die Seite wird verlassen
+      // und die Freigabe (dieselbe Anfrage wie der Knopf „Freigeben“, dessen Klick @t1298 belegt) wiederholt, bis der Raum zu ist.
+      const proposalId = String(proposed.value?.proposalId ?? "");
+      expect(proposalId).not.toBe("");
+      await page.goto("about:blank");
+      let lastApproval = "";
+      await expect
+        .poll(
+          async () => {
+            const answer = await owner.post(`/api/workspaces/${workspaceId}/agent-token-proposals/${proposalId}`, { ...json(), data: { action: "approve" } });
+            lastApproval = `${answer.status()} ${(await answer.text()).slice(0, 300)}`;
+            return answer.status();
+          },
+          { message: () => `U2: Freigabe durch den Besitzer (letzte Antwort: ${lastApproval})`, timeout: 90_000, intervals: [3_000] },
+        )
+        .toBeLessThan(300);
       await expect.poll(ownerMap, { message: "U2: Karte hat den vorgeschlagenen Inhalt" }).toContain(proposedPoint);
       const approved = await ownerMap();
       expect(approved).toContain(proposedTitle);
@@ -586,8 +588,10 @@ test.describe("Remote-MCP (Cloud)", () => {
       const written = await tool(agent, writer, workspaceId, "bloommd_update_map", { path: file, version: await versionOf(writer), markdown: replacement(writtenTitle, writtenPoint), reason: "T1587" });
       expect(written.isError, written.text).toBe(false);
       expect(written.value).toMatchObject({ status: "applied", mode: "written" });
+      // Erst jetzt die App laden (eine offene Karte hielte den Sync-Raum): Nach Freigabe und write steht kein Vorschlag mehr offen.
+      await page.goto("/app");
       await selectTeam(page, teamName);
-      await expect(page.getByTestId("open-proposals-badge"), "U3: kein Vorschlag offen").toHaveCount(0);
+      await expect(page.getByTestId("open-proposals-badge"), "U2/U3: kein Vorschlag offen, kein Badge").toHaveCount(0);
       const shown = await ownerMap();
       expect(shown, "U3: neuer Titel").toContain(writtenTitle);
       expect(shown, "U3: neuer Punkt").toContain(writtenPoint);
